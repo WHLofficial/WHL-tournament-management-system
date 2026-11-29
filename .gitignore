@@ -19,3 +19,6 @@ scripts/.font-cache/
 # 生产库备份/快照（含用户密码哈希、oidc_session 等敏感数据），仅本地留存，不入库
 backup-*.sql
 prod-snapshot-*.sql
+
+# 本地记忆与计划文件，仅本地留存，不入库
+memory/
