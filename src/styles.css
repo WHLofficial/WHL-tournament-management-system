@@ -351,43 +351,12 @@ button.btn-ghost:hover:not(:disabled) {
   background: none;
   box-shadow: none;
 }
-/* ≤1119 的折叠导航（品牌右侧开关 + 下拉面板）；显隐只靠 CSS 断点，JS 只管开合。
-   图标与右上角 ≡ 同为三条线，靠位置与无障碍名区分 */
-.nav-toggle-wrap {
-  position: relative;
+/* 窄屏折叠导航并入右上角 ≡ 菜单；桌面端这一段被 CSS 隐藏，避免出现两个 ≡ 或重复导航 */
+.user-menu-nav {
   display: none;
-}
-.nav-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 4px 6px;
-  border: none;
-  border-radius: 6px;
-  background: none;
-  color: #cfe0d5;
-  cursor: pointer;
-}
-.nav-toggle-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
-  color: #fff;
-}
-/* 面板样式向原弹层（.user-menu）看齐；每项 ≥44px 触达高度 */
-.nav-panel {
-  position: absolute;
-  top: calc(100% + 10px);
-  left: 0;
-  z-index: 50;
-  display: flex;
   flex-direction: column;
-  min-width: 148px;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--card);
-  box-shadow: 0 12px 32px rgba(26, 36, 32, 0.28);
 }
-.nav-panel a {
+.user-menu-nav a {
   display: flex;
   align-items: center;
   min-height: 44px;
@@ -396,16 +365,20 @@ button.btn-ghost:hover:not(:disabled) {
   color: var(--ink);
   font-size: 14px;
   white-space: nowrap;
+  text-decoration: none;
 }
-.nav-panel a:hover {
+.user-menu-nav a:hover {
   color: var(--ink);
   background: var(--chalk);
 }
-.nav-panel a.on {
+.user-menu-nav a.on {
   color: var(--pitch);
   font-weight: 600;
-  background: none;
-  box-shadow: none;
+}
+.user-menu-nav + .user-menu-head {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
 }
 /* 折叠断点按身份分档（TopBar 按 role 挂档位类；平铺导航的单行临界随链接数增长）：
    · ≤900：普通用户 / 教练（2 链接，.nav-compact）
@@ -420,24 +393,24 @@ button.btn-ghost:hover:not(:disabled) {
   .topbar.nav-compact .nav-links {
     display: none;
   }
-  .topbar.nav-compact .nav-toggle-wrap {
-    display: inline-flex;
+  .topbar.nav-compact .user-menu-nav {
+    display: flex;
   }
 }
 @media (max-width: 1100px) {
   .topbar.nav-mid .nav-links {
     display: none;
   }
-  .topbar.nav-mid .nav-toggle-wrap {
-    display: inline-flex;
+  .topbar.nav-mid .user-menu-nav {
+    display: flex;
   }
 }
 @media (max-width: 1253px) {
   .topbar.nav-wide .nav-links {
     display: none;
   }
-  .topbar.nav-wide .nav-toggle-wrap {
-    display: inline-flex;
+  .topbar.nav-wide .user-menu-nav {
+    display: flex;
   }
 }
 /* 右侧集群：鸣谢、竞猜站、账号区 —— 不是站内导航，不占导航栏 */
@@ -449,7 +422,7 @@ button.btn-ghost:hover:not(:disabled) {
   gap: 12px;
 }
 /* 右上角 ≡ 菜单（右侧集群）：平铺的时区三档与登出并进同一弹层（原 .tz-wrap/.tz-pop 时区下拉 +
-   userbox 里平铺的登出按钮），面板样式与折叠导航面板 .nav-panel 同款 */
+   userbox 里平铺的登出按钮）；窄屏时站内导航也并入这里，只保留一个 ≡ */
 .user-menu-wrap {
   position: relative;
   display: inline-flex;
@@ -1183,18 +1156,7 @@ button.btn-ghost:hover:not(:disabled) {
 /* ---------- 小屏 ---------- */
 @media (max-width: 640px) {
   .container { padding: 12px; }
-  /* 顶栏会换行：导航面板改以顶栏为定位基准（见下方 .nav-panel 覆盖） */
   .topbar { flex-wrap: wrap; gap: 8px; padding: 10px 14px; position: relative; }
-  /* 换行后导航开关落在第一行最右：面板若仍左锚在开关上，148px 里有大半伸出屏幕（390 宽时 104px 在屏幕外），
-     还把整页撑出横向滚动。这里让面板铺满顶栏宽度、贴在顶栏正下方（641–1119 顶栏不换行，仍锚在开关上） */
-  .nav-toggle-wrap { position: static; }
-  .nav-panel {
-    top: 100%;
-    right: 0;
-    left: 0;
-    border-radius: 0 0 10px 10px;
-    border-top: 0;
-  }
   .table th, .table td { padding: 8px; font-size: 13px; }
   .format-cards { grid-template-columns: 1fr; }
 }

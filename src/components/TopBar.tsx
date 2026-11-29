@@ -48,24 +48,6 @@ export function TopBar() {
       document.removeEventListener("mousedown", onDown);
     };
   }, [menuOpen]);
-  // 窄屏折叠导航面板：Esc 关闭、点外部关闭（显隐只靠 CSS 断点，JS 只管开合）
-  const [navOpen, setNavOpen] = useState(false);
-  const navRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (!navOpen) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setNavOpen(false);
-    }
-    function onDown(e: MouseEvent) {
-      if (!navRef.current?.contains(e.target as Node)) setNavOpen(false);
-    }
-    document.addEventListener("keydown", onKey);
-    document.addEventListener("mousedown", onDown);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.removeEventListener("mousedown", onDown);
-    };
-  }, [navOpen]);
   // 右上角 ≡ 菜单：平铺的时区三档与登出并进这里，未登录也可见（公开页的时间显示对所有访客
   // 生效），交互与折叠导航面板同款（Esc / 点外部关闭）
   const tz = useTzPref();
@@ -88,7 +70,7 @@ export function TopBar() {
   }, [userMenuOpen]);
   useEffect(() => {
     setMenuOpen(false);
-    setNavOpen(false);
+    setUserMenuOpen(false);
   }, [pathname]);
   function requestLogout() {
     if (!confirming) {
@@ -111,7 +93,7 @@ export function TopBar() {
         ]
       : []),
   ];
-  // 平铺导航与折叠面板共用这一份项定义（平铺放不下的宽度段整体折叠，见 .nav-toggle-wrap 断点）。
+  // 平铺导航与窄屏菜单共用这一份项定义（平铺放不下的宽度段整体折叠，见 .user-menu-nav 断点）。
   // 当前页高亮：赛事管理只管 /admin 与赛事详情（/admin/t/:id），其余按前缀认领
   const canAdmin = user != null && !forced && isAdmin;
   const navItems: ShownNavItem[] = [
@@ -195,39 +177,6 @@ export function TopBar() {
           </div>
         ) : null}
       </nav>
-      {/* 折叠导航：显隐只靠 CSS 断点（按身份档位：.nav-compact ≤900 / .nav-mid ≤1100 / .nav-wide ≤1253；
-          匿名与强制改密不挂档位、任何宽度平铺），开合写法沿用弹层范式（Esc / 点外部 / 换页收起）；
-          图标与右侧 ≡ 同款，靠位置与无障碍名区分 */}
-      <div className="nav-toggle-wrap" ref={navRef}>
-        <button
-          type="button"
-          className="nav-toggle-btn"
-          aria-label="导航菜单"
-          aria-haspopup="menu"
-          aria-expanded={navOpen}
-          aria-controls="nav-panel"
-          onClick={() => setNavOpen((v) => !v)}
-        >
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-            <path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-          </svg>
-        </button>
-        {navOpen ? (
-          <div id="nav-panel" className="nav-panel" role="menu" aria-label="导航菜单">
-            {shownNav.map((item) => (
-              <Link
-                key={item.to}
-                to={item.to}
-                role="menuitem"
-                className={cls(item.on)}
-                onClick={() => setNavOpen(false)}
-              >
-                {item.label}
-              </Link>
-            ))}
-          </div>
-        ) : null}
-      </div>
       <div className="topbar-right">
         {!forced && <CreditsButton />}
         {!forced && (
@@ -280,6 +229,23 @@ export function TopBar() {
           </button>
           {userMenuOpen ? (
             <div className="user-menu" role="menu" aria-label="用户菜单">
+              {/* 窄屏时平铺导航折叠，导航项并入这同一个菜单；桌面端这一段被 CSS 隐藏，
+                  避免出现两个 ≡ 或重复导航 */}
+              {shownNav.length > 0 ? (
+                <div className="user-menu-nav" role="none">
+                  {shownNav.map((item) => (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      role="menuitem"
+                      className={cls(item.on)}
+                      onClick={() => setUserMenuOpen(false)}
+                    >
+                      {item.label}
+                    </Link>
+                  ))}
+                </div>
+              ) : null}
               {/* 顶栏不再挂时钟图标，当前时区档只在这里能一眼看到 */}
               <p className="user-menu-head" role="presentation">
                 显示时区：{tzLabel(tz)}
