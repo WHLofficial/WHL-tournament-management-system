@@ -273,7 +273,8 @@ export interface TimeSlot {
   cap: number;
 }
 
-const eachSlot = (...times: string[]): TimeSlot[] => times.map((time) => ({ time, cap: 1 }));
+// 2026-11-28：常规档位统一放开到 2 场同开；末轮仍由引擎折叠成单档，不受这里影响。
+const eachSlot = (...times: string[]): TimeSlot[] => times.map((time) => ({ time, cap: 2 }));
 /** 一格容两场：同一时刻允许两场同时开球（8/23 那次排期就有同刻开球）。 */
 const doubleSlot = (...times: string[]): TimeSlot[] => times.map((time) => ({ time, cap: 2 }));
 const cupDay = (): TimeSlot[] => [

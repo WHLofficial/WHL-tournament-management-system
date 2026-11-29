@@ -114,14 +114,14 @@ describe("timePool", () => {
     expect(timePool("winter", "cup")).toEqual(timePool("autumn", "cup"));
   });
 
-  it("杯赛按容量给批次，联赛默认每档 1 场、实测同刻开球的档位容 2 场", () => {
+  it("杯赛按容量给批次，联赛每档默认容两场", () => {
     const cup = timePool("autumn", "cup")[2];
     expect(cup).toEqual([
       { time: "18:30", cap: 3 },
       { time: "21:00", cap: 2 },
     ]);
     const top = timePool("autumn", "top")[6];
-    expect(top.every((s) => s.cap === 1)).toBe(true);
+    expect(top.every((s) => s.cap === 2)).toBe(true);
     const summerSunday = timePool("summer", "top")[7];
     expect(summerSunday.every((s) => s.cap === 2)).toBe(true);
   });
