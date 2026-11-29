@@ -60,7 +60,7 @@ export type OverviewDto = {
     unplayable: number;
   };
   segments: SegmentDto[];
-  placements: Array<{ matchId: number; segmentId: number; week: number; day: number; time: string; override: boolean; reason: string | null }>;
+  placements: Array<{ matchId: number; segmentId: number; week: number; day: number; time: string; override: boolean; reason: string | null; homeTeamName: string | null; awayTeamName: string | null }>;
   unmatchedMatchIds: number[];
   /** 至少落入过一个非草稿版本的段：用于区分「已保存」与「草稿」 */
   savedSegmentIds: number[];

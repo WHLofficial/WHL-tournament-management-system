@@ -106,10 +106,25 @@ function shortName(tournamentName: string): string {
   return tournamentName.includes("|") ? (tournamentName.split("|").pop() ?? "").trim() : tournamentName;
 }
 
-/** 单日格放不下全称：取 label 最后一段做短名（mockup 996-1000 规则） */
-function blockLabel(seg: SegmentDto): string {
-  const full = `${shortName(seg.tournamentName)} 第 ${seg.round} 轮`;
-  return seg.dayStart === seg.dayEnd && full.includes(" ") ? (full.split(" ").pop() ?? full) : full;
+/** 块标签用的赛事别名：跨日块 = 别名 + 轮号；映射不到三赛事时回落赛事短名 */
+const COMPETITION_ALIAS: Record<string, string> = {
+  top: "顶级",
+  sub: "次级",
+  cup: "冠军杯",
+  event: "赛事",
+};
+
+/**
+ * 块标签拆两段：别名 + 轮号（mono 记号）；单日块只放轮号（mockup 996-1000 规则）。
+ * 轮号取裸数字：单日块在 1280 宽只有 37.5px（紧凑排布后可用 33.5px），「第 N 轮」38-44px 放不下；
+ * 裸数字两位 14.4px + 间隙 1px + 两位角标 16.4px = 31.8px 放得下。
+ * 让位顺序（styles.css .cal-block）：场次数 → 别名（省略号）→ 轮号，角标始终完整；
+ * 全称「第 N 轮」留在块 title 与详情栏。旧规则「按空格取最后一段」会剩下孤立的「轮」字，弃用。
+ */
+export function blockLabelParts(seg: SegmentDto): { alias: string | null; round: string } {
+  const alias =
+    seg.dayStart === seg.dayEnd ? null : (COMPETITION_ALIAS[seg.competition] ?? shortName(seg.tournamentName));
+  return { alias, round: String(seg.round) };
 }
 
 export function dayRangeText(seg: SegmentDto): string {
@@ -194,6 +209,12 @@ export function CalendarView({
 
   return (
     <div className="cal-view">
+      {/* —— 移动端只读说明（P0-5）：元素常驻 DOM，≤900px 由 styles.css 的 media query 显示；
+              赛历页不新增移动端编辑入口 —— */}
+      <p className="cal-mobile-note" role="note">
+        移动端仅查看，编辑请用桌面端
+      </p>
+
       {/* —— 阶段条：五段按周数 flex 伸缩，点击滚到阶段首周 —— */}
       <div className="cal-phase-strip" aria-label="赛季阶段">
         {PHASES.filter((p) => p.from <= weeks).map((p) => {
@@ -286,6 +307,7 @@ export function CalendarView({
                           const flag = flagOf(segViol);
                           const lane = laneIndexOf.get(seg.tournamentId) ?? lanes.length + 1;
                           const state = segmentStatus(seg, overview.savedSegmentIds);
+                          const label = blockLabelParts(seg);
                           const tip =
                             `${seg.tournamentName} · ${STREAM_LABEL[seg.stream] ?? seg.stream}第 ${seg.round} 轮` +
                             `${seg.leg != null ? `（第 ${seg.leg} 回合）` : ""} · 第 ${seg.week} 周 · ${dayRangeText(seg)}` +
@@ -305,14 +327,22 @@ export function CalendarView({
                               type="button"
                               className={`cal-block ${lanes.find((l) => l.tournamentId === seg.tournamentId)?.tone ?? "event"}` +
                                 `${seg.id === selectedSegmentId ? " selected" : ""}` +
-                                `${state === "published" ? " is-locked" : state === "saved" ? " is-saved" : " is-draft"}`}
+                                `${state === "published" ? " is-locked" : state === "saved" ? " is-saved" : " is-draft"}` +
+                                `${flag ? " has-flag" : ""}`}
                               title={tip}
                               aria-expanded={seg.id === selectedSegmentId}
                               style={{ gridColumn: `${seg.dayStart} / ${seg.dayEnd + 1}`, gridRow: lane }}
                               onClick={() => onSelectSegment(seg.id === selectedSegmentId ? null : seg.id)}
                             >
-                              <span className="cal-label">{blockLabel(seg)}</span>
-                              {flag && <span className={`cal-flag ${flag.level}`}>{flag.n}</span>}
+                              {/* .cal-head 把别名 / 轮号 / 角标绑成一组：场次数排在其后，同排放得下才显示
+                                  （放不下整段折行隐藏，见 styles.css .cal-block） */}
+                              <span className="cal-head">
+                                <span className="cal-label">
+                                  {label.alias ? <span className="cal-alias">{label.alias}</span> : null}
+                                  <span className="cal-round">{label.round}</span>
+                                </span>
+                                {flag && <span className={`cal-flag ${flag.level}`}>{flag.n}</span>}
+                              </span>
                               <span className="cal-meta">
                                 {seg.scheduledCount}/{seg.matchCount}
                               </span>
@@ -458,6 +488,8 @@ function CalendarDetail({
           <thead>
             <tr>
               <th>场次</th>
+              <th>主队</th>
+              <th>客队</th>
               <th>开球档位</th>
               <th>状态</th>
             </tr>
@@ -465,7 +497,7 @@ function CalendarDetail({
           <tbody>
             {placements.length === 0 ? (
               <tr>
-                <td colSpan={3} className="cal-status">
+                <td colSpan={5} className="cal-status">
                   这个轮次安排还没有已定的开球档位。
                 </td>
               </tr>
@@ -473,6 +505,9 @@ function CalendarDetail({
               placements.map((p) => (
                 <tr key={p.matchId}>
                   <td className="cal-time">#{p.matchId}</td>
+                  {/* 队名缺失（旧后端 / entry 悬空）兜底「主队」「客队」，同 public.ts 口径 */}
+                  <td>{p.homeTeamName ?? "主队"}</td>
+                  <td>{p.awayTeamName ?? "客队"}</td>
                   <td className="cal-time">{kickoffText(p.week, p.day, p.time) ?? "—"}</td>
                   <td className="cal-status">
                     {p.override ? <span className="cal-tag pending">改期</span> : <span className="cal-tag ok">已定</span>}

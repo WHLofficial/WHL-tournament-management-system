@@ -34,6 +34,16 @@ export type BoardOps = {
   restoreRevision: (rev: RevisionDto) => Promise<void>;
 };
 
+/** 矩阵几何常量：赛事列宽 + 两种密度（舒适/紧凑）的周列最小宽；内联样式与入口文案共用这一份 */
+export const BOARD_LANE_COL = 216;
+export const BOARD_COL = { comfort: 56, compact: 48 } as const;
+export type BoardDensity = keyof typeof BOARD_COL;
+
+/** 矩阵排满（不横滚）所需的最小内容宽：赛事列 + 周数 × 周列宽（31 周舒适 1952 / 紧凑 1704） */
+export function boardMinWidth(weeks: number, density: BoardDensity): number {
+  return BOARD_LANE_COL + BOARD_COL[density] * weeks;
+}
+
 function statusLabel(rev: RevisionDto): string {
   return revisionStatusText(rev.status);
 }
@@ -253,8 +263,10 @@ export function BoardView({
             className="sb-board"
             aria-label="各赛事排期矩阵"
             style={{
-              gridTemplateColumns: `216px repeat(${weeks}, minmax(${compact ? 48 : 56}px, 1fr))`,
-              minWidth: `${216 + (compact ? 48 : 56) * weeks}px`,
+              gridTemplateColumns: `${BOARD_LANE_COL}px repeat(${weeks}, minmax(${
+                compact ? BOARD_COL.compact : BOARD_COL.comfort
+              }px, 1fr))`,
+              minWidth: `${boardMinWidth(weeks, compact ? "compact" : "comfort")}px`,
             }}
           >
             <div className="sb-corner">赛事 / 轮次</div>
@@ -586,6 +598,8 @@ function BoardInspector({
             <thead>
               <tr>
                 <th>场次</th>
+                <th>主队</th>
+                <th>客队</th>
                 <th>开球档位</th>
                 <th>状态</th>
               </tr>
@@ -593,7 +607,7 @@ function BoardInspector({
             <tbody>
               {placements.length === 0 ? (
                 <tr>
-                  <td colSpan={3} className="sb-muted">
+                  <td colSpan={5} className="sb-muted">
                     这个轮次安排还没有已定的开球档位。
                   </td>
                 </tr>
@@ -601,6 +615,9 @@ function BoardInspector({
                 placements.map((p) => (
                   <tr key={p.matchId}>
                     <td className="time">#{p.matchId}</td>
+                    {/* 队名缺失（旧后端 / entry 悬空）兜底「主队」「客队」，与赛历详情同口径 */}
+                    <td>{p.homeTeamName ?? "主队"}</td>
+                    <td>{p.awayTeamName ?? "客队"}</td>
                     <td className="time">{kickoffText(p.week, p.day, p.time) ?? "—"}</td>
                     <td>
                       {p.override ? <span className="sb-tag hard">改期</span> : <span className="sb-tag ok">已定</span>}

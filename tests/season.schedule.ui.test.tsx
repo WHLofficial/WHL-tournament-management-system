@@ -5,12 +5,13 @@
 //   三态（骨架/错误重试/空态）、视图互切、深链下钻（High-1：跨赛事 14 号）、
 //   旧 KickoffTab 的单段下钻与放行通道用例原样保留。
 // 工具与 fixtures 从 tests/season.overview.ui.test.tsx 原样迁移（手搓 createRoot，仓库未装 @testing-library）。
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, Route, Routes, useSearchParams } from "react-router";
-import { SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
-import { BoardView } from "../src/pages/season/BoardView";
+import { MemoryRouter, Route, Routes, useLocation, useSearchParams } from "react-router";
+import { SeasonScheduleEntry, SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
+import { boardMinWidth, BOARD_COL, BOARD_LANE_COL, BoardView } from "../src/pages/season/BoardView";
 import KickoffTab from "../src/pages/KickoffTab";
 import { TournamentManage } from "../src/pages/TournamentManage";
 import type { TournamentDetailDTO } from "../shared/types";
@@ -120,9 +121,37 @@ function overviewFixture() {
         scheduledCount: 2,
         playableCount: 2,
       },
+      {
+        // 单日段：块标签只显示轮号（无别名），垫「单日块」标签断言
+        id: 230,
+        tournamentId: 13,
+        tournamentName: "S9 | 顶级联赛",
+        competition: "top",
+        stream: "league",
+        round: 5,
+        leg: null,
+        week: 11,
+        dayStart: 6,
+        dayEnd: 6,
+        lockedAt: null,
+        hasOverride: false,
+        matchCount: 2,
+        scheduledCount: 1,
+        playableCount: 2,
+      },
     ],
     placements: [
-      { matchId: 101, segmentId: 201, week: 1, day: 6, time: "17:30", override: false, reason: null },
+      {
+        matchId: 101,
+        segmentId: 201,
+        week: 1,
+        day: 6,
+        time: "17:30",
+        override: false,
+        reason: null,
+        homeTeamName: "红一",
+        awayTeamName: "蓝二",
+      },
     ],
     unmatchedMatchIds: [157],
     savedSegmentIds: [202],
@@ -417,6 +446,185 @@ describe("赛季排期页 · 赛历视图（默认工作台）", () => {
     expect(b214.className).not.toContain("is-draft");
   });
 
+  it("移动端只读说明常驻 DOM（P0-5：jsdom 不求值媒体查询，≤900px 的显隐由 styles.css 静态锁守）", async () => {
+    mountPage();
+    await flush();
+    await flush();
+    const note = host!.querySelector(".cal-mobile-note");
+    expect(note).toBeTruthy();
+    expect(note!.textContent).toBe("移动端仅查看，编辑请用桌面端");
+    // 点开详情：说明不是写操作入口，详情表保持 场次/主队/客队/开球档位/状态 五列，无球场列
+    await click(calBlock(2, "2 / 4")); // 211 无已排时刻 → 空表提示
+    const head = host!.querySelector(".cal-match-table thead")!;
+    expect([...head.querySelectorAll("th")].map((th) => th.textContent)).toEqual([
+      "场次",
+      "主队",
+      "客队",
+      "开球档位",
+      "状态",
+    ]);
+  });
+
+  it("块标签：跨日块 = 别名 + 轮号（顶级/冠军杯），单日块只显示轮号、无别名，页面上没有孤立的「轮」", async () => {
+    mountPage();
+    await flush();
+    await flush();
+
+    // 跨日块：别名（空间不够时省略号让位）+ 轮号（mono 记号，不收缩）分 span（textContent 无空格，间距是 CSS gap）
+    const b201 = calBlock(1, "6 / 8");
+    expect(b201.querySelector(".cal-label")?.textContent).toBe("顶级1");
+    expect(b201.querySelector(".cal-alias")?.textContent).toBe("顶级");
+    expect(b201.querySelector(".cal-round")?.textContent).toBe("1");
+    expect(calBlock(2, "2 / 4").querySelector(".cal-label")?.textContent).toBe("冠军杯1");
+    expect(calBlock(2, "6 / 8").querySelector(".cal-label")?.textContent).toBe("顶级2");
+    // 带体检角标的块挂 has-flag（带角标的块不显示场次数的 CSS 挂钩）
+    expect(calBlock(2, "2 / 4").className).toContain("has-flag");
+
+    // 单日块（230 W11 D6-D6）：只放轮号，没有别名 span
+    const single = calBlock(11, "6 / 7");
+    expect(single.querySelector(".cal-label")?.textContent).toBe("5");
+    expect(single.querySelector(".cal-alias")).toBeNull();
+
+    // 全页没有任何标签文本是孤立的「轮」（旧 split(" ").pop() 规则的残留）
+    const labels = [...host!.querySelectorAll(".cal-label")].map((l) => l.textContent);
+    expect(labels.length).toBeGreaterThan(0);
+    for (const text of labels) expect(text).not.toBe("轮");
+  });
+
+  it("块结构：.cal-head 把标签与角标绑成一组，场次数是它的兄弟（放不下时整段折行隐藏，不再半截）", async () => {
+    mountPage();
+    await flush();
+    await flush();
+
+    // 带角标的跨日块（211：hard 角标 1）：标签与角标都在 .cal-head 里，场次数是块的直接子元素
+    const flagged = calBlock(2, "2 / 4");
+    const head = flagged.querySelector(":scope > .cal-head");
+    expect(head).toBeTruthy();
+    expect(head!.querySelector(":scope > .cal-label > .cal-alias")?.textContent).toBe("冠军杯");
+    expect(head!.querySelector(":scope > .cal-label > .cal-round")?.textContent).toBe("1");
+    expect(head!.querySelector(":scope > .cal-flag.hard")?.textContent).toBe("1");
+    const meta = flagged.querySelector(":scope > .cal-meta");
+    expect(meta?.textContent).toBe("4/4");
+    expect(head!.contains(meta)).toBe(false);
+
+    // 没有角标的块结构一致：.cal-head 里只有标签
+    const plain = calBlock(1, "6 / 8"); // 201：无违规
+    expect(plain.querySelector(":scope > .cal-head > .cal-label > .cal-alias")?.textContent).toBe("顶级");
+    expect(plain.querySelector(".cal-flag")).toBeNull();
+    expect(plain.querySelector(":scope > .cal-meta")?.textContent).toBe("4/4");
+
+    // 单日块：.cal-head 里只有轮号
+    expect(calBlock(11, "6 / 7").querySelector(":scope > .cal-head")?.textContent).toBe("5");
+  });
+
+  it("详情栏场次表：表头 场次/主队/客队/开球档位/状态，行内出队名", async () => {
+    mountPage();
+    await flush();
+    await flush();
+    await click(calBlock(1, "6 / 8"));
+    const table = host!.querySelector(".cal-match-table")!;
+    expect([...table.querySelectorAll("thead th")].map((th) => th.textContent)).toEqual([
+      "场次",
+      "主队",
+      "客队",
+      "开球档位",
+      "状态",
+    ]);
+    const row = table.querySelector("tbody tr")!;
+    expect(row.textContent).toContain("#101");
+    expect(row.textContent).toContain("红一");
+    expect(row.textContent).toContain("蓝二");
+    expect(row.textContent).toContain("第 1 周 · 周六 17:30");
+  });
+
+  it("详情栏空表：colSpan 为 5（列数对齐主客队补列）", async () => {
+    mountPage();
+    await flush();
+    await flush();
+    await click(calBlock(2, "2 / 4")); // 211 无已排时刻 → 空表提示
+    const tip = host!.querySelector(".cal-match-table tbody td")!;
+    expect(tip.getAttribute("colSpan")).toBe("5");
+  });
+
+  it("空队名兜底：placements 的 homeTeamName/awayTeamName 为 null 时补「主队」「客队」（旧后端 / entry 悬空口径，P0 回归）", async () => {
+    // 本用例单独覆写 apiMock：给段 201 追加一场两队名都缺失的场次（不污染其他用例的夹具）
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      if (path === "/api/admin/seasons/1/schedule") {
+        const base = overviewFixture();
+        return {
+          ...base,
+          placements: [
+            ...base.placements,
+            {
+              matchId: 102,
+              segmentId: 201,
+              week: 1,
+              day: 7,
+              time: "18:00",
+              override: false,
+              reason: null,
+              homeTeamName: null,
+              awayTeamName: null,
+            },
+          ],
+        };
+      }
+      if (path === "/api/admin/seasons/1/schedule/preview") return previewFixture();
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+    mountPage();
+    await flush();
+    await flush();
+    await click(calBlock(1, "6 / 8")); // 段 201：#101 有队名，#102 队名缺失
+    const row = [...host!.querySelectorAll(".cal-match-table tbody tr")].find((tr) =>
+      tr.textContent?.includes("#102"),
+    )!;
+    expect(row).toBeTruthy();
+    const cells = [...row.querySelectorAll("td")].map((td) => td.textContent);
+    expect(cells[1]).toBe("主队");
+    expect(cells[2]).toBe("客队");
+    // 有队名的行不受兜底影响（同一张表两种口径并存）
+    const okRow = [...host!.querySelectorAll(".cal-match-table tbody tr")].find((tr) =>
+      tr.textContent?.includes("#101"),
+    )!;
+    expect(okRow.querySelectorAll("td")[1].textContent).toBe("红一");
+    expect(okRow.querySelectorAll("td")[2].textContent).toBe("蓝二");
+  });
+
+  it("/admin/seasons 重定向：SeasonScheduleEntry 读当前赛季后 replace 到 /admin/seasons/:id/schedule（P0 回归）", async () => {
+    // 本用例单独覆写 apiMock：重定向入口调 /api/admin/seasons/current（不进共享夹具，保持意外调用绊线）
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      if (path === "/api/admin/seasons/current") return { id: 1, name: "S9" };
+      if (path === "/api/admin/seasons/1/schedule") return overviewFixture();
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+    let path = "";
+    function PathProbe() {
+      const loc = useLocation();
+      path = loc.pathname;
+      return null;
+    }
+    mount(
+      <MemoryRouter initialEntries={["/admin/seasons"]}>
+        <Routes>
+          <Route path="/admin/seasons" element={<><SeasonScheduleEntry /><PathProbe /></>} />
+          <Route
+            path="/admin/seasons/:seasonId/schedule"
+            element={<><SeasonSchedulePage /><PathProbe /></>}
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await flush();
+    await flush();
+    expect(path).toBe("/admin/seasons/1/schedule");
+    // 落地页就是赛季排期工作台（赛历视图渲染出来），不再是「正在进入当前赛季排期…」的过渡态
+    expect(host!.querySelector(".cal-view")).toBeTruthy();
+    expect(host!.textContent).not.toContain("正在进入当前赛季排期");
+  });
+
   it("点块出 inline 详情（场次/已定/没排时间 + violation reason），插在所在 4 周行末尾，再点收起", async () => {
     mountPage();
     await flush();
@@ -568,6 +776,61 @@ describe("赛季排期页 · 宽屏总览", () => {
     expect(host!.querySelectorAll(".sb-ruler-week")[1]!.className).toContain("hard");
   });
 
+  it("入口与文案：sb-note 数字由 boardMinWidth 推导（2000/1800），不再出现 1600", async () => {
+    // 几何常量单一来源（BoardView 导出）：31 周舒适 1952 / 紧凑 1704
+    expect(BOARD_LANE_COL).toBe(216);
+    expect(BOARD_COL.comfort).toBe(56);
+    expect(BOARD_COL.compact).toBe(48);
+    expect(boardMinWidth(31, "comfort")).toBe(1952);
+    expect(boardMinWidth(31, "compact")).toBe(1704);
+
+    mountPage("/admin/seasons/1/schedule?view=board");
+    await flush();
+    await flush();
+    const note = host!.querySelector(".sb-note")!.textContent!;
+    // 1952 → ceil 到百位 2000；1704 → 1800（文案数字不手写，随周数/常量推导）
+    expect(note).toContain("2000");
+    expect(note).toContain("1800");
+    expect(note).toContain("横向滚动");
+    expect(note).not.toContain("1600");
+  });
+
+  it("移动端（matchMedia 命中 ≤768）：不渲染宽屏入口，?view=board 回退赛历视图", async () => {
+    const original = window.matchMedia;
+    try {
+      window.matchMedia = ((query: string) => ({
+        matches: query === "(max-width: 768px)",
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: () => false,
+      })) as unknown as typeof window.matchMedia;
+
+      mountPage();
+      await flush();
+      await flush();
+      expect(buttons().some((b) => b.textContent === "宽屏总览")).toBe(false);
+      expect(buttons().some((b) => b.textContent === "赛历视图")).toBe(true);
+      expect(host!.querySelector(".cal-view")).toBeTruthy();
+      expect(host!.querySelector(".season-board")).toBeNull();
+
+      // 直接打开 ?view=board 也按赛历渲染（URL 参数不动）
+      mountPage("/admin/seasons/1/schedule?view=board");
+      await flush();
+      await flush();
+      expect(host!.querySelector(".cal-view")).toBeTruthy();
+      expect(host!.querySelector(".season-board")).toBeNull();
+      expect(host!.querySelector(".sb-note")).toBeNull();
+      // 回退不改写 URL：?view=board 原样保留（P0 回归——移动端只回退渲染，不动地址栏）
+      expect(lastSearch).toBe("view=board");
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it("矩阵点 tile → inspector 标题 + 三格 stat + 场次表（含 conflict-box）", async () => {
     mountPage("/admin/seasons/1/schedule?view=board");
     await flush();
@@ -585,6 +848,28 @@ describe("赛季排期页 · 宽屏总览", () => {
     const box = host!.querySelector(".sb-inspector .sb-conflict-box")!;
     expect(box.className).toContain("hard");
     expect(box.textContent).toContain("队伍 1 间隔 40.0h < 48h");
+  });
+
+  it("inspector 场次表：表头 场次/主队/客队/开球档位/状态，行内出队名（与赛历详情同口径）", async () => {
+    mountPage("/admin/seasons/1/schedule?view=board");
+    await flush();
+    await flush();
+    await click(host!.querySelector('[data-seg="201"]')!);
+    const table = host!.querySelector(".sb-inspector .sb-match-table")!;
+    expect([...table.querySelectorAll("thead th")].map((th) => th.textContent)).toEqual([
+      "场次",
+      "主队",
+      "客队",
+      "开球档位",
+      "状态",
+    ]);
+    const row = table.querySelector("tbody tr")!;
+    expect(row.textContent).toContain("#101");
+    expect(row.textContent).toContain("红一");
+    expect(row.textContent).toContain("蓝二");
+    expect(row.textContent).toContain("第 1 周 · 周六 17:30");
+    await click(host!.querySelector('[data-seg="211"]')!);
+    expect((host!.querySelector(".sb-match-table tbody td") as HTMLElement).getAttribute("colSpan")).toBe("5");
   });
 
   it("键盘：方向键在矩阵内移动选中（左右 = 段序，上下 = 同周换 lane），Esc 清选中", async () => {
@@ -1153,5 +1438,74 @@ describe("旧 KickoffTab：整季体检可见 + 硬冲突放行通道（Medium-3
 
     expect(apiCalls.some((c) => c.path.endsWith("/schedule/commit"))).toBe(false);
     expect(text()).toContain("有整季硬冲突时必须填放行理由才能提交");
+  });
+});
+
+// P0 回归锁：五列表在窄卡里放不下时由表格自身横滚兜底（.cal-detail-row 是 overflow:hidden，
+// 不兜住状态列会被裁掉）。断点从 440 上移到 480，把 441–465 的窄卡一并纳入；≤480 同时在统计行
+// 下方渲染「← 左右滑动查看全部场次 →」滚动提示——提示挂在滚动容器外（.cal-detail-stats::after），
+// 横向滑动时不会滚出视野。
+describe("赛历详情场次表：窄屏横滚兜底 + 滚动提示（P0 回归锁）", () => {
+  const TABLE_QUERY = "@media (max-width: 480px) {";
+
+  /** 文件里所有 @media <query> { ... } 块正文（同名查询可能多处出现） */
+  function mediaBlocks(css: string, query: string): string[] {
+    const out: string[] = [];
+    for (let head = css.indexOf(query); head !== -1; head = css.indexOf(query, head + query.length)) {
+      let depth = 0;
+      let body = "";
+      for (let i = css.indexOf("{", head); i < css.length; i++) {
+        if (css[i] === "{") depth++;
+        else if (css[i] === "}" && --depth === 0) break;
+        body += css[i];
+      }
+      out.push(body);
+    }
+    return out;
+  }
+
+  it("≤480 断点内 .cal-match-table 转横向滚动容器（覆盖 441–465 的裁剪段）；基础规则仍是全宽表格", () => {
+    const css = readFileSync("src/styles.css", "utf8");
+    const blocks = mediaBlocks(css, TABLE_QUERY);
+    expect(blocks.length, "锚点缺失：≤480 的横滚兜底断点").toBeGreaterThan(0);
+    const rule = blocks[0].indexOf(".cal-match-table {");
+    expect(rule, "锚点缺失：≤480 内的 .cal-match-table 规则").toBeGreaterThan(0);
+    const block = blocks[0].slice(rule, blocks[0].indexOf("}", rule));
+    expect(block).toContain("display: block");
+    expect(block).toContain("overflow-x: auto");
+    // 基础规则不被误改：仍是全宽表格（width 100%，无 display: block）
+    const base = css.indexOf(".cal-match-table {");
+    const baseBlock = css.slice(base, css.indexOf("}", base));
+    expect(baseBlock).toContain("width: 100%");
+    expect(baseBlock).not.toContain("display: block");
+    // 旧 440 断点已上移：文件里不再有 440 的表格横滚块
+    expect(css).not.toContain("@media (max-width: 440px)");
+  });
+
+  it("横滚提示：≤480 在统计行下方渲染「← 左右滑动查看全部场次 →」，挂在滚动容器外不被滚走", () => {
+    const css = readFileSync("src/styles.css", "utf8");
+    const blocks = mediaBlocks(css, TABLE_QUERY);
+    const rule = blocks[0].indexOf(".cal-detail-stats::after");
+    expect(rule, "锚点缺失：≤480 内的滚动提示伪元素").toBeGreaterThan(0);
+    const hint = blocks[0].slice(rule, blocks[0].indexOf("}", rule));
+    expect(hint).toContain('content: "← 左右滑动查看全部场次 →"');
+    expect(hint).toContain("grid-column: 1 / -1");
+    // 提示只存在于滚动断点内：断点出现位置之前（基础规则区）没有这个伪元素
+    const first480 = css.indexOf(TABLE_QUERY);
+    expect(css.indexOf(".cal-detail-stats::after")).toBeGreaterThan(first480);
+  });
+
+  it("加载骨架与周卡墙断点一致：1101–1279 两列（screen-only，与 .cal-calendar 同款查询）", () => {
+    const css = readFileSync("src/styles.css", "utf8");
+    const SK_QUERY = "@media screen and (min-width: 1101px) and (max-width: 1279px) {";
+    const blocks = mediaBlocks(css, SK_QUERY).filter((b) => b.includes(".sk-cal"));
+    expect(blocks.length, "锚点缺失：1101–1279 的骨架两列规则").toBeGreaterThan(0);
+    const rule = blocks[0].indexOf(".sk-cal {");
+    const block = blocks[0].slice(rule, blocks[0].indexOf("}", rule));
+    expect(block).toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+    // 基础骨架仍是 4 列（≥1280 与周卡墙四周一行同款）
+    const base = css.indexOf(".sk-cal {");
+    const baseBlock = css.slice(base, css.indexOf("}", base));
+    expect(baseBlock).toContain("repeat(4, minmax(0, 1fr))");
   });
 });

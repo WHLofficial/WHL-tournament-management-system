@@ -16,9 +16,27 @@ import {
   type RevisionDto,
 } from "./data";
 import { buildLanes, CalendarView } from "./CalendarView";
-import { BoardView, ProposalSheet } from "./BoardView";
+import { boardMinWidth, BoardView, ProposalSheet } from "./BoardView";
 
 type View = "calendar" | "board";
+
+/**
+ * 移动端断点（(max-width: 768px)，与 CalendarView 的 lane 高度同一档）。
+ * matchMedia 不存在（jsdom 测试环境）返回 false：测试按桌面档处理，宽屏入口不隐藏。
+ */
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(
+    () => typeof window !== "undefined" && !!window.matchMedia?.(query).matches,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia(query);
+    const onChange = () => setMatches(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [query]);
+  return matches;
+}
 
 /** 最新 revision 的状态文案（GLOSSARY：草稿 / 已保存 / 已公布 / 已恢复） */
 function revisionPill(revisions: RevisionDto[]): string {
@@ -57,7 +75,9 @@ export function SeasonSchedulePage() {
   const parsed = Number(params.seasonId);
   const seasonId = Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
   const [searchParams, setSearchParams] = useSearchParams();
-  const view: View = searchParams.get("view") === "board" ? "board" : "calendar";
+  // ≤768 移动端矩阵放不下也不做横向扫周：view 一律按赛历渲染（URL 参数不动，桌面不受影响）
+  const isMobile = useMediaQuery("(max-width: 768px)");
+  const view: View = !isMobile && searchParams.get("view") === "board" ? "board" : "calendar";
 
   const {
     overview,
@@ -170,14 +190,17 @@ export function SeasonSchedulePage() {
             >
               赛历视图
             </button>
-            <button
-              type="button"
-              className={view === "board" ? "active" : undefined}
-              aria-pressed={view === "board"}
-              onClick={() => setSearchParams({ view: "board" })}
-            >
-              宽屏总览
-            </button>
+            {/* 移动端不渲染宽屏入口：矩阵 1952px 起步，手机上只是横滚的缩略图 */}
+            {!isMobile && (
+              <button
+                type="button"
+                className={view === "board" ? "active" : undefined}
+                aria-pressed={view === "board"}
+                onClick={() => setSearchParams({ view: "board" })}
+              >
+                宽屏总览
+              </button>
+            )}
           </div>
           {view === "calendar" ? (
             <button className="btn" type="button" onClick={() => window.print()}>
@@ -271,11 +294,22 @@ export function SeasonSchedulePage() {
             </div>
           )}
           <p className="sb-note">
-            宽屏总览视图：31 列并排，适合 ≥1600px 宽度或需要整体扫 31 周时使用；日常编辑请用
-            <button type="button" className="sb-note-link" onClick={() => setSearchParams({ view: "calendar" })}>
-              赛历视图（默认工作台）
-            </button>
-            。
+            {(() => {
+              // 文案数字从几何常量推导（周数取当前赛季），不手写；约数向上取整到百位
+              const weeks = overview.season.weeks;
+              const comfortRound = Math.ceil(boardMinWidth(weeks, "comfort") / 100) * 100;
+              const compactRound = Math.ceil(boardMinWidth(weeks, "compact") / 100) * 100;
+              return (
+                <>
+                  宽屏总览视图：{weeks} 列并排，一屏排完约需 {comfortRound}px 宽（紧凑密度约 {compactRound}
+                  px），不够宽时矩阵横向滚动；日常编辑请用
+                  <button type="button" className="sb-note-link" onClick={() => setSearchParams({ view: "calendar" })}>
+                    赛历视图（默认工作台）
+                  </button>
+                  。
+                </>
+              );
+            })()}
           </p>
           <BoardView
             overview={overview}

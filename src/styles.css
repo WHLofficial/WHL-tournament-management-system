@@ -136,6 +136,10 @@ h1,
   letter-spacing: 0.02em;
   color: #fff;
   text-decoration: none;
+  /* 品牌不参与收缩、不许断行：平铺导航钉死不收缩后，宽度不够时的挤压不能再落到品牌上
+     （否则「WHL 赛事系统」折成两行、末字孤行），改由本就允许换行的右侧集群 .topbar-right 吸收 */
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .topbar .brand-logo {
   width: 24px;
@@ -265,11 +269,15 @@ button.btn-ghost:hover:not(:disabled) {
   display: flex;
   gap: 16px;
   margin-left: 24px;
+  /* 中文标签不得被 flex 压缩逐字竖排：整条导航不参与收缩，标签不许字间断行
+     （放不下的身份段整体折叠成面板，见下方 900 / 1100 / 1253 三个按身份分档的折叠断点） */
+  flex-shrink: 0;
 }
 .nav-links a {
   color: #d6e3da;
   text-decoration: none;
   font-size: 14px;
+  white-space: nowrap;
 }
 .nav-links a:hover {
   color: #fff;
@@ -286,7 +294,8 @@ button.btn-ghost:hover:not(:disabled) {
   height: 14px;
   background: rgba(255, 255, 255, 0.22);
 }
-/* 「账号与审计」下拉：组里多于一项时收成一项，点开才展开 */
+/* 「账号与审计」下拉（桌面平铺导航）：账号组多于一项时收成一项，点开才展开；
+   收进折叠面板的宽度段里随 .nav-links 一起隐藏 */
 .nav-menu {
   position: relative;
 }
@@ -301,6 +310,7 @@ button.btn-ghost:hover:not(:disabled) {
   font-family: inherit;
   font-size: 14px;
   cursor: pointer;
+  white-space: nowrap;
 }
 .nav-menu-btn:hover {
   color: #fff;
@@ -329,6 +339,7 @@ button.btn-ghost:hover:not(:disabled) {
   border-radius: 6px;
   color: var(--ink);
   font-size: 14px;
+  white-space: nowrap;
 }
 .nav-menu-list a:hover {
   color: var(--ink);
@@ -340,6 +351,95 @@ button.btn-ghost:hover:not(:disabled) {
   background: none;
   box-shadow: none;
 }
+/* ≤1119 的折叠导航（品牌右侧开关 + 下拉面板）；显隐只靠 CSS 断点，JS 只管开合。
+   图标与右上角 ≡ 同为三条线，靠位置与无障碍名区分 */
+.nav-toggle-wrap {
+  position: relative;
+  display: none;
+}
+.nav-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: #cfe0d5;
+  cursor: pointer;
+}
+.nav-toggle-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+/* 面板样式向原弹层（.user-menu）看齐；每项 ≥44px 触达高度 */
+.nav-panel {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  min-width: 148px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 12px 32px rgba(26, 36, 32, 0.28);
+}
+.nav-panel a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 6px;
+  color: var(--ink);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.nav-panel a:hover {
+  color: var(--ink);
+  background: var(--chalk);
+}
+.nav-panel a.on {
+  color: var(--pitch);
+  font-weight: 600;
+  background: none;
+  box-shadow: none;
+}
+/* 折叠断点按身份分档（TopBar 按 role 挂档位类；平铺导航的单行临界随链接数增长）：
+   · ≤900：普通用户 / 教练（2 链接，.nav-compact）
+   · ≤1100：admin（7 链接，注册码平铺，.nav-mid）——≥1120 平铺时右侧集群约 395px（昵称 5 个汉字）
+     还剩约 30px 余量，昵称再长由右侧集群换行吸收（品牌与导航都不收缩，见上）
+   · ≤1253：superadmin（6 链接 + 「账号与审计」下拉，.nav-wide）——1254 起平铺
+   · 匿名（1 链接）与强制改密（0 链接）不挂档位类：任何宽度都放得下，绝不折叠（无媒体块命中，
+     基础规则始终平铺；「只有 1 个链接时绝不折叠」由此保证）
+   每一档的选择器都带本档前缀，档位互不波及：1120–1253 只有 superadmin 折叠，901–1100 admin 与
+   superadmin 折叠、普通用户平铺。 */
+@media (max-width: 900px) {
+  .topbar.nav-compact .nav-links {
+    display: none;
+  }
+  .topbar.nav-compact .nav-toggle-wrap {
+    display: inline-flex;
+  }
+}
+@media (max-width: 1100px) {
+  .topbar.nav-mid .nav-links {
+    display: none;
+  }
+  .topbar.nav-mid .nav-toggle-wrap {
+    display: inline-flex;
+  }
+}
+@media (max-width: 1253px) {
+  .topbar.nav-wide .nav-links {
+    display: none;
+  }
+  .topbar.nav-wide .nav-toggle-wrap {
+    display: inline-flex;
+  }
+}
 /* 右侧集群：鸣谢、竞猜站、账号区 —— 不是站内导航，不占导航栏 */
 .topbar-right {
   display: flex;
@@ -349,7 +449,7 @@ button.btn-ghost:hover:not(:disabled) {
   gap: 12px;
 }
 /* 右上角 ≡ 菜单（右侧集群）：平铺的时区三档与登出并进同一弹层（原 .tz-wrap/.tz-pop 时区下拉 +
-   userbox 里平铺的登出按钮），面板样式向 .nav-menu-list 看齐 */
+   userbox 里平铺的登出按钮），面板样式与折叠导航面板 .nav-panel 同款 */
 .user-menu-wrap {
   position: relative;
   display: inline-flex;
@@ -1083,7 +1183,18 @@ button.btn-ghost:hover:not(:disabled) {
 /* ---------- 小屏 ---------- */
 @media (max-width: 640px) {
   .container { padding: 12px; }
-  .topbar { flex-wrap: wrap; gap: 8px; padding: 10px 14px; }
+  /* 顶栏会换行：导航面板改以顶栏为定位基准（见下方 .nav-panel 覆盖） */
+  .topbar { flex-wrap: wrap; gap: 8px; padding: 10px 14px; position: relative; }
+  /* 换行后导航开关落在第一行最右：面板若仍左锚在开关上，148px 里有大半伸出屏幕（390 宽时 104px 在屏幕外），
+     还把整页撑出横向滚动。这里让面板铺满顶栏宽度、贴在顶栏正下方（641–1119 顶栏不换行，仍锚在开关上） */
+  .nav-toggle-wrap { position: static; }
+  .nav-panel {
+    top: 100%;
+    right: 0;
+    left: 0;
+    border-radius: 0 0 10px 10px;
+    border-top: 0;
+  }
   .table th, .table td { padding: 8px; font-size: 13px; }
   .format-cards { grid-template-columns: 1fr; }
 }
@@ -3320,12 +3431,6 @@ button.add-stage {
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
   }
-  /* 顶栏链接换行，不再横向溢出 */
-  .nav-links {
-    flex-wrap: wrap;
-    gap: 6px 14px;
-    margin-left: 0;
-  }
   .tab {
     padding: 10px 14px;
     white-space: nowrap;
@@ -4897,8 +5002,10 @@ button.add-stage {
 /* 骨架占位 */
 .season-empty h3 { margin-top: 0; }
 
-/* 宽屏总览需要 ≥1600px 版心（默认 container 960px 装不下 31 列矩阵） */
-.container.season-wide { max-width: 1720px; }
+/* 宽屏总览版心：矩阵最小内容宽 1952px（216px 赛事列 + 56px×31 周，见 BoardView.tsx boardMinWidth）
+   + 块外框 2px + 容器内边距 32px = 1986px；视口 ≥2001（+15px 滚动条）一屏排完不横滚，
+   紧凑密度 1704 + 34 = 1738，≥1753 排满。不够宽时矩阵在 .sb-scroll 里横向滚动 */
+.container.season-schedule.season-wide { max-width: 1986px; }
 
 /* —— 头部 board 差异：冲突 pill / 红条 / 引导文案（mockup 165-204、950-955） —— */
 .season-conflict-pill {
@@ -4950,7 +5057,29 @@ button.add-stage {
 /* ---------- 赛历视图（默认工作台）：4 周一行周卡墙 + 阶段条 + 周导航 + inline 详情 ----------
    结构与数值来源：docs/mockups/season-calendar.html v2 稿（612-736 周卡墙、223-251 阶段条、
    696-728 周导航、416-549 详情、602-610 打印）；色值走 .season-schedule 的页面级 token。 */
+/* 版心 1360：默认 container 960 下周卡仅 216px、日列 30.6px 装不下块标签；实测 1440 周卡 316.5px、
+   1280 为 292.8px（目标带 280-320 对应版心 1214-1374，取 1360 留宽裕）。:not(.season-wide)
+   是为了不把宽屏总览的容器（1986，另一条规则）一起压小。 */
+.container.season-schedule:not(.season-wide) { max-width: 1360px; }
 .cal-view { margin-top: 4px; }
+
+/* 移动端只读说明（P0-5）：元素常驻 DOM，≤900px 才显示；编辑入口只在桌面端，
+   赛历页不新增移动端编辑按钮。打印按纸张宽度求值媒体查询（A4 竖版 ≈794px 会命中
+   ≤900px），导出赛历图里不出现，见下方 @media print 的隐藏列表。 */
+.cal-mobile-note {
+  display: none;
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+@media (max-width: 900px) {
+  .cal-mobile-note { display: block; }
+}
 
 /* 阶段条：五段按周数 flex 伸缩；inset 0 -3px 底线 = 阶段色 */
 .cal-phase-strip {
@@ -4993,9 +5122,10 @@ button.add-stage {
 .cal-week-nav-scroll { overflow-x: auto; margin-bottom: 10px; }
 .cal-week-nav {
   display: grid;
-  grid-template-columns: repeat(31, minmax(30px, 1fr));
+  /* 列模板只在 CalendarView.tsx 内联一处：repeat(weeks, minmax(30px, 1fr))——这里的 31 和
+     min-width: 760px 字面量会被内联覆盖，是死代码，已删。宽屏（1360 版心）31 格全放下不横滚，
+     窄屏由 .cal-week-nav-scroll 的 overflow-x 兜住 */
   gap: 2px;
-  min-width: 760px;
 }
 .cal-week-nav button {
   padding: 4px 0 5px;
@@ -5097,14 +5227,21 @@ button.add-stage {
 }
 .cal-day-cell:first-child { border-left: 0; }
 
-/* 场次格：跨日 grid-column dayStart..dayEnd+1；赛事色四组（左 3px 粗边 + 淡底） */
+/* 场次格：跨日 grid-column dayStart..dayEnd+1；赛事色四组（左 3px 粗边 + 淡底）。
+   块是一行可折行的 flex（定高、溢出裁切）：第一行 = 标签组 .cal-head（别名 + 轮号 + 角标），场次数
+   .cal-meta 排在其后——与标签组同排放得下才显示，放不下整段折到第二行、落在块外被裁掉，不会半截。
+   左右留白 4px 下放在 .cal-head / .cal-flag / .cal-meta 上（块本身不留），窄块才能按容器查询收紧；
+   container-type 让块成为容器：内容盒 ≤92px（四列周卡墙的单日块与两日块）走下方 @container 紧凑排布 */
 .cal-block {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 3px;
+  align-content: flex-start;
+  column-gap: 2px;
+  row-gap: 0;
   min-width: 0;
   height: 22px;
-  padding: 0 4px;
+  padding: 0;
   border: 1px solid var(--cal-c-border, var(--line-strong));
   border-left-width: 3px;
   border-radius: 2px;
@@ -5112,11 +5249,13 @@ button.add-stage {
   color: var(--cal-c-text, var(--ink));
   font-family: var(--font-sans);
   font-size: 12px;
-  line-height: 22px;
+  /* = 内容盒高度（22 − 上下边框 2）：单行正好填满，文字位置与原 22px 行高居中时一致 */
+  line-height: 20px;
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
   cursor: pointer;
+  container-type: inline-size;
 }
 .cal-block:hover { border-color: var(--ink); }
 .cal-block.selected {
@@ -5134,22 +5273,56 @@ button.add-stage {
 .cal-block.sub { --cal-c-border: var(--sub); --cal-c-bg: var(--sub-bg); --cal-c-text: #6f4f12; }
 .cal-block.cup { --cal-c-border: var(--cup); --cal-c-bg: var(--cup-bg); --cal-c-text: #2f5a3a; }
 .cal-block.event { --cal-c-border: var(--event); --cal-c-bg: var(--event-bg); --cal-c-text: #7a3f24; }
+/* 标签组：别名 + 轮号 + 角标。宽度不够时的让位顺序 = 场次数 → 别名（省略号收尾）→ 轮号，
+   角标始终完整可见；全称在块 title 与详情栏 */
+.cal-block .cal-head {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 2px;
+  padding-left: 4px;
+  overflow: hidden;
+}
 .cal-block .cal-label {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 2px;
+  font-weight: 600;
+}
+/* 别名：比轮号长，空间不够时先让，省略号而不是把轮号挤掉 */
+.cal-block .cal-alias {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-weight: 600;
 }
+/* 轮号不收缩：mono 记号，两位数字仅 14.4px，比任何别名都短 */
+.cal-block .cal-round {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+}
+/* 单日块（没有别名）里轮号 + 角标仍放不下时，轮号让位、角标保住 */
+.cal-block .cal-label:not(:has(.cal-alias)) .cal-round {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+/* 带角标（必须解决/建议调整/提醒计数）的块不显示场次数，角标必须完整可见 */
+.cal-block.has-flag .cal-meta { display: none; }
 .cal-block .cal-meta {
   margin-left: auto;
   flex: 0 0 auto;
+  padding-right: 4px;
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--muted);
 }
 .cal-block .cal-flag {
   flex: 0 0 auto;
-  padding: 0 3px;
+  margin-right: 4px;
+  padding: 0 2px;
   border-radius: 2px;
   font-family: var(--font-mono);
   font-size: 12px;
@@ -5158,6 +5331,25 @@ button.add-stage {
 .cal-block .cal-flag.hard { background: var(--hard-soft); color: var(--hard); }
 .cal-block .cal-flag.soft { background: var(--soft-soft); color: var(--soft); }
 .cal-block .cal-flag.report { background: var(--report-soft); color: var(--report); }
+/* 窄块紧凑排布（内容盒 ≤92px = 四列周卡墙下的单日块与两日块；块本身不留内边距，内容盒 = 块宽 − 4）：
+   左右留白 4→2px、间隙 2→1px、角标内边距 2→1px。必须写在上面的基础规则之后——同优先级靠源顺序取胜。
+   · 单日「12」+ 两位角标 = 14.4 + 1 + 16.4 + 2 + 2 = 35.8px ≤ 37.5px（1280 宽块宽 41.5）
+   · 两日「冠军杯12」+ 两位角标 = 72.8px ≤ 79.1px（1280 宽）；四列墙从 1280 起用（见下方媒体查询），
+     更窄的宽度两日块有 93px 以上 */
+@container (max-width: 92px) {
+  .cal-block .cal-head { padding-left: 2px; gap: 1px; }
+  .cal-block .cal-label { gap: 1px; }
+  .cal-block .cal-flag { margin-right: 2px; padding: 0 1px; }
+  .cal-block .cal-meta { padding-right: 2px; }
+}
+/* 极窄块（内容盒 ≤35px）：320 宽手机的单日块（内容 33.3px），以及打印页宽 1101–1154px（如 A4 横向
+   不设边距 1122px）时的单日块（内容 32.8–35px）。角标去掉内边距，轮号与角标降到 11px：
+   「12」+ 两位角标 = 13.2 + 1 + 13.2 + 1 + 2 = 30.4px 仍放得下 */
+@container (max-width: 35px) {
+  .cal-block .cal-round,
+  .cal-block .cal-flag { font-size: 11px; }
+  .cal-block .cal-flag { margin-right: 1px; padding: 0; }
+}
 
 /* inline 详情：插在选中段所在 4 周行正下方，占满整行宽度；不定高、不内部滚动 */
 .cal-detail-row {
@@ -5249,6 +5441,27 @@ button.add-stage {
   white-space: nowrap;
 }
 .cal-match-table .cal-status { font-size: 12px; color: var(--muted); }
+/* 手机窄卡横滚兜底（同 ≤640 的 .table 兜底先例）：补了主/客队两列后，五列表在窄卡里可能放不下
+   （390 宽超出卡片 3–15px、320 超出 66–73px），而 .cal-detail-row 是 overflow:hidden，
+   状态列会被直接裁掉。让表格自己成为横向滚动容器：卡片不再溢出，状态列左移进可视区，横向滑动可看全。
+   P0：断点从 440 上移到 480——441–465 的窄卡同样在 .cal-detail-row 的裁剪范围内，一并纳入横滚容器，
+   状态列在这段宽度按构造可达（队列名单元格 CJK 可逐字换行，实际是否溢出随内容而定，容器兜住最坏情况） */
+@media (max-width: 480px) {
+  .cal-match-table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  /* 可见滚动提示：挂在统计行下方、表格上方——是滚动容器外的兄弟节点，不会被横向滚走
+     （挂在 .cal-match-table::before/::after 会成为滚动内容，滑到一半提示就没了） */
+  .cal-detail-stats::after {
+    grid-column: 1 / -1;
+    padding-top: 2px;
+    color: var(--muted);
+    font-size: 12px;
+    content: "← 左右滑动查看全部场次 →";
+  }
+}
 .cal-tag {
   display: inline-block;
   padding: 1px 5px;
@@ -5307,14 +5520,20 @@ button.add-stage {
 .cal-chip.phase-winter { background: var(--phase-winter); }
 .cal-chip.phase-spring { background: var(--phase-spring); }
 
+/* 周卡墙列数：≤1100 两周一行（屏幕与打印都生效）；1101–1279 只有屏幕也两周一行——四列时日列只有
+   35–41px，「两位轮号 + 两位角标」的单日块放不下。后一条必须限定 screen：媒体查询在打印时按纸张宽度
+   求值，A4 横向不设边距（1122px）要靠它保持四周一行；四列时的极窄块由上方「极窄块」规则兜住 */
 @media (max-width: 1100px) {
+  .cal-calendar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media screen and (min-width: 1101px) and (max-width: 1279px) {
   .cal-calendar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 768px) {
   .cal-calendar { grid-template-columns: 1fr; }
   .cal-wrap { padding: 8px; }
-  /* 触控目标 ≥44px（设计稿 §6）；lane 行高由 useLaneHeight 同步到 44px */
-  .cal-block { height: 44px; line-height: 44px; }
+  /* 触控目标 ≥44px（设计稿 §6）；lane 行高由 useLaneHeight 同步到 44px；行高 = 内容盒高度（44 − 边框 2） */
+  .cal-block { height: 44px; line-height: 42px; }
   .cal-week-rail { padding: 9px 8px; }
 }
 @media (max-width: 820px) {
@@ -5331,6 +5550,7 @@ button.add-stage {
   body:has(.cal-view) .season-head-actions,
   body:has(.cal-view) .season-breadcrumb,
   body:has(.cal-view) .cal-phase-strip,
+  body:has(.cal-view) .cal-mobile-note,
   body:has(.cal-view) .cal-detail-row { display: none !important; }
   body:has(.cal-view) .container { max-width: none; padding: 0; }
   .cal-wrap { border: 0; padding: 0; }
@@ -5471,8 +5691,8 @@ button.add-stage {
 .sb-scroll { overflow: auto; min-width: 0; }
 .sb-board {
   display: grid;
-  grid-template-columns: 216px repeat(31, minmax(56px, 1fr));
-  min-width: 1952px;
+  /* 列模板与最小宽由 BoardView 内联样式给（BOARD_LANE_COL / BOARD_COL / boardMinWidth 单一来源），
+     这里的 216/56/1952 字面量会被内联覆盖，已删 */
   background: var(--paper);
 }
 .sb-corner,
@@ -5613,8 +5833,7 @@ button.add-stage {
 }
 /* 紧凑模式保留旧密度，给需要扫全季的人切换 */
 .compact .sb-board {
-  grid-template-columns: 216px repeat(31, minmax(48px, 1fr));
-  min-width: 1740px;
+  /* 列模板与最小宽同上，来自 BoardView 内联（紧凑 48px×周数） */
 }
 .compact .sb-cell { min-height: 66px; padding: 8px 5px; }
 .compact .sb-tile { min-height: 48px; padding: 5px 6px; gap: 2px; }
@@ -6080,6 +6299,13 @@ button.add-stage {
 
 @media (max-width: 768px) {
   .sk-cal { grid-template-columns: 1fr; }
+}
+
+/* 加载骨架与周卡墙断点一致（design-season-scheduler-ui.md §10 P0-1）：1101–1279 两周一行，
+   同 .cal-calendar 用 screen-only 查询（打印按纸张宽度求值，A4 横向导出在 1046–1122px，
+   不限屏幕会让打印骨架挤成两列宽卡）——骨架只在加载中出现在屏幕上，这里仅求一致 */
+@media screen and (min-width: 1101px) and (max-width: 1279px) {
+  .sk-cal { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 /* 触控目标 ≥44px（设计稿 §6）：小屏把按钮与可点块抬到 44px；矩阵本体保底横向滚动 */
