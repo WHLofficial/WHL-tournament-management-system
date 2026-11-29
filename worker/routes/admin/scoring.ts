@@ -13,6 +13,7 @@ import { publicTournamentUrls, purgePublicUrls } from "../../lib/public-cache";
 import { buildAutoFillStmts } from "./schedule";
 import { getSuspensionConfig } from "../../lib/suspension";
 import { fetchMatchLineup, LineupError } from "../../lib/lineup";
+import { loadLineupDiff } from "../../lib/lineupDiff";
 import { auditStmt } from "../../lib/audit";
 import {
   ASSIST_METHODS,
@@ -847,10 +848,21 @@ app.get("/:id/lineup", async (c) => {
   }
   const codeOf = (tid: number | null | undefined) =>
     tid == null ? "" : (subs.find((r) => r.team_id === tid)?.code ?? "");
+  // 较上场差异：主客互不依赖，并行发；该侧没交阵容就没有可比对象，给 null
+  const [homeDiff, awayDiff] = await Promise.all([
+    lineup.home
+      ? loadLineupDiff(c.env.DB, mid, lineup.home, codeOf(lineup.home.teamId))
+      : Promise.resolve(null),
+    lineup.away
+      ? loadLineupDiff(c.env.DB, mid, lineup.away, codeOf(lineup.away.teamId))
+      : Promise.resolve(null),
+  ]);
   return c.json({
     ...lineup,
     homeCode: codeOf(lineup.home?.teamId),
     awayCode: codeOf(lineup.away?.teamId),
+    homeDiff,
+    awayDiff,
   });
 });
 

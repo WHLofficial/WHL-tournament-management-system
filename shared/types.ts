@@ -590,8 +590,38 @@ export interface MatchLineupDTO {
   away: TeamLineupDTO | null;
 }
 
+// ---------- 阵容「较上场」差异（管理端备案，v5.14.0） ----------
+
+// 差异条目里的球员。按球员 id 认人；名字/号码只出现在上一场的人按 id 现查 player 表
+// （改过名/换过号就显示最新值，球员被删后为 null，与 LineupPlayerDTO 口径一致）
+export interface LineupDiffPlayerDTO {
+  playerId: number;
+  name: string | null;
+  number: string | null;
+  /** 仅首发有；in 取本场位置、out 取上一场位置 */
+  position?: string;
+}
+
+export interface LineupDiffDTO {
+  formChanged: boolean;
+  /** null = 上一场没存战术码，只能提示「没存」；true/false = 码变/没变 */
+  codeChanged: boolean | null;
+  /** 本场有、上一场没有 */
+  inStarters: LineupDiffPlayerDTO[];
+  /** 上一场有、本场没有 */
+  outStarters: LineupDiffPlayerDTO[];
+  inBench: LineupDiffPlayerDTO[];
+  outBench: LineupDiffPlayerDTO[];
+}
+
 // 管理端 GET /api/admin/matches/:id/lineup：在 MatchLineupDTO 上附加战术码备案（公开端不返回码）
-export type AdminMatchLineupDTO = MatchLineupDTO & { homeCode: string; awayCode: string };
+// 与较上场阵容差异；没有上一场已结束场次（或上一场没交阵容）时 diff 为 null
+export type AdminMatchLineupDTO = MatchLineupDTO & {
+  homeCode: string;
+  awayCode: string;
+  homeDiff: LineupDiffDTO | null;
+  awayDiff: LineupDiffDTO | null;
+};
 
 // ---------- 阵容代打（migration 0023） ----------
 // 管理员把「提交某队某场阵容」的权限临时授给另一个账号；精确到单场，

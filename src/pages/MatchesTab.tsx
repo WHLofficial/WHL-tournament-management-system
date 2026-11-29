@@ -1457,7 +1457,14 @@ function LineupPanel({ matchId }: { matchId: number }) {
       ) : !data ? (
         <p className="muted">加载中…</p>
       ) : data.home || data.away ? (
-        <LineupGrid home={data.home} away={data.away} homeCode={data.homeCode} awayCode={data.awayCode} />
+        <LineupGrid
+          home={data.home}
+          away={data.away}
+          homeCode={data.homeCode}
+          awayCode={data.awayCode}
+          homeDiff={data.homeDiff}
+          awayDiff={data.awayDiff}
+        />
       ) : (
         <p className="muted">双方都还没提交阵容（教练在战术板 → 提交阵容）。</p>
       )}
