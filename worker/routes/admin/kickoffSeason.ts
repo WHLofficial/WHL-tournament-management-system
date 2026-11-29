@@ -188,6 +188,7 @@ app.get("/:id/schedule", async (c) => {
   ]);
   const savedSegmentIds = savedRows.results.map((r) => r.segment_id);
   const violations = validateSeason(data, rules);
+  const matchById = new Map(data.matches.map((m) => [m.id, m]));
 
   const segments = data.segments.map((s) => {
     const matches = data.matches.filter((m) => m.segmentId === s.id);
@@ -223,15 +224,21 @@ app.get("/:id/schedule", async (c) => {
       unplayable: data.matches.filter((m) => m.homeTeamId == null || m.awayTeamId == null).length,
     },
     segments,
-    placements: data.placements.map((p) => ({
-      matchId: p.matchId,
-      segmentId: p.segmentId,
-      week: p.week,
-      day: p.day,
-      time: p.time,
-      override: p.override,
-      reason: p.reason,
-    })),
+    placements: data.placements.map((p) => {
+      // 队名从 matches 带出（SeasonPlacement 只管排期语义，版本指纹不含队名）；entry 悬空为 null，前端兜底「主队/客队」
+      const m = matchById.get(p.matchId);
+      return {
+        matchId: p.matchId,
+        segmentId: p.segmentId,
+        week: p.week,
+        day: p.day,
+        time: p.time,
+        override: p.override,
+        reason: p.reason,
+        homeTeamName: m?.homeTeamName ?? null,
+        awayTeamName: m?.awayTeamName ?? null,
+      };
+    }),
     unmatchedMatchIds: data.unmatched.map((m) => m.id),
     savedSegmentIds,
     violations,

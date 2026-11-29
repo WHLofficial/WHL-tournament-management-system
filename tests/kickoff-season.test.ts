@@ -884,7 +884,9 @@ describe("赛季级排期 S3：preview / commit / publish / restore", () => {
     });
     expect(second.status).toBe(200);
     expect(((await second.json()) as CommitBody).revision.revision).toBe(2);
-  });
+    // 整季求解（3 套候选 × 固定步数）单跑已 ~5.2s 压默认 5s 线：全量并行时被其他文件挤过线必超时。
+    // P0-1 给 loadSeasonMatches 加 team JOIN 又添了一点耗时，这里放宽到 15s（只放宽基建参数，断言不动）
+  }, 15_000);
 
   it("硬冲突 commit 直接 409，一场都不落库", async () => {
     const { sqlite } = fullEnv();
@@ -996,7 +998,8 @@ describe("赛季级排期 S3：preview / commit / publish / restore", () => {
     const blocked = await post(env, "/api/admin/seasons/1/schedule/restore/1");
     expect(blocked.status).toBe(409);
     expect(((await blocked.json()) as { message: string }).message).toContain("先解锁");
-  });
+    // 同上：commit → publish → 部分提交 → 回滚全链路带多次整季求解，单跑已 ~5.1s 压线，放宽到 15s
+  }, 15_000);
 
   it("restore：回滚写回旧时刻、跳过已开赛场、落成 restored 新版本", async () => {
     const { sqlite } = fullEnv();
@@ -1040,6 +1043,8 @@ describe("赛季级排期 S3：preview / commit / publish / restore", () => {
     expect((await post(env, "/api/admin/seasons/1/schedule/restore/999")).status).toBe(404);
   });
 
+  // 全量跑在并行负载下会顶到 vitest 默认 5s（preview×2 + commit×2 + restore 重排 52 场），
+  // 提到 15s 只作用于本用例（单文件实测约 2.8s，余量 5 倍）
   it("restore：目标版本没有的新排期会被清空并计入 clearedMatchIds", async () => {
     const { sqlite } = fullEnv();
     const env = routeEnvOf(sqlite);
@@ -1083,7 +1088,7 @@ describe("赛季级排期 S3：preview / commit / publish / restore", () => {
     expect(
       sqlite.prepare("SELECT kickoff_week, kickoff_day, kickoff_time FROM match WHERE id = 105").get()
     ).toEqual({ kickoff_week: null, kickoff_day: null, kickoff_time: null });
-  });
+  }, 15_000);
 });
 
 describe("赛季级排期 S3：旧窗口接口内部改走整季体检", () => {

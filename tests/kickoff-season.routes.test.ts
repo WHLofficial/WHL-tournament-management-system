@@ -27,7 +27,15 @@ type OverviewBody = {
     unmatched: number;
   };
   segments: Array<{ id: number; matchCount: number; scheduledCount: number; lockedAt: string | null }>;
-  placements: Array<{ matchId: number; segmentId: number | null; week: number; day: number; time: string }>;
+  placements: Array<{
+    matchId: number;
+    segmentId: number | null;
+    week: number;
+    day: number;
+    time: string;
+    homeTeamName: string | null;
+    awayTeamName: string | null;
+  }>;
   violations: Array<{ level: string; reason: string }>;
   revisions: RevisionDto[];
 };
@@ -84,6 +92,17 @@ describe("赛季级排期 S5：五端点全链路", () => {
     });
     expect(before.revisions).toEqual([]);
     expect(before.violations.filter((v) => v.level === "hard")).toEqual([]);
+
+    // placements 带主客队名（entry→team JOIN）：有 entry 的场次等于夹具 team.name（fixtures teamNames；
+    // circle 第 1 轮首场 = arr[0] vs arr[7] → 红一 vs 蓝四）
+    const p101 = before.placements.find((p) => p.matchId === 101)!;
+    expect(p101).toMatchObject({ homeTeamName: "红一", awayTeamName: "蓝四" });
+    expect(before.placements.length).toBeGreaterThan(0);
+    for (const p of before.placements) {
+      // 有 entry 的场次带出队名；未配对手的场次字段可空，前端兜底「主队/客队」
+      expect(p.homeTeamName === null || p.homeTeamName.length > 0).toBe(true);
+      expect(p.awayTeamName === null || p.awayTeamName.length > 0).toBe(true);
+    }
 
     // 2) 预览：三套候选，指标与指纹齐全，不动库
     const previewRes = await post(env, "/api/admin/seasons/1/schedule/preview");

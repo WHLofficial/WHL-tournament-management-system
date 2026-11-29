@@ -61,6 +61,9 @@ export type SeasonMatch = {
   scoreAway: number | null;
   homeTeamId: number | null;
   awayTeamId: number | null;
+  /** 主/客队名（entry→team JOIN 带出，赛历详情栏展示）；entry 悬空或对手未定时为 null，前端兜底「主队/客队」 */
+  homeTeamName: string | null;
+  awayTeamName: string | null;
   kickoffWeek: number | null;
   kickoffDay: number | null;
   kickoffTime: string | null;
@@ -232,6 +235,8 @@ type MatchRow = {
   score_away: number | null;
   home_team_id: number | null;
   away_team_id: number | null;
+  home_team_name: string | null;
+  away_team_name: string | null;
   kickoff_week: number | null;
   kickoff_day: number | null;
   kickoff_time: string | null;
@@ -375,10 +380,13 @@ async function loadSeasonMatches(db: D1Database, segments: SeasonSegment[]): Pro
               m.score_home, m.score_away,
               m.kickoff_week, m.kickoff_day, m.kickoff_time,
               m.kickoff_override, m.kickoff_reason,
-              he.team_id AS home_team_id, ae.team_id AS away_team_id
+              he.team_id AS home_team_id, ae.team_id AS away_team_id,
+              ht.name AS home_team_name, at.name AS away_team_name
          FROM match m
          LEFT JOIN entry he ON he.id = m.home_entry_id
+         LEFT JOIN team ht ON ht.id = he.team_id
          LEFT JOIN entry ae ON ae.id = m.away_entry_id
+         LEFT JOIN team at ON at.id = ae.team_id
         WHERE m.stage_id IN (SELECT value FROM json_each(?))
         ORDER BY m.id`
     )
@@ -395,6 +403,8 @@ async function loadSeasonMatches(db: D1Database, segments: SeasonSegment[]): Pro
     scoreAway: m.score_away,
     homeTeamId: m.home_team_id,
     awayTeamId: m.away_team_id,
+    homeTeamName: m.home_team_name,
+    awayTeamName: m.away_team_name,
     kickoffWeek: m.kickoff_week,
     kickoffDay: m.kickoff_day,
     kickoffTime: m.kickoff_time,
@@ -1842,11 +1852,14 @@ export async function restoreSeasonRevision(
               m.kickoff_week, m.kickoff_day, m.kickoff_time,
               m.kickoff_override, m.kickoff_reason,
               a.segment_id, a.match_key,
-              he.team_id AS home_team_id, ae.team_id AS away_team_id
+              he.team_id AS home_team_id, ae.team_id AS away_team_id,
+              ht.name AS home_team_name, at.name AS away_team_name
          FROM match m
          JOIN schedule_revision_assignment a ON a.match_id = m.id
          LEFT JOIN entry he ON he.id = m.home_entry_id
+         LEFT JOIN team ht ON ht.id = he.team_id
          LEFT JOIN entry ae ON ae.id = m.away_entry_id
+         LEFT JOIN team at ON at.id = ae.team_id
         WHERE a.season_id = ? AND a.revision_id = ?`
     )
     .bind(seasonId, target.id)
@@ -1869,6 +1882,8 @@ export async function restoreSeasonRevision(
       segment_id: number | null;
       home_team_id: number | null;
       away_team_id: number | null;
+      home_team_name: string | null;
+      away_team_name: string | null;
       match_key: string;
     }>();
   if (currentRows.length !== assignments.length) {
@@ -1894,6 +1909,8 @@ export async function restoreSeasonRevision(
       scoreAway: cur.score_away,
       homeTeamId: cur.home_team_id,
       awayTeamId: cur.away_team_id,
+      homeTeamName: cur.home_team_name,
+      awayTeamName: cur.away_team_name,
       kickoffWeek: cur.kickoff_week,
       kickoffDay: cur.kickoff_day,
       kickoffTime: cur.kickoff_time,
