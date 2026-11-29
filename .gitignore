@@ -20,5 +20,6 @@ scripts/.font-cache/
 backup-*.sql
 prod-snapshot-*.sql
 
-# 本地记忆与计划文件，仅本地留存，不入库
+# 本地记忆与计划文件（含索引），仅本地留存，不入库
 memory/
+MEMORY.md
