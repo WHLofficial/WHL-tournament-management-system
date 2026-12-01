@@ -8,6 +8,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import type { TournamentDetailDTO } from "../../shared/types";
 import { weekdayCn } from "../lib/kickoff";
+import {
+  competitionOfName,
+  roundDisplayOf,
+  STREAM_LABEL,
+  type Competition,
+} from "./season/data";
 
 type WindowDto = {
   id: number;
@@ -22,6 +28,11 @@ type WindowDto = {
   scheduledCount: number;
   playableCount: number;
   hasOverride: boolean;
+  /**
+   * 0039 §4.4：该窗口的 stage_round_window 映射信息（GET /tournaments/:id/windows 逐窗附带）。
+   * 缺省 = 无映射行（旧后端 / 未迁移）→ 标签回落旧口径；displayRound=null = 升级附加赛。
+   */
+  stageRoundMapping?: { displayRound: number | null };
 };
 
 type RowDto = {
@@ -79,16 +90,27 @@ type PreviewResp = {
   unscheduled: number[];
 };
 
-const STREAM_LABEL: Record<string, string> = {
-  league: "联赛",
-  playoff: "季后赛",
-  group: "小组赛",
-  elim: "淘汰赛",
-};
-
-function windowLabel(w: WindowDto): string {
-  const leg = w.leg == null ? "" : ` · 第${w.leg}回合`;
-  return `第 ${w.week} 周 · ${STREAM_LABEL[w.stream] ?? w.stream} 第${w.round}轮${leg}（${w.matchCount} 场）`;
+function windowLabel(
+  w: WindowDto,
+  competition: Competition,
+  stageRoundCount?: number,
+): string {
+  // 没有映射行（旧后端 / 未迁移）→ 保持旧文案逐字节不变，页面不猜
+  if (!w.stageRoundMapping) {
+    const leg = w.leg == null ? "" : ` · 第${w.leg}回合`;
+    return `第 ${w.week} 周 · ${STREAM_LABEL[w.stream] ?? w.stream} 第${w.round}轮${leg}（${w.matchCount} 场）`;
+  }
+  // 0039 §4.4：有映射行 → 轮次文案从 displayRound 取：
+  // 决赛阶段第 15–20 轮 / 升级附加赛 · 首·次回合（不出数字）/ 冠军杯阶段名（1/4 决赛、半决赛、决赛）
+  const d = roundDisplayOf({
+    competition,
+    stream: w.stream,
+    round: w.round,
+    leg: w.leg,
+    displayRound: w.stageRoundMapping.displayRound,
+    stageRoundCount,
+  });
+  return `第 ${w.week} 周 · ${d.round} · ${w.matchCount} 场`;
 }
 
 function dayRangeText(dayStart: number, dayEnd: number): string {
@@ -111,6 +133,8 @@ export default function KickoffTab({
 }) {
   // High-1：下钻段属别的赛事时，窗口清单 / 下钻 / 提交全部切到段属赛事
   const tid = drill?.tournamentId ?? detail.tournament.id;
+  // 0039 §4.4：下钻页轮次文案按段属赛事归类（冠军杯→阶段名 / 次级→决赛阶段·附加赛）
+  const comp = competitionOfName(drill?.tournamentName ?? detail.tournament.name);
   const [windows, setWindows] = useState<WindowDto[] | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [view, setView] = useState<ScheduleResp | null>(null);
@@ -296,6 +320,14 @@ export default function KickoffTab({
   // S3 整季体检（与本段相关的部分）：canCommit 由这里的 hard 决定，窗口级 conflicts 只随快照留档
   const seasonIssues = preview?.seasonViolations ?? [];
   const seasonHard = seasonIssues.filter((v) => v.level === "hard").length;
+  // 冠军杯淘汰赛总轮数：同一赛事 elim 窗口里最大的 displayRound。
+  // S9=3 → 1/4 决赛/半决赛/决赛；未来 16 队=4 → 通用「淘汰赛第 N 轮」。
+  const elimStageRoundCount = (() => {
+    const rounds = (windows ?? [])
+      .filter((w) => w.stream === "elim" && w.stageRoundMapping?.displayRound != null)
+      .map((w) => w.stageRoundMapping!.displayRound as number);
+    return rounds.length > 0 ? Math.max(...rounds) : undefined;
+  })();
 
   return (
     <section className="card">
@@ -323,7 +355,7 @@ export default function KickoffTab({
           >
             {windows.map((w) => (
               <option key={w.id} value={w.id}>
-                {windowLabel(w)}
+                {windowLabel(w, comp, elimStageRoundCount)}
                 {w.lockedAt ? " · 已锁定" : ""}
               </option>
             ))}

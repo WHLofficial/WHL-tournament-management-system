@@ -15,16 +15,9 @@ import type {
   SegmentDto,
   SegmentStatus,
 } from "./data";
-import { pickBest, revisionStatusText, segmentStatus } from "./data";
+import { pickBest, revisionStatusText, segmentRoundDisplay, segmentStatus } from "./data";
 import { kickoffText } from "../../lib/kickoff";
 import { dayRangeText, phaseOf, type CalLane } from "./CalendarView";
-
-const STREAM_LABEL: Record<string, string> = {
-  league: "联赛",
-  playoff: "季后赛",
-  group: "小组赛",
-  elim: "淘汰赛",
-};
 
 export type BoardOps = {
   genPreview: () => Promise<void>;
@@ -58,8 +51,13 @@ function LockIcon() {
   );
 }
 
-function segLabel(seg: SegmentDto): string {
-  return `第 ${seg.week} 周 · 第 ${seg.round} 轮${seg.leg != null ? `（第 ${seg.leg} 回合）` : ""}`;
+/**
+ * 0039 §4.4：轮次全称改由映射驱动的 round 传入（决赛阶段第 N 轮 / 升级附加赛 · 首回合 /
+ * 1/4 决赛（第 1 回合）），组件不再拼裸 seg.round。查映射发生在调用点（conflicts 弹层
+ * 循环与 BoardInspector 均持有 overview）。
+ */
+function segLabel(seg: SegmentDto, round: string): string {
+  return `第 ${seg.week} 周 · ${round}`;
 }
 
 export function BoardView({
@@ -287,7 +285,7 @@ export function BoardView({
             })}
             {lanes.map((lane) => {
               const laneSegs = overview.segments.filter((s) => s.tournamentId === lane.tournamentId);
-              const streamText = [...new Set(laneSegs.map((s) => STREAM_LABEL[s.stream] ?? s.stream))].join(" / ");
+              const streamText = [...new Set(laneSegs.map((s) => segmentRoundDisplay(overview, s).stream))].join(" / ");
               return (
                 <Fragment key={lane.tournamentId}>
                   <div className={`sb-lane-label tone-${lane.tone}`}>
@@ -315,6 +313,7 @@ export function BoardView({
                           const level = hard > 0 ? "hard" : soft > 0 ? "soft" : report > 0 ? "report" : "";
                           const status = segmentStatus(seg, overview.savedSegmentIds);
                           const locked = status === "published";
+                          const display = segmentRoundDisplay(overview, seg);
                           const warn =
                             hard > 0 ? `${hard} 冲突` : soft > 0 ? `${soft} 建议` : report > 0 ? `${report} 提醒` : null;
                           return (
@@ -325,7 +324,7 @@ export function BoardView({
                               className={`sb-tile${
                                 status === "published" ? " locked" : status === "saved" ? " saved" : " draft"
                               }${level ? ` ${level}` : ""}${seg.id === sel.segId ? " selected" : ""}`}
-                              title={`${seg.tournamentName} · W${seg.week} · ${seg.scheduledCount}/${seg.matchCount} 已定`}
+                              title={`${seg.tournamentName} · W${seg.week} · ${display.round} · ${seg.scheduledCount}/${seg.matchCount} 已定`}
                               onClick={() => selectTile(seg)}
                             >
                               {locked && <LockIcon />}
@@ -334,7 +333,7 @@ export function BoardView({
                                 <span className="unit">场</span>
                               </span>
                               <span className="sb-meta">
-                                {STREAM_LABEL[seg.stream] ?? seg.stream} · {seg.scheduledCount}/{seg.matchCount}
+                                {display.stream} · {seg.scheduledCount}/{seg.matchCount}
                               </span>
                               {warn && <span className="sb-warn">{warn}</span>}
                             </button>
@@ -360,6 +359,7 @@ export function BoardView({
             <BoardInspector
               seg={selectedSeg}
               status={segmentStatus(selectedSeg, overview.savedSegmentIds)}
+              roundDisplay={segmentRoundDisplay(overview, selectedSeg)}
               violations={violationsBySegment.get(selectedSeg.id) ?? []}
               placements={placementsBySegment.get(selectedSeg.id) ?? []}
               busy={busy}
@@ -469,7 +469,9 @@ export function BoardView({
                             type="button"
                             className="btn small"
                             disabled={busy}
-                            onClick={() => void ops.applySuggestion(seg.id, segLabel(seg))}
+                            onClick={() =>
+                              void ops.applySuggestion(seg.id, segLabel(seg, segmentRoundDisplay(overview, seg).round))
+                            }
                           >
                             应用建议
                           </button>
@@ -494,6 +496,7 @@ type Placement = OverviewDto["placements"][number];
 function BoardInspector({
   seg,
   status,
+  roundDisplay,
   violations,
   placements,
   busy,
@@ -503,6 +506,8 @@ function BoardInspector({
 }: {
   seg: SegmentDto;
   status: SegmentStatus;
+  /** 0039 §4.4：badge 流别与轮次全称由映射驱动，不在本组件拼裸 round */
+  roundDisplay: { stream: string; round: string };
   violations: SeasonViolationDto[];
   placements: Placement[];
   busy: boolean;
@@ -530,11 +535,11 @@ function BoardInspector({
         <div className="sb-ins-head">
           <div className="sb-eyebrow">
             <span className="sb-badge">
-              {seg.tournamentName} · {STREAM_LABEL[seg.stream] ?? seg.stream}
+              {seg.tournamentName} · {roundDisplay.stream}
             </span>
             <span className={`sb-badge${status === "draft" ? " hard" : ""}`}>{statusText}</span>
           </div>
-          <h2>来自{segLabel(seg)}</h2>
+          <h2>来自{segLabel(seg, roundDisplay.round)}</h2>
           <div className="sb-ins-sub">{dayRangeText(seg)} · 开球档位只是虚拟时间标签，不会换算成真实日期</div>
         </div>
         <div className="sb-ins-stats">

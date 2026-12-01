@@ -9,15 +9,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import type { OverviewDto, SeasonViolationDto, SegmentDto, SegmentStatus } from "./data";
-import { segmentStatus, tournamentRows } from "./data";
+import { segmentRoundDisplay, segmentStatus, tournamentRows } from "./data";
 import { kickoffText, weekdayCn } from "../../lib/kickoff";
-
-const STREAM_LABEL: Record<string, string> = {
-  league: "联赛",
-  playoff: "季后赛",
-  group: "小组赛",
-  elim: "淘汰赛",
-};
 
 // 赛季阶段区间：目前是设计稿常量（season-calendar.html:808-814）。
 // TODO 数据源就绪后改为按 season_week 的 phase 配置生成，不再写死。
@@ -118,13 +111,15 @@ const COMPETITION_ALIAS: Record<string, string> = {
  * 块标签拆两段：别名 + 轮号（mono 记号）；单日块只放轮号（mockup 996-1000 规则）。
  * 轮号取裸数字：单日块在 1280 宽只有 37.5px（紧凑排布后可用 33.5px），「第 N 轮」38-44px 放不下；
  * 裸数字两位 14.4px + 间隙 1px + 两位角标 16.4px = 31.8px 放得下。
+ * 0039 §4.4：轮号不再取 seg.round，改用映射的短记号（决赛阶段 displayRound 15–20、
+ * 升级附加赛「附加」、冠军杯淘汰赛阶段名）——数字一律来自 stage_round_window，组件不写死。
  * 让位顺序（styles.css .cal-block）：场次数 → 别名（省略号）→ 轮号，角标始终完整；
- * 全称「第 N 轮」留在块 title 与详情栏。旧规则「按空格取最后一段」会剩下孤立的「轮」字，弃用。
+ * 全称「第 N 轮 / 决赛阶段第 N 轮 / 升级附加赛 · 首回合」留在块 title 与详情栏。
  */
-export function blockLabelParts(seg: SegmentDto): { alias: string | null; round: string } {
+export function blockLabelParts(seg: SegmentDto, roundShort: string): { alias: string | null; round: string } {
   const alias =
     seg.dayStart === seg.dayEnd ? null : (COMPETITION_ALIAS[seg.competition] ?? shortName(seg.tournamentName));
-  return { alias, round: String(seg.round) };
+  return { alias, round: roundShort };
 }
 
 export function dayRangeText(seg: SegmentDto): string {
@@ -307,10 +302,11 @@ export function CalendarView({
                           const flag = flagOf(segViol);
                           const lane = laneIndexOf.get(seg.tournamentId) ?? lanes.length + 1;
                           const state = segmentStatus(seg, overview.savedSegmentIds);
-                          const label = blockLabelParts(seg);
+                          const display = segmentRoundDisplay(overview, seg);
+                          const label = blockLabelParts(seg, display.short);
                           const tip =
-                            `${seg.tournamentName} · ${STREAM_LABEL[seg.stream] ?? seg.stream}第 ${seg.round} 轮` +
-                            `${seg.leg != null ? `（第 ${seg.leg} 回合）` : ""} · 第 ${seg.week} 周 · ${dayRangeText(seg)}` +
+                            `${seg.tournamentName} · ${display.round}` +
+                            ` · 第 ${seg.week} 周 · ${dayRangeText(seg)}` +
                             ` · ${seg.scheduledCount}/${seg.matchCount} 场` +
                             (segViol.some((v) => v.level === "hard")
                               ? ` · ${segViol.filter((v) => v.level === "hard").length} 处必须解决`
@@ -359,6 +355,7 @@ export function CalendarView({
                   ref={detailRef}
                   seg={selectedSeg}
                   status={segmentStatus(selectedSeg, overview.savedSegmentIds)}
+                  roundDisplay={segmentRoundDisplay(overview, selectedSeg)}
                   violations={violationsBySegment.get(selectedSeg.id) ?? []}
                   placements={placementsBySegment.get(selectedSeg.id) ?? []}
                   onClose={() => onSelectSegment(null)}
@@ -415,6 +412,7 @@ type Placement = OverviewDto["placements"][number];
 function CalendarDetail({
   seg,
   status,
+  roundDisplay,
   violations,
   placements,
   onClose,
@@ -424,6 +422,8 @@ function CalendarDetail({
 }: {
   seg: SegmentDto;
   status: SegmentStatus;
+  /** 0039 §4.4：流别与轮次全称改由 stage_round_window 映射驱动（displayRound），不写死 15–20 */
+  roundDisplay: { stream: string; round: string };
   violations: SeasonViolationDto[];
   placements: Placement[];
   onClose: () => void;
@@ -451,13 +451,11 @@ function CalendarDetail({
           <div>
             <div className="cal-eyebrow">
               <span className="cal-badge">
-                {seg.tournamentName} · {STREAM_LABEL[seg.stream] ?? seg.stream}
+                {seg.tournamentName} · {roundDisplay.stream}
               </span>
               <span className={`cal-badge${status === "draft" ? " hard" : ""}`}>{statusText}</span>
             </div>
-            <h2>
-              第 {seg.week} 周 · 第 {seg.round} 轮{seg.leg != null ? `（第 ${seg.leg} 回合）` : ""}
-            </h2>
+            <h2>第 {seg.week} 周 · {roundDisplay.round}</h2>
             <div className="cal-sub">{dayRangeText(seg)} · 开球档位是虚拟时间，不换算真实日期</div>
           </div>
           <button className="btn ghost" type="button" onClick={onClose}>

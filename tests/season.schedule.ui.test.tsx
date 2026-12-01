@@ -12,6 +12,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation, useSearchParams } from "react-router";
 import { SeasonScheduleEntry, SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
 import { boardMinWidth, BOARD_COL, BOARD_LANE_COL, BoardView } from "../src/pages/season/BoardView";
+import { displayRoundOf, roundDisplayOf, segmentRoundDisplay, type OverviewDto } from "../src/pages/season/data";
 import KickoffTab from "../src/pages/KickoffTab";
 import { TournamentManage } from "../src/pages/TournamentManage";
 import type { TournamentDetailDTO } from "../shared/types";
@@ -838,7 +839,7 @@ describe("赛季排期页 · 宽屏总览", () => {
 
     await click(host!.querySelector('[data-seg="201"]')!);
     const ins = host!.querySelector(".sb-inspector")!;
-    expect(ins.querySelector(".sb-ins-head h2")?.textContent).toBe("来自第 1 周 · 第 1 轮");
+    expect(ins.querySelector(".sb-ins-head h2")?.textContent).toBe("来自第 1 周 · 联赛第 1 轮");
     const stats = [...ins.querySelectorAll(".sb-ins-stat")].map((s) => s.textContent);
     expect(stats).toEqual(["4场次", "4已定", "0没排时间"]);
     expect(ins.querySelector("tbody tr")?.textContent).toContain("#101");
@@ -1507,5 +1508,310 @@ describe("赛历详情场次表：窄屏横滚兜底 + 滚动提示（P0 回归�
     const base = css.indexOf(".sk-cal {");
     const baseBlock = css.slice(base, css.indexOf("}", base));
     expect(baseBlock).toContain("repeat(4, minmax(0, 1fr))");
+  });
+});
+
+// —— 0039 §4.3–4.4：stage_round_window 映射驱动的轮次展示（displayRound） ——
+// 覆盖：次级决赛阶段 15–20（displayRound 从映射取，不写死也不做 round+14 推算——
+// 39 号窗口 displayRound=20 而 round=3，若组件自行 +14 会显示 17，测试钉死这一点）、
+// 升级附加赛不出轮次数字、冠军杯淘汰赛出阶段名、旧后端（无 stageRoundWindows 字段）回落裸 round。
+function seg(
+  id: number,
+  tournamentId: number,
+  competition: "top" | "sub" | "cup",
+  stream: "league" | "playoff" | "group" | "elim",
+  round: number,
+  leg: number | null,
+  week: number,
+  dayStart: number,
+  dayEnd: number,
+): OverviewDto["segments"][number] {
+  return {
+    id,
+    tournamentId,
+    tournamentName:
+      tournamentId === 1 ? "S9 | 顶级联赛" : tournamentId === 2 ? "S9 | 次级联赛" : "S9 | 冠军杯",
+    competition,
+    stream,
+    round,
+    leg,
+    week,
+    dayStart,
+    dayEnd,
+    lockedAt: null,
+    hasOverride: false,
+    matchCount: 2,
+    scheduledCount: 0,
+    playableCount: 2,
+  };
+}
+
+function overviewMappingFixture(): OverviewDto {
+  return {
+    season: { id: 1, name: "S9", weeks: 31 },
+    counts: { segments: 12, matches: 24, scheduled: 0, unscheduled: 24, unmatched: 0 },
+    segments: [
+      seg(22, 1, "top", "league", 22, null, 28, 6, 7), // 顶级末轮，display 22
+      seg(99, 1, "top", "league", 5, null, 11, 6, 6), // 故意不映射：旧后端回落口径
+      seg(23, 2, "sub", "league", 1, null, 5, 6, 7), // 次级预赛第 1 轮，display 1
+      seg(37, 2, "sub", "playoff", 1, null, 23, 5, 7), // 决赛阶段，display 15
+      seg(38, 2, "sub", "playoff", 2, null, 24, 5, 7), // display 16
+      seg(39, 2, "sub", "playoff", 3, null, 25, 5, 7), // display 20（≠ round+14=17，钉死「从映射取」）
+      seg(43, 2, "sub", "playoff", 0, 1, 30, 2, 3), // 升级附加赛首回合，display null
+      seg(44, 2, "sub", "playoff", 0, 2, 30, 6, 7), // 升级附加赛次回合，display null
+      seg(45, 3, "cup", "group", 1, null, 8, 2, 3), // 冠军杯小组赛，display 1
+      seg(48, 3, "cup", "elim", 1, 1, 20, 2, 3), // 1/4 决赛首回合，display 1
+      seg(50, 3, "cup", "elim", 2, 1, 24, 2, 3), // 半决赛首回合，display 2
+      seg(52, 3, "cup", "elim", 3, null, 31, 6, 6), // 决赛（单回合），display 3
+    ],
+    placements: [],
+    unmatchedMatchIds: [],
+    savedSegmentIds: [],
+    violations: [],
+    revisions: [],
+    stageRoundWindows: [
+      { stageId: 1, stageRound: 22, leg: 0, windowId: 22, displayRound: 22 },
+      { stageId: 2, stageRound: 1, leg: 0, windowId: 23, displayRound: 1 },
+      // 决赛阶段两阶段共享同组窗口（stage3/4 各 6 行的 S9 形状，这里留一行示意即可）
+      { stageId: 3, stageRound: 1, leg: 0, windowId: 37, displayRound: 15 },
+      { stageId: 4, stageRound: 1, leg: 0, windowId: 37, displayRound: 15 },
+      { stageId: 3, stageRound: 2, leg: 0, windowId: 38, displayRound: 16 },
+      { stageId: 3, stageRound: 3, leg: 0, windowId: 39, displayRound: 20 },
+      { stageId: 5, stageRound: 1, leg: 1, windowId: 43, displayRound: null },
+      { stageId: 5, stageRound: 1, leg: 2, windowId: 44, displayRound: null },
+      { stageId: 6, stageRound: 1, leg: 0, windowId: 45, displayRound: 1 },
+      { stageId: 7, stageRound: 1, leg: 1, windowId: 48, displayRound: 1 },
+      { stageId: 7, stageRound: 2, leg: 1, windowId: 50, displayRound: 2 },
+      { stageId: 7, stageRound: 3, leg: 0, windowId: 52, displayRound: 3 },
+    ],
+  };
+}
+
+describe("0039 §4.4 · stage_round_window 映射驱动的轮次展示", () => {
+  // 本组用带映射的总览夹具；内层 beforeEach 覆盖外层的默认 apiMock 实现
+  beforeEach(() => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      if (path === "/api/admin/seasons/1/schedule") return overviewMappingFixture();
+      if (path === "/api/admin/seasons/1/schedule/preview") return previewFixture();
+      if (path === "/api/admin/seasons/1/schedule/commit") return commitFixture();
+      if (path === "/api/admin/seasons/1/schedule/restore/1") return restoreFixture();
+      if (path === "/api/admin/seasons/1/schedule/publish") return publishFixture();
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+  });
+
+  it("helper 三态：displayRoundOf 查得到出数字 / 附加赛出 null / 没有映射行出 undefined（leg 按 null→0 合并）", () => {
+    const overview = overviewMappingFixture();
+    expect(displayRoundOf(overview, 3, 1, null)).toBe(15); // 决赛阶段 stage3 r1
+    expect(displayRoundOf(overview, 4, 1, 0)).toBe(15); // stage4 与 stage3 共享窗口 37
+    expect(displayRoundOf(overview, 5, 1, 1)).toBeNull(); // 升级附加赛：映射明确不给数字
+    expect(displayRoundOf(overview, 1, 22, null)).toBe(22);
+    expect(displayRoundOf(overview, 99, 5, null)).toBeUndefined(); // 99 号段没有映射行
+    expect(displayRoundOf(null, 1, 22, null)).toBeUndefined(); // 总览都还没拉到
+  });
+
+  it("冠军杯淘汰赛阶段名只对 3 轮形状启用；16 队不硬套 1/4 决赛", () => {
+    expect(
+      roundDisplayOf({
+        competition: "cup",
+        stream: "elim",
+        round: 1,
+        leg: 1,
+        displayRound: 1,
+        stageRoundCount: 3,
+      }).round,
+    ).toBe("1/4 决赛（第 1 回合）");
+    expect(
+      roundDisplayOf({
+        competition: "cup",
+        stream: "elim",
+        round: 1,
+        leg: null,
+        displayRound: 1,
+        stageRoundCount: 4,
+      }).round,
+    ).toBe("淘汰赛第 1 轮");
+  });
+
+  it("helper 回落：旧后端不返回 stageRoundWindows 字段 → 一律旧口径（裸 round），页面不猜", () => {
+    const legacy = { ...overviewMappingFixture() };
+    delete legacy.stageRoundWindows;
+    const s37 = legacy.segments.find((s) => s.id === 37)!;
+    expect(segmentRoundDisplay(legacy, s37)).toEqual({
+      stream: "季后赛",
+      round: "季后赛第 1 轮",
+      short: "1",
+    });
+    const s43 = legacy.segments.find((s) => s.id === 43)!;
+    expect(segmentRoundDisplay(legacy, s43)).toEqual({
+      stream: "季后赛",
+      round: "季后赛第 0 轮（第 1 回合）",
+      short: "0",
+    });
+  });
+
+  it("赛历块标签与 title：决赛阶段 15–20 从映射取（39 号 display 20 而非 round+14=17）；没有映射行的段回落裸 round", async () => {
+    mountPage();
+    await flush();
+    await flush();
+
+    // 决赛阶段：块短记号 = displayRound，title 全称 = 决赛阶段第 N 轮，不再出现「季后赛第 1 轮」
+    const b37 = calBlock(23, "5 / 8");
+    expect(b37.querySelector(".cal-round")?.textContent).toBe("15");
+    expect(b37.querySelector(".cal-label")?.textContent).toBe("次级15");
+    expect(b37.getAttribute("title")).toContain("S9 | 次级联赛 · 决赛阶段第 15 轮");
+    expect(b37.getAttribute("title")).not.toContain("季后赛");
+    // 39 号窗口 displayRound=20：若组件自作聪明 round+14 会显示 17 —— 这里钉死 20
+    const b39 = calBlock(25, "5 / 8");
+    expect(b39.querySelector(".cal-round")?.textContent).toBe("20");
+    expect(b39.getAttribute("title")).toContain("决赛阶段第 20 轮");
+
+    // 升级附加赛：不出轮次数字，短记号「附加」
+    const b43 = calBlock(30, "2 / 4");
+    expect(b43.querySelector(".cal-round")?.textContent).toBe("附加");
+    expect(b43.getAttribute("title")).toContain("升级附加赛 · 首回合");
+    const b44 = calBlock(30, "6 / 8");
+    expect(b44.querySelector(".cal-round")?.textContent).toBe("附加");
+    expect(b44.getAttribute("title")).toContain("升级附加赛 · 次回合");
+
+    // 冠军杯：小组赛第 1 轮 / 阶段名进 title 与详情，块短记号保持数字预算（「1/4 决赛」会挤爆单日块）
+    expect(calBlock(8, "2 / 4").querySelector(".cal-round")?.textContent).toBe("1");
+    expect(calBlock(8, "2 / 4").getAttribute("title")).toContain("小组赛第 1 轮");
+    const b48 = calBlock(20, "2 / 4");
+    expect(b48.querySelector(".cal-round")?.textContent).toBe("1");
+    expect(b48.getAttribute("title")).toContain("1/4 决赛（第 1 回合）");
+    expect(calBlock(24, "2 / 4").querySelector(".cal-round")?.textContent).toBe("2");
+    expect(calBlock(24, "2 / 4").getAttribute("title")).toContain("半决赛（第 1 回合）");
+    const b52 = calBlock(31, "6 / 7");
+    expect(b52.querySelector(".cal-round")?.textContent).toBe("3");
+    expect(b52.getAttribute("title")).toContain("S9 | 冠军杯 · 决赛 · ");
+    expect(b52.getAttribute("title")).not.toContain("（第");
+
+    // 顶级 22 号窗口照旧出 22；99 号段没有映射行 → 回落裸 round 5（旧后端口径回归锁）
+    expect(calBlock(28, "6 / 8").querySelector(".cal-round")?.textContent).toBe("22");
+    expect(calBlock(11, "6 / 7").querySelector(".cal-round")?.textContent).toBe("5");
+  });
+
+  it("赛历详情栏：h2 与 badge 走映射口径（决赛阶段 / 升级附加赛 · 首回合 / 1/4 决赛）", async () => {
+    mountPage();
+    await flush();
+    await flush();
+
+    await click(calBlock(23, "5 / 8")); // 37
+    const badge37 = host!.querySelector(".cal-detail-row .cal-badge")!;
+    expect(badge37.textContent).toBe("S9 | 次级联赛 · 决赛阶段");
+    expect(host!.querySelector(".cal-detail-row h2")?.textContent).toBe("第 23 周 · 决赛阶段第 15 轮");
+
+    await click(calBlock(30, "2 / 4")); // 43
+    expect(host!.querySelector(".cal-detail-row h2")?.textContent).toBe("第 30 周 · 升级附加赛 · 首回合");
+    expect(host!.querySelector(".cal-detail-row .cal-badge")!.textContent).toBe("S9 | 次级联赛 · 升级附加赛");
+
+    await click(calBlock(20, "2 / 4")); // 48
+    expect(host!.querySelector(".cal-detail-row h2")?.textContent).toBe("第 20 周 · 1/4 决赛（第 1 回合）");
+    expect(host!.querySelector(".cal-detail-row .cal-badge")!.textContent).toBe("S9 | 冠军杯 · 淘汰赛");
+
+    await click(calBlock(11, "6 / 7")); // 99：没有映射行 → 旧口径（流别 + 裸 round）
+    expect(host!.querySelector(".cal-detail-row h2")?.textContent).toBe("第 11 周 · 联赛第 5 轮");
+    expect(host!.querySelector(".cal-detail-row .cal-badge")!.textContent).toBe("S9 | 顶级联赛 · 联赛");
+  });
+
+  it("宽屏总览：tile meta / lane 汇总 / inspector 全走映射口径；冠军杯阶段名不是裸 round 数字", async () => {
+    mountPage("/admin/seasons/1/schedule?view=board");
+    await flush();
+    await flush();
+
+    // tile meta：流别改口「决赛阶段 / 升级附加赛」，无映射的 99 回落「联赛」
+    expect(host!.querySelector('.sb-tile[data-seg="37"] .sb-meta')?.textContent).toBe("决赛阶段 · 0/2");
+    expect(host!.querySelector('.sb-tile[data-seg="43"] .sb-meta')?.textContent).toBe("升级附加赛 · 0/2");
+    expect(host!.querySelector('.sb-tile[data-seg="52"] .sb-meta')?.textContent).toBe("淘汰赛 · 0/2");
+    expect(host!.querySelector('.sb-tile[data-seg="99"] .sb-meta')?.textContent).toBe("联赛 · 0/2");
+
+    // tile title 的轮次全称（含 决赛阶段第 N 轮 / 阶段名（第 1 回合））
+    expect(host!.querySelector('.sb-tile[data-seg="39"]')?.getAttribute("title")).toContain("决赛阶段第 20 轮");
+    expect(host!.querySelector('.sb-tile[data-seg="48"]')?.getAttribute("title")).toContain("1/4 决赛（第 1 回合）");
+
+    // lane 汇总：次级 6 段聚合出 联赛 / 决赛阶段 / 升级附加赛，不再有「季后赛」
+    const subLane = [...host!.querySelectorAll(".sb-lane-label")].find((l) =>
+      l.textContent?.includes("S9 | 次级联赛"),
+    )!;
+    expect(subLane.querySelector(".meta")?.textContent).toBe("6 轮 · 联赛 / 决赛阶段 / 升级附加赛");
+
+    // inspector：badge 流别 + h2 轮次全称
+    await click(host!.querySelector('.sb-tile[data-seg="48"]')!);
+    expect(host!.querySelector(".sb-ins-head .sb-badge")?.textContent).toBe("S9 | 冠军杯 · 淘汰赛");
+    expect(host!.querySelector(".sb-ins-head h2")?.textContent).toBe("来自第 20 周 · 1/4 决赛（第 1 回合）");
+
+    await click(host!.querySelector('.sb-tile[data-seg="44"]')!);
+    expect(host!.querySelector(".sb-ins-head h2")?.textContent).toBe("来自第 30 周 · 升级附加赛 · 次回合");
+  });
+
+  it("单段下钻页（KickoffTab）：窗口下拉按映射出「决赛阶段第 15 轮 / 升级附加赛 · 首回合 / 阶段名」，无映射行回落旧文案", async () => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      // 次级联赛（tournament 2）的窗口清单：37=决赛阶段、43=升级附加赛、99=无映射行
+      if (path === "/api/admin/tournaments/2/windows")
+        return {
+          windows: [
+            { id: 23, seasonId: 1, stream: "league", round: 1, leg: null, week: 5, dayStart: 6, dayEnd: 7, lockedAt: null, matchCount: 4, scheduledCount: 0, playableCount: 4, hasOverride: false, stageRoundMapping: { displayRound: 1 } },
+            { id: 37, seasonId: 1, stream: "playoff", round: 1, leg: null, week: 23, dayStart: 5, dayEnd: 7, lockedAt: null, matchCount: 2, scheduledCount: 0, playableCount: 2, hasOverride: false, stageRoundMapping: { displayRound: 15 } },
+            { id: 43, seasonId: 1, stream: "playoff", round: 0, leg: 1, week: 30, dayStart: 2, dayEnd: 3, lockedAt: null, matchCount: 1, scheduledCount: 0, playableCount: 1, hasOverride: false, stageRoundMapping: { displayRound: null } },
+            { id: 99, seasonId: 1, stream: "playoff", round: 6, leg: null, week: 28, dayStart: 6, dayEnd: 7, lockedAt: null, matchCount: 0, scheduledCount: 0, playableCount: 0, hasOverride: false },
+          ],
+        };
+      // 冠军杯（tournament 3）的窗口清单：48=1/4 决赛、52=决赛
+      if (path === "/api/admin/tournaments/3/windows")
+        return {
+          windows: [
+            { id: 45, seasonId: 1, stream: "group", round: 1, leg: null, week: 8, dayStart: 2, dayEnd: 3, lockedAt: null, matchCount: 4, scheduledCount: 0, playableCount: 4, hasOverride: false, stageRoundMapping: { displayRound: 1 } },
+            { id: 48, seasonId: 1, stream: "elim", round: 1, leg: 1, week: 20, dayStart: 2, dayEnd: 3, lockedAt: null, matchCount: 4, scheduledCount: 0, playableCount: 4, hasOverride: false, stageRoundMapping: { displayRound: 1 } },
+            { id: 52, seasonId: 1, stream: "elim", round: 3, leg: null, week: 31, dayStart: 6, dayEnd: 6, lockedAt: null, matchCount: 1, scheduledCount: 0, playableCount: 1, hasOverride: false, stageRoundMapping: { displayRound: 3 } },
+          ],
+        };
+      const m = path.match(/\/api\/admin\/tournaments\/(\d+)\/windows\/(\d+)\/schedule$/);
+      if (m)
+        return {
+          window: { id: Number(m[2]), stream: "playoff", round: 1, leg: null, week: 23, dayStart: 5, dayEnd: 7, overridden: false, simultaneous: false, lockedAt: null },
+          matches: [],
+          violations: [],
+          blocked: null,
+        };
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+
+    mount(
+      <KickoffTab
+        detail={DETAIL}
+        reload={() => {}}
+        drill={{ segmentId: 37, tournamentId: 2, tournamentName: "S9 | 次级联赛" }}
+      />,
+    );
+    await flush();
+    await flush();
+    let options = [...host!.querySelectorAll("select option")].map((o) => o.textContent);
+    expect(options).toEqual([
+      "第 5 周 · 联赛第 1 轮 · 4 场",
+      "第 23 周 · 决赛阶段第 15 轮 · 2 场",
+      "第 30 周 · 升级附加赛 · 首回合 · 1 场",
+      // 无映射行 → 旧文案逐字节不变（页面不猜）
+      "第 28 周 · 季后赛 第6轮（0 场）",
+    ]);
+
+    unmountCurrent();
+    mount(
+      <KickoffTab
+        detail={DETAIL}
+        reload={() => {}}
+        drill={{ segmentId: 48, tournamentId: 3, tournamentName: "S9 | 冠军杯" }}
+      />,
+    );
+    await flush();
+    await flush();
+    options = [...host!.querySelectorAll("select option")].map((o) => o.textContent);
+    expect(options).toEqual([
+      "第 8 周 · 小组赛第 1 轮 · 4 场",
+      "第 20 周 · 1/4 决赛（第 1 回合） · 4 场",
+      "第 31 周 · 决赛 · 1 场",
+    ]);
   });
 });

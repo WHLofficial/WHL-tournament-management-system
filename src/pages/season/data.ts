@@ -11,7 +11,8 @@ export type SegmentDto = {
   id: number;
   tournamentId: number;
   tournamentName: string;
-  competition: string;
+  /** 后端 competitionOf 的三值归类（worker/lib/kickoffSeason.ts 同口径） */
+  competition: "top" | "sub" | "cup";
   stream: string;
   round: number;
   leg: number | null;
@@ -66,6 +67,21 @@ export type OverviewDto = {
   savedSegmentIds: number[];
   violations: SeasonViolationDto[];
   revisions: RevisionDto[];
+  /**
+   * 0039 §4.3：stage_round_window 映射行（段=窗口，windowId 即 segments[].id）。
+   * 可选字段：后端未部署/未迁移时响应里没有它，展示一律回落裸 round（旧口径）。
+   */
+  stageRoundWindows?: StageRoundWindowDto[];
+};
+
+/** 0039 §4.3：GET /schedule 的映射行（worker/routes/admin/kickoffSeason.ts:192 组装） */
+export type StageRoundWindowDto = {
+  stageId: number;
+  stageRound: number;
+  leg: number;
+  windowId: number;
+  /** null=映射明确「不显示轮次数字」（升级附加赛） */
+  displayRound: number | null;
 };
 
 export type CandidateMetrics = {
@@ -174,6 +190,125 @@ export function tournamentRows(
     else rows.set(seg.tournamentId, { tournamentId: seg.tournamentId, name: seg.tournamentName, segs: [seg] });
   }
   return [...rows.values()];
+}
+
+// —— 0039 §4.3–4.4：stage_round_window 映射驱动的轮次展示 ——
+
+export const STREAM_LABEL: Record<string, string> = {
+  league: "联赛",
+  playoff: "季后赛",
+  group: "小组赛",
+  elim: "淘汰赛",
+};
+
+/** 赛事归类（与 worker/lib/kickoffSeason.ts competitionOf 同口径）：冠军杯→cup、次级→sub、其余 top */
+export type Competition = "top" | "sub" | "cup";
+export function competitionOfName(name: string): Competition {
+  if (name.includes("冠军杯")) return "cup";
+  if (name.includes("次级")) return "sub";
+  return "top";
+}
+
+/**
+ * 冠军杯淘汰赛按 displayRound 出阶段名（S9 形状：8 队晋级 → 1/4 决赛 / 半决赛 / 决赛）。
+ * 轮数对不上（赛制变化）就回落「淘汰赛第 N 轮」，不硬造名字。
+ */
+const CUP_ELIM_STAGE_NAMES = ["1/4 决赛", "半决赛", "决赛"] as const;
+
+/**
+ * 0039 §4.1 同口径的映射查询 helper：按 (stageId, round, leg) 查 displayRound。
+ * leg 用 null 视作 0，与后端 stageRoundKey 一致。
+ * 返回三态：undefined=查不到映射行（回落裸 round）；null=映射行明确不给数字（升级附加赛）。
+ */
+export function displayRoundOf(
+  overview: Pick<OverviewDto, "stageRoundWindows"> | null,
+  stageId: number,
+  round: number,
+  leg: number | null,
+): number | null | undefined {
+  const row = (overview?.stageRoundWindows ?? []).find(
+    (r) => r.stageId === stageId && r.stageRound === round && r.leg === (leg ?? 0),
+  );
+  return row?.displayRound;
+}
+
+/**
+ * 轮次展示三件套的统一分支，赛季页（段=窗口）与单段下钻页（窗口清单）共用：
+ * - stream：流别文案（badge / tile meta / lane 汇总）——次级 playoff 按映射改口「决赛阶段 / 升级附加赛」；
+ * - round：轮次全称（详情 h2 / title tip / 下拉项）——displayRound 数字全部来自映射，不写死；
+ * - short：块标签的 mono 短记号——只放两位数字或「附加」（冠军杯阶段名太长，会挤爆 37.5px 单日块，
+ *   阶段名只进 round/title/h2 等有空间的面）。
+ * 查不到映射行（旧后端 / 未迁移 / 该窗口没映射）时三样都回落原 round 口径，页面不猜。
+ */
+export function roundDisplayOf(input: {
+  competition: Competition;
+  stream: string;
+  round: number;
+  leg: number | null;
+  /** 映射行的 displayRound：undefined=没有映射行（回落）；null=映射明确不给数字（升级附加赛） */
+  displayRound: number | null | undefined;
+  /** 同一 stage 的最大 displayRound；只用于判断冠军杯淘汰赛总轮数，缺省时用通用「淘汰赛第 N 轮」 */
+  stageRoundCount?: number;
+}): { stream: string; round: string; short: string } {
+  const { competition, stream, round, leg, displayRound, stageRoundCount } = input;
+  const legPart = leg != null ? `（第 ${leg} 回合）` : "";
+  if (displayRound === undefined) {
+    const streamLabel = STREAM_LABEL[stream] ?? stream;
+    return { stream: streamLabel, round: `${streamLabel}第 ${round} 轮${legPart}`, short: String(round) };
+  }
+  // stage5 升级附加赛：映射 displayRound=null → 只出阶段名 + 回合，不显示轮次数字
+  if (displayRound == null) {
+    const legText = leg === 1 ? "首回合" : leg === 2 ? "次回合" : null;
+    return {
+      stream: "升级附加赛",
+      round: legText ? `升级附加赛 · ${legText}` : "升级附加赛",
+      short: "附加",
+    };
+  }
+  // 冠军杯淘汰赛：只有总轮数正好是 3（S9 的 8 队形状）才用阶段名；
+  // 16 队等其它规模用通用「淘汰赛第 N 轮」，不把第 1 轮硬叫成 1/4 决赛。
+  if (competition === "cup" && stream === "elim") {
+    const stageName = stageRoundCount === CUP_ELIM_STAGE_NAMES.length
+      ? CUP_ELIM_STAGE_NAMES[displayRound - 1]
+      : undefined;
+    if (stageName != null) {
+      return { stream: "淘汰赛", round: `${stageName}${legPart}`, short: String(displayRound) };
+    }
+    return { stream: "淘汰赛", round: `淘汰赛第 ${displayRound} 轮${legPart}`, short: String(displayRound) };
+  }
+  // 次级决赛阶段：原「季后赛第 1–6 轮」按映射改显「决赛阶段第 15–20 轮」
+  if (competition === "sub" && stream === "playoff") {
+    return { stream: "决赛阶段", round: `决赛阶段第 ${displayRound} 轮`, short: String(displayRound) };
+  }
+  // 其余（联赛 / 杯赛小组赛）：流别 + displayRound 轮号，保持旧 title 的「联赛第 1 轮」口径
+  const streamLabel = STREAM_LABEL[stream] ?? stream;
+  return { stream: streamLabel, round: `${streamLabel}第 ${displayRound} 轮${legPart}`, short: String(displayRound) };
+}
+
+/** 段（=窗口）的展示三件套：按 windowId 从总览映射行取 displayRound，分支全部在 roundDisplayOf */
+export function segmentRoundDisplay(
+  overview: Pick<OverviewDto, "stageRoundWindows"> | null,
+  seg: SegmentDto,
+): { stream: string; round: string; short: string } {
+  const rows = (overview?.stageRoundWindows ?? []).filter((r) => r.windowId === seg.id);
+  const stageId = rows[0]?.stageId;
+  const stageRoundCount =
+    stageId == null
+      ? undefined
+      : Math.max(
+          0,
+          ...(overview?.stageRoundWindows ?? [])
+            .filter((r) => r.stageId === stageId && r.displayRound != null)
+            .map((r) => r.displayRound as number),
+        ) || undefined;
+  return roundDisplayOf({
+    competition: seg.competition,
+    stream: seg.stream,
+    round: seg.round,
+    leg: seg.leg,
+    displayRound: rows.length > 0 ? rows[0]!.displayRound : undefined,
+    stageRoundCount,
+  });
 }
 
 /**
