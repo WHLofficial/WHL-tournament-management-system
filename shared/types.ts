@@ -822,6 +822,36 @@ export interface LineupStatsDTO {
   away: TeamTacticsDTO | null;
 }
 
+// ---------- 教练端：我的球队（/me/team，MyTeam 工作台） ----------
+// positionGroup 只挂 MyTeam 局部 DTO，不污染 PlayerDTO（Tactics 等旧消费方不读新字段）。
+
+export type CoachPositionGroup = "GK" | "DEF" | "MID" | "FWD";
+
+export interface MyTeamPlayerDTO {
+  id: number;
+  name: string;
+  number: string | null;
+  /** 由 PlayerMeta.attrs.PosID1..4 推导；没有 meta/位置码时为 null */
+  positionGroup: CoachPositionGroup | null;
+  meta?: PlayerMeta;
+}
+
+export interface MyTeamDTO {
+  id: number;
+  name: string;
+  /** 线上队徽；team.logo_key 为空时 null */
+  logoUrl: string | null;
+  players: MyTeamPlayerDTO[];
+  members: { id: number; name: string; joinedAt: string }[];
+  entries: {
+    id: number;
+    tournamentName: string;
+    status: string;
+    groupName: string | null;
+    seed: number;
+  }[];
+}
+
 // 教练端可提交的待开比赛
 export interface CoachPendingMatchDTO {
   id: number;
@@ -836,6 +866,10 @@ export interface CoachPendingMatchDTO {
   submitted: boolean;
   /** 本场本队已授权他人代打：这期间本队教练提交会被拒 */
   proxyGranted: boolean;
+  /** 赛季周 / 星期几（1–7）/ 开球档位；未排期时为 null，前端按「待定」显示 */
+  kickoffWeek: number | null;
+  kickoffDay: number | null;
+  kickoffTime: string | null;
 }
 
 // ---------- 教练端：本队伤停/停赛概览（战术板用，只读派生） ----------
@@ -862,6 +896,101 @@ export interface CoachStatusResp {
   yellowThreshold: number; // 0 = 不启用黄牌累积停赛
   players: CoachStatusPlayerDTO[];
   injuries: InjuryWatchDTO[]; // 伤停中（跨赛事口径，不随 tournamentId 变化）
+}
+
+/** 球员本赛季俱乐部口径数据；club 查不到该球员时为 null，前端显示「—」 */
+export interface CoachPlayerSeasonStatDTO {
+  appearances: number;
+  goals: number;
+  assists: number;
+  yellow: number;
+  red: number;
+  ratingCount: number;
+  avgRating: number | null;
+  /** 门将口径：零封场数；club 缺字段时 BFF 填 0（非门将恒 0） */
+  cleanSheets: number;
+  /** 门将口径：扑救次数；club 缺字段时 BFF 填 0（非门将恒 0） */
+  saves: number;
+}
+
+export interface CoachPlayerStatsPlayerDTO {
+  playerId: number;
+  name: string;
+  number: string | null;
+  /** club 顶层 player.position（如 GK）；club 不可达时为 null */
+  position: string | null;
+  stats: CoachPlayerSeasonStatDTO | null;
+}
+
+export interface CoachPlayerStatsResp {
+  season: number | null;
+  players: CoachPlayerStatsPlayerDTO[];
+  /** 任一球员的 club 数据没取到；true 时前端按「部分数据暂不可用」降级 */
+  degraded: boolean;
+}
+
+// ---------- 教练端：本队赛季（/me/season，MyTeam 工作台 B/C 共用） ----------
+
+export interface CoachMeSeasonMatchDTO {
+  id: number;
+  stageId: number;
+  stageName: string | null;
+  stageKind: "elim" | "round_robin" | "group";
+  round: number;
+  leg: number | null;
+  kickoffWeek: number | null;
+  kickoffDay: number | null;
+  kickoffTime: string | null;
+  status: "pending" | "live" | "finished";
+  side: "home" | "away";
+  isBye: boolean;
+  /** 对手未定时为 null（entry 还没落位） */
+  opponent: {
+    teamId: number;
+    name: string;
+    logoUrl: string | null;
+  } | null;
+  scoreFor: number | null;
+  scoreAgainst: number | null;
+  penFor: number | null;
+  penAgainst: number | null;
+  /** finished 时按本队视角；pending/live 为 null */
+  result: "W" | "D" | "L" | null;
+  walkoverSide: "home" | "away" | "both" | null;
+  lineupSubmitted: boolean;
+  proxyGranted: boolean;
+}
+
+export interface CoachMeSeasonResp {
+  season: {
+    tournamentId: number;
+    tournamentName: string;
+    tournamentStatus: string;
+    entryId: number;
+    stageId: number | null;
+    stageName: string | null;
+    stageKind: "elim" | "round_robin" | "group" | null;
+    stageLabel: string;
+    team: { id: number; name: string; logoUrl: string | null };
+    summary: {
+      played: number;
+      won: number;
+      drawn: number;
+      lost: number;
+      goalsFor: number;
+      goalsAgainst: number;
+      goalDiff: number;
+      points: number | null;
+      rank: number | null;
+      rankLabel: string | null;
+      stageName: string | null;
+      form: ("W" | "D" | "L")[];
+    };
+    matches: CoachMeSeasonMatchDTO[];
+    nextMatch: CoachMeSeasonMatchDTO | null;
+    recentMatches: CoachMeSeasonMatchDTO[];
+    nextMatches: CoachMeSeasonMatchDTO[];
+  } | null;
 }
 
 export interface RoundMetaDTO {

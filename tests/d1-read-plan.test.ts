@@ -8,7 +8,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { createTestDb, sqlAll } from "./d1";
 import { FINISHED_COLS, FINISHED_FROM_ROUND } from "../worker/lib/context";
 import { TEAM_MISS_CANDIDATES_SQL, ACTIVE_INJURY_PLAYER_IDS_SQL, TOURNAMENT_TEAM_INJURIES_SQL } from "../worker/lib/injury";
-import { COACH_DEFAULT_TOURNAMENT_SQL, COACH_ME_MATCHES_SQL } from "../worker/routes/coach";
+import { COACH_DEFAULT_TOURNAMENT_SQL, COACH_ME_MATCHES_SQL, COACH_ME_SEASON_MATCHES_SQL } from "../worker/routes/coach";
 import { TOURNAMENT_TEAM_PLAYERS_SQL } from "../worker/routes/admin/tournaments";
 import {
   H2H_FORM_SQL,
@@ -99,6 +99,14 @@ describe("v5.0.1：D1 读消耗——关键查询的执行计划回归", () => {
       expect(plan).toMatch(/idx_match_status|MULTI-INDEX OR/);
       expect(plan).toContain("idx_entry_team");
     }
+  });
+
+  it("教练端赛季场次：本队 entry 走 IN 子查询，不出现 match 全表扫", () => {
+    // /me/season 一次取整季场次；OR 必须作用在 match 自身列上才能用 idx_match_home/away，
+    // 若写成 JOIN 出来的 he/ae 列会退化成 SCAN m（赛季场次随轮次线性增长）。
+    const plan = planOf(sqlite, COACH_ME_SEASON_MATCHES_SQL);
+    expect(plan).not.toMatch(/SCAN m\b/);
+    expect(plan).toMatch(/idx_match_home|idx_match_away|idx_match_stage|MULTI-INDEX OR/);
   });
 
   it("轮次综述筛选：加「有完赛场次的轮」子查询后不再全索引扫 match", () => {

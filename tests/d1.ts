@@ -6,8 +6,11 @@ import { fileURLToPath } from "node:url";
 
 export function createTestKV(seed: Map<string, string> = new Map()) {
   return {
-    async get(key: string) {
-      return seed.get(key) ?? null;
+    async get(key: string, type?: string) {
+      const raw = seed.get(key);
+      if (raw === undefined) return null;
+      // 与真实 KV 对齐：get(key, "json") 返回反序列化后的值，不是原字符串。
+      return type === "json" ? (JSON.parse(raw) as unknown) : raw;
     },
     async put(key: string, value: string) {
       seed.set(key, value);

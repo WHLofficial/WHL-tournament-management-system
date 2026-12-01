@@ -19,8 +19,15 @@ import { SQUAD_PLAYERS_SQL, squadOwnedCountSql } from "../lib/squad";
 import { auditStmt } from "../lib/audit";
 import { accountNames, findGrantForGrantee, findGrantForTeam, getGranteeSession, listGranteeSessions } from "../lib/lineupProxy";
 import { loadPlayerMeta, trimPlayerMetaForPool } from "../lib/playerMeta";
+import { mediaUrl } from "../lib/media";
+import { readStageStandings } from "../lib/standings";
+import { ordinal, positionGroupOf } from "../../shared/roster";
 import { BUILDUPS, FORMS, decodeFut25, decodeFut26 } from "../../shared/tactics";
 import type {
+  CoachMeSeasonMatchDTO,
+  CoachMeSeasonResp,
+  CoachPlayerSeasonStatDTO,
+  CoachPlayerStatsResp,
   CoachStatusPlayerDTO,
   CoachStatusResp,
   LineupSubmitBody,
@@ -87,9 +94,9 @@ function poolPlayer(
 
 // 本队名单（抽成函数供 /me/team 与教练首屏聚合 /bootstrap 共用）
 async function buildMeTeam(env: AppEnv["Bindings"], tm: number) {
-  const team = await env.DB.prepare("SELECT id, name FROM team WHERE id = ?")
+  const team = await env.DB.prepare("SELECT id, name, logo_key FROM team WHERE id = ?")
     .bind(tm)
-    .first<{ id: number; name: string }>();
+    .first<{ id: number; name: string; logo_key: string | null }>();
   const [players, members, entries] = await Promise.all([
     env.DB.prepare(SQUAD_PLAYERS_SQL)
       .bind(tm)
@@ -118,7 +125,11 @@ async function buildMeTeam(env: AppEnv["Bindings"], tm: number) {
   return {
     id: team?.id ?? tm,
     name: team?.name ?? "",
-    players: players.results.map((p) => poolPlayer(p, metas)),
+    logoUrl: mediaUrl(team?.logo_key ?? null),
+    players: players.results.map((p) => ({
+      ...poolPlayer(p, metas),
+      positionGroup: positionGroupOf(metas.get(p.id)),
+    })),
     members: members.map((m) => ({
       id: m.userId,
       name: m.name,
@@ -151,6 +162,7 @@ async function teamIdOf(env: AppEnv["Bindings"], userId: number): Promise<number
 
 // 导出给 tests/d1-read-plan.test.ts 跑 EXPLAIN QUERY PLAN 用
 export const COACH_ME_MATCHES_SQL = `SELECT m.id, m.round, m.leg, m.note,
+       m.kickoff_week, m.kickoff_day, m.kickoff_time,
        t.id AS tournament_id, t.name AS tournament_name,
        s.name AS stage_name, s.kind AS stage_kind,
        he.team_id AS home_tid, ae.team_id AS away_tid,
@@ -170,7 +182,8 @@ export const COACH_ME_MATCHES_SQL = `SELECT m.id, m.round, m.leg, m.note,
        AND (m.note IS NULL OR m.note != '${BYE_NOTE}')
        AND (m.home_entry_id IN (SELECT id FROM entry WHERE team_id = ?)
             OR m.away_entry_id IN (SELECT id FROM entry WHERE team_id = ?))
-     ORDER BY t.created_at DESC, s.sort_order, m.round, m.slot`;
+     ORDER BY (m.kickoff_week IS NULL), m.kickoff_week, m.kickoff_day, m.kickoff_time,
+              t.created_at DESC, s.sort_order, m.round, m.slot`;
 
 // 本队待开的比赛（抽成函数供 /me/matches 与教练首屏聚合 /bootstrap 共用）
 async function buildMeMatches(db: D1Database, teamId: number) {
@@ -181,6 +194,9 @@ async function buildMeMatches(db: D1Database, teamId: number) {
       id: number;
       round: number;
       leg: number | null;
+      kickoff_week: number | null;
+      kickoff_day: number | null;
+      kickoff_time: string | null;
       tournament_id: number;
       tournament_name: string;
       stage_name: string | null;
@@ -207,6 +223,9 @@ async function buildMeMatches(db: D1Database, teamId: number) {
       submitted: r.sub_id !== null,
       // 本场本队的阵容已授权别人代打：本队教练此时交不了，板上要说清缘由
       proxyGranted: r.grant_id !== null,
+      kickoffWeek: r.kickoff_week,
+      kickoffDay: r.kickoff_day,
+      kickoffTime: r.kickoff_time,
     };
   });
 }
@@ -251,7 +270,7 @@ export const COACH_DEFAULT_TOURNAMENT_SQL = `SELECT t.id AS tournament_id
        JOIN tournament t ON t.id = s.tournament_id
        LEFT JOIN entry he ON he.id = m.home_entry_id
        LEFT JOIN entry ae ON ae.id = m.away_entry_id
-       WHERE m.status = 'pending' AND t.status != 'draft'
+       WHERE m.status = 'pending' AND t.status NOT IN ('draft', 'archived')
          AND (m.note IS NULL OR m.note != '${BYE_NOTE}')
          AND (m.home_entry_id IN (SELECT id FROM entry WHERE team_id = ?)
               OR m.away_entry_id IN (SELECT id FROM entry WHERE team_id = ?))
@@ -306,6 +325,521 @@ app.get("/me/status", async (c) => {
     players: slice.players,
     injuries,
   };
+  return c.json(resp);
+});
+
+// 球员本赛季数据走 club 只读聚合：前端只认一个 BFF，不逐个球员打 club。
+// club 端点按 fc_id 查（tour player.id 与 fc_id 同键），返回 seasons[].total。
+const PLAYER_STATS_TTL_SECONDS = 600;
+const PLAYER_STATS_DEGRADED_TTL_SECONDS = 60;
+const CLUB_FETCH_TIMEOUT_MS = 5000;
+
+function clubApiBase(env: AppEnv["Bindings"]): string | null {
+  const base = env.CLUB_API_BASE?.trim().replace(/\/+$/, "");
+  return base || null;
+}
+
+async function fetchClubJson<T>(url: string): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CLUB_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { headers: { accept: "application/json" }, signal: controller.signal });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let cursor = 0;
+  async function worker() {
+    while (true) {
+      const i = cursor++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+async function clubSeasonOf(env: AppEnv["Bindings"], requested: number | null): Promise<number | null> {
+  if (requested) return requested;
+  const cacheKey = "cache:club-current-season";
+  try {
+    const cached = await env.KV.get<number>(cacheKey, "json");
+    if (typeof cached === "number" && Number.isInteger(cached)) return cached;
+  } catch {
+    /* KV 不可用就走实时查询 */
+  }
+  const base = clubApiBase(env);
+  if (base) {
+    const current = await fetchClubJson<{ season?: { season?: number } }>(`${base}/api/seasons/current`);
+    const season = current?.season?.season;
+    if (typeof season === "number" && Number.isInteger(season)) {
+      try {
+        await env.KV.put(cacheKey, JSON.stringify(season), { expirationTtl: 300 });
+      } catch {
+        /* 缓存写失败不影响本次响应 */
+      }
+      return season;
+    }
+  }
+  // club 不可达时退回 tour 自己的赛季名（S9 -> 9），保证页面仍能显示名册，只是统计会降级。
+  const row = await env.DB.prepare("SELECT name FROM season ORDER BY id DESC LIMIT 1").first<{ name: string }>();
+  const m = /^S(\d+)$/i.exec(row?.name ?? "");
+  return m ? Number(m[1]) : null;
+}
+
+async function playerSeasonStatOf(
+  env: AppEnv["Bindings"],
+  playerId: number,
+  season: number | null,
+): Promise<{ position: string | null; stats: CoachPlayerSeasonStatDTO | null } | null> {
+  const base = clubApiBase(env);
+  if (!base || season == null) return null;
+  type ClubTotal = {
+    appearances?: number;
+    goals?: number;
+    assists?: number;
+    yellow?: number;
+    red?: number;
+    ratingCount?: number;
+    avgRating?: number | null;
+    cleanSheets?: number;
+    saves?: number;
+  };
+  type ClubSeason = { season?: number; total?: ClubTotal };
+  type ClubRoot = {
+    player?: { position?: string | null };
+    seasons?: ClubSeason[];
+  };
+  type ClubPayload = ClubRoot & {
+    // 兼容旧测试/旧版 club 的 { result: ... } 包层
+    result?: ClubRoot;
+  };
+  const payload = await fetchClubJson<ClubPayload>(`${base}/api/players/${playerId}/matches`);
+  // 真实 club 响应是顶层 { player, seasons, matches }；旧/测试可能是 { result: ... }。
+  const root = payload?.result ?? payload;
+  const position = root?.player?.position ?? null;
+  const total = root?.seasons?.find((s) => s.season === season)?.total;
+  // total 缺失也要带上 position：门将列（零封/扑救）靠它决定语义，stats 仍为 null 表级降级。
+  if (!total) return { position, stats: null };
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  return {
+    position,
+    stats: {
+      appearances: num(total.appearances),
+      goals: num(total.goals),
+      assists: num(total.assists),
+      yellow: num(total.yellow),
+      red: num(total.red),
+      ratingCount: num(total.ratingCount),
+      avgRating:
+        typeof total.avgRating === "number" && Number.isFinite(total.avgRating) ? total.avgRating : null,
+      cleanSheets: num(total.cleanSheets),
+      saves: num(total.saves),
+    },
+  };
+}
+
+app.get("/me/player-stats", async (c) => {
+  const user = c.get("user")!;
+  const teamId = await teamIdOf(c.env, user.id);
+  if (!teamId) return c.json({ message: "请先绑定球队" }, 403);
+  if (!(await rateLimit(c.env, `pstats:${user.id}`, 30, 60))) {
+    return c.json({ message: "刷新太频繁，请稍后再试" }, 429);
+  }
+
+  const rawSeason = Number(c.req.query("season"));
+  const requested = Number.isInteger(rawSeason) && rawSeason > 0 ? rawSeason : null;
+  const season = await clubSeasonOf(c.env, requested);
+  const cacheKey = `cache:coach-player-stats:v2:${teamId}:${season ?? "unknown"}`;
+  try {
+    const cached = await c.env.KV.get<CoachPlayerStatsResp>(cacheKey, "json");
+    if (cached) return c.json(cached);
+  } catch {
+    /* KV 不可用就当没缓存，不阻断页面 */
+  }
+
+  const players = await c.env.DB.prepare(SQUAD_PLAYERS_SQL)
+    .bind(teamId)
+    .all<{ id: number; name: string; number: string | null }>();
+  const rows = players.results ?? [];
+  const stats = await mapLimit(rows, 6, async (p) => {
+    const r = await playerSeasonStatOf(c.env, p.id, season);
+    return {
+      playerId: p.id,
+      name: p.name,
+      number: p.number,
+      position: r?.position ?? null,
+      stats: r?.stats ?? null,
+    };
+  });
+  const degraded = !clubApiBase(c.env) || season == null || stats.some((p) => p.stats === null);
+  const resp: CoachPlayerStatsResp = { season, players: stats, degraded };
+  try {
+    await c.env.KV.put(cacheKey, JSON.stringify(resp), {
+      expirationTtl: degraded ? PLAYER_STATS_DEGRADED_TTL_SECONDS : PLAYER_STATS_TTL_SECONDS,
+    });
+  } catch {
+    /* 缓存写失败不影响本次响应 */
+  }
+  return c.json(resp);
+});
+
+// ---------- 本队赛季（MyTeam 工作台 B/C 共用，只读） ----------
+// spec §6.3：无 KV；entry + 场次 + 积分榜 + 阶段兜底四组查询。summary 优先积分榜，
+// 淘汰赛（或积分榜暂无该队行）回落本队完赛聚合，不逐场查询。
+const COACH_ME_SEASON_ENTRY_SQL = `SELECT e.id AS entry_id, t.id AS tournament_id,
+       t.name AS tournament_name, t.status AS tournament_status,
+       tm.id AS team_id, tm.name AS team_name, tm.logo_key AS team_logo_key
+     FROM entry e
+     JOIN tournament t ON t.id = e.tournament_id
+     JOIN team tm ON tm.id = e.team_id
+     WHERE e.team_id = ? AND e.tournament_id = ? AND t.status != 'draft'
+     LIMIT 1`;
+
+const COACH_ME_SEASON_LATEST_ENTRY_SQL = `SELECT e.id AS entry_id, t.id AS tournament_id,
+       t.name AS tournament_name, t.status AS tournament_status,
+       tm.id AS team_id, tm.name AS team_name, tm.logo_key AS team_logo_key
+     FROM entry e
+     JOIN tournament t ON t.id = e.tournament_id
+     JOIN team tm ON tm.id = e.team_id
+     WHERE e.team_id = ? AND t.status NOT IN ('draft', 'archived')
+     ORDER BY t.created_at DESC, e.id DESC
+     LIMIT 1`;
+
+type SeasonEntryRow = {
+  entry_id: number;
+  tournament_id: number;
+  tournament_name: string;
+  tournament_status: string;
+  team_id: number;
+  team_name: string;
+  team_logo_key: string | null;
+};
+
+// 阶段兜底：本队还没有任何场次（赛程未生成）时，仍按 spec §6.3 给「第一个非淘汰阶段」。
+const COACH_ME_SEASON_FIRST_STAGE_SQL = `SELECT id, name, kind, sort_order
+     FROM stage
+     WHERE tournament_id = ? AND kind != 'elim'
+     ORDER BY sort_order, id
+     LIMIT 1`;
+
+type SeasonFirstStageRow = {
+  id: number;
+  name: string | null;
+  kind: "round_robin" | "group";
+  sort_order: number;
+};
+
+// 导出给 tests/d1-read-plan.test.ts 跑 EXPLAIN QUERY PLAN 用。
+// 本队 entry 走 IN 子查询（保 idx_match_home/away 命中），赛事经 stage 子查询收窄，避免 match 全表 OR。
+export const COACH_ME_SEASON_MATCHES_SQL = `SELECT m.id, m.round, m.leg, m.note, m.walkover_side,
+       m.score_home, m.score_away, m.pen_home, m.pen_away, m.status, m.winner_entry_id,
+       m.kickoff_week, m.kickoff_day, m.kickoff_time,
+       s.id AS stage_id, s.name AS stage_name, s.kind AS stage_kind, s.sort_order,
+       t.id AS tournament_id, t.name AS tournament_name, t.status AS tournament_status,
+       he.id AS home_eid, ae.id AS away_eid,
+       ht.id AS home_tid, ht.name AS home_team_name, ht.logo_key AS home_logo_key,
+       at.id AS away_tid, at.name AS away_team_name, at.logo_key AS away_logo_key,
+       ts.id AS sub_id, g.id AS grant_id
+     FROM match m
+     JOIN stage s ON s.id = m.stage_id
+     JOIN tournament t ON t.id = s.tournament_id
+     LEFT JOIN entry he ON he.id = m.home_entry_id
+     LEFT JOIN entry ae ON ae.id = m.away_entry_id
+     LEFT JOIN team ht ON ht.id = he.team_id
+     LEFT JOIN team at ON at.id = ae.team_id
+     LEFT JOIN tactic_submission ts ON ts.match_id = m.id AND ts.team_id = ?
+     LEFT JOIN lineup_proxy_grant g ON g.id = (SELECT MIN(g2.id) FROM lineup_proxy_grant g2
+       WHERE g2.match_id = m.id AND g2.team_id = ? AND g2.revoked_at IS NULL)
+     WHERE (m.home_entry_id IN (SELECT id FROM entry WHERE team_id = ?)
+            OR m.away_entry_id IN (SELECT id FROM entry WHERE team_id = ?))
+       AND m.stage_id IN (SELECT s2.id FROM stage s2 WHERE s2.tournament_id = ?)
+     ORDER BY (m.kickoff_week IS NULL), m.kickoff_week, m.kickoff_day, m.kickoff_time,
+              s.sort_order, m.round, m.leg, m.id`;
+
+type SeasonMatchRow = {
+  id: number;
+  round: number;
+  leg: number | null;
+  note: string | null;
+  walkover_side: string | null;
+  score_home: number | null;
+  score_away: number | null;
+  pen_home: number | null;
+  pen_away: number | null;
+  status: "pending" | "live" | "finished";
+  winner_entry_id: number | null;
+  kickoff_week: number | null;
+  kickoff_day: number | null;
+  kickoff_time: string | null;
+  stage_id: number;
+  stage_name: string | null;
+  stage_kind: "elim" | "round_robin" | "group";
+  sort_order: number;
+  tournament_id: number;
+  tournament_name: string;
+  tournament_status: string;
+  home_eid: number | null;
+  away_eid: number | null;
+  home_tid: number | null;
+  home_team_name: string | null;
+  home_logo_key: string | null;
+  away_tid: number | null;
+  away_team_name: string | null;
+  away_logo_key: string | null;
+  sub_id: number | null;
+  grant_id: number | null;
+};
+
+function seasonMatchOf(r: SeasonMatchRow, entryId: number): CoachMeSeasonMatchDTO {
+  const home = r.home_eid === entryId;
+  const side: "home" | "away" = home ? "home" : "away";
+  const oppEntryId = home ? r.away_eid : r.home_eid;
+  const oppTid = home ? r.away_tid : r.home_tid;
+  const oppName = home ? r.away_team_name : r.home_team_name;
+  const oppLogoKey = home ? r.away_logo_key : r.home_logo_key;
+  const opponent =
+    oppEntryId != null && oppTid != null && oppName != null
+      ? { teamId: oppTid, name: oppName, logoUrl: mediaUrl(oppLogoKey) }
+      : null;
+
+  const wo = r.walkover_side;
+  const walkover: "home" | "away" | "both" | null =
+    wo === "home" || wo === "away" || wo === "both" ? wo : null;
+
+  const scoreFor = home ? r.score_home : r.score_away;
+  const scoreAgainst = home ? r.score_away : r.score_home;
+  const penFor = home ? r.pen_home : r.pen_away;
+  const penAgainst = home ? r.pen_away : r.pen_home;
+
+  let result: "W" | "D" | "L" | null = null;
+  if (r.status === "finished") {
+    if (walkover === "both") {
+      // 双弃权：双方各记负但不判胜负，UI 只显「双弃权」
+      result = null;
+    } else if (walkover != null) {
+      result = walkover === side ? "L" : "W";
+    } else if (r.winner_entry_id != null) {
+      // 点球/加时等无法用比分表达的胜负由 winner_entry_id 表达
+      result = r.winner_entry_id === entryId ? "W" : "L";
+    } else {
+      const sf = scoreFor ?? 0;
+      const sa = scoreAgainst ?? 0;
+      result = sf === sa ? "D" : sf > sa ? "W" : "L";
+    }
+  }
+
+  return {
+    id: r.id,
+    stageId: r.stage_id,
+    stageName: r.stage_name,
+    stageKind: r.stage_kind,
+    round: r.round,
+    leg: r.leg,
+    kickoffWeek: r.kickoff_week,
+    kickoffDay: r.kickoff_day,
+    kickoffTime: r.kickoff_time,
+    status: r.status,
+    side,
+    isBye: r.note === BYE_NOTE,
+    opponent,
+    scoreFor,
+    scoreAgainst,
+    penFor,
+    penAgainst,
+    result,
+    walkoverSide: walkover,
+    lineupSubmitted: r.sub_id !== null,
+    proxyGranted: r.grant_id !== null,
+  };
+}
+
+type SeasonStageMeta = { name: string | null; kind: "elim" | "round_robin" | "group"; sortOrder: number };
+
+async function buildMeSeason(
+  env: AppEnv["Bindings"],
+  entry: SeasonEntryRow,
+): Promise<NonNullable<CoachMeSeasonResp["season"]>> {
+  const [matchRes, standings, firstStage] = await Promise.all([
+    env.DB.prepare(COACH_ME_SEASON_MATCHES_SQL)
+      .bind(
+        entry.team_id,
+        entry.team_id,
+        entry.team_id,
+        entry.team_id,
+        entry.tournament_id,
+      )
+      .all<SeasonMatchRow>(),
+    readStageStandings(env.DB, entry.tournament_id),
+    env.DB.prepare(COACH_ME_SEASON_FIRST_STAGE_SQL)
+      .bind(entry.tournament_id)
+      .first<SeasonFirstStageRow>(),
+  ]);
+  const rows = matchRes.results ?? [];
+  const matches = rows.map((r) => seasonMatchOf(r, entry.entry_id));
+
+  // 阶段元数据随场次一起带回；本队场次为空时用第一个非淘汰阶段兜底（赛程未生成也有阶段名/赛制）
+  const stageMeta = new Map<number, SeasonStageMeta>();
+  for (const r of rows) {
+    if (!stageMeta.has(r.stage_id)) {
+      stageMeta.set(r.stage_id, { name: r.stage_name, kind: r.stage_kind, sortOrder: r.sort_order });
+    }
+  }
+  if (firstStage && !stageMeta.has(firstStage.id)) {
+    stageMeta.set(firstStage.id, {
+      name: firstStage.name,
+      kind: firstStage.kind,
+      sortOrder: firstStage.sort_order,
+    });
+  }
+  const firstNonElim = firstStage?.id ?? null;
+
+  // 轮空不参与「下一场/接下来五场/最近五场」；只留在 matches 里供完整赛程显示
+  const upcoming = matches.filter((m) => m.status === "pending" && !m.isBye);
+  const nextMatch = upcoming[0] ?? null;
+  const nextMatches = upcoming.slice(0, 5);
+  const finished = matches.filter((m) => m.status === "finished" && !m.isBye);
+  const recentMatches = finished.slice(-5).reverse();
+
+  // 阶段口径：下一场 → 最近一场完赛 → 第一个非淘汰阶段（都取自本队场次）
+  const stageId = nextMatch?.stageId ?? recentMatches[0]?.stageId ?? firstNonElim;
+  const meta = stageId != null ? stageMeta.get(stageId) : undefined;
+  const stageKind = meta?.kind ?? null;
+  const stageName = meta?.name ?? null;
+  const stageLabel =
+    stageName ??
+    (stageKind === "group"
+      ? "小组赛"
+      : stageKind === "round_robin"
+        ? "联赛阶段"
+        : stageKind === "elim"
+          ? "淘汰赛"
+          : "赛程");
+
+  // 积分榜优先（只覆盖 group/round_robin）；淘汰赛或榜上无本队行 → 本队完赛聚合
+  const standingStage = stageId != null ? standings.find((s) => s.stageId === stageId) : undefined;
+  const standingRow = standingStage?.groups
+    .flatMap((g) => g.rows)
+    .find((row) => row.entryId === entry.entry_id);
+
+  const summary: NonNullable<CoachMeSeasonResp["season"]>["summary"] = standingRow
+    ? {
+        played: standingRow.played,
+        won: standingRow.won,
+        drawn: standingRow.drawn,
+        lost: standingRow.lost,
+        goalsFor: standingRow.goalsFor,
+        goalsAgainst: standingRow.goalsAgainst,
+        goalDiff: standingRow.goalsFor - standingRow.goalsAgainst,
+        points: standingRow.pts,
+        rank: standingRow.rank,
+        rankLabel: ordinal(standingRow.rank),
+        stageName,
+        form: standingRow.form ?? [],
+      }
+    : (() => {
+        const won = finished.filter((m) => m.result === "W").length;
+        const drawn = finished.filter((m) => m.result === "D").length;
+        const goalsFor = finished.reduce((n, m) => n + (m.scoreFor ?? 0), 0);
+        const goalsAgainst = finished.reduce((n, m) => n + (m.scoreAgainst ?? 0), 0);
+        return {
+          played: finished.length,
+          won,
+          drawn,
+          // 双弃权 result 为 null：双方各记负（与 formLetterOf 同口径）
+          lost: finished.length - won - drawn,
+          goalsFor,
+          goalsAgainst,
+          goalDiff: goalsFor - goalsAgainst,
+          points: null,
+          rank: null,
+          rankLabel: null,
+          stageName,
+          form: recentMatches
+            // 双弃权在 seasonMatchOf 里 result=null，但榜上 form 口径双方都记 L；
+            // 回落路径也补成 L，避免同一场在两套 summary 里给出不同近况。
+            .map((m) => m.result ?? (m.walkoverSide === "both" ? "L" : null))
+            .filter((r): r is "W" | "D" | "L" => r !== null)
+            .slice(0, 5)
+            .reverse(),
+        };
+      })();
+
+  return {
+    tournamentId: entry.tournament_id,
+    tournamentName: entry.tournament_name,
+    tournamentStatus: entry.tournament_status,
+    entryId: entry.entry_id,
+    stageId,
+    stageName,
+    stageKind,
+    stageLabel,
+    team: {
+      id: entry.team_id,
+      name: entry.team_name,
+      logoUrl: mediaUrl(entry.team_logo_key),
+    },
+    summary,
+    matches,
+    nextMatch,
+    recentMatches,
+    nextMatches,
+  };
+}
+
+// 本队当前赛季（B/C 共用）。tournamentId 显式指定时必须在本队报名范围且赛事非草稿，
+// 否则 404 —— 教练手改 URL 也看不到别队/草稿赛事。
+app.get("/me/season", async (c) => {
+  const user = c.get("user")!;
+  const teamId = await teamIdOf(c.env, user.id);
+  if (!teamId) {
+    const empty: CoachMeSeasonResp = { season: null };
+    return c.json(empty);
+  }
+
+  const raw = c.req.query("tournamentId");
+  const explicit = raw != null && raw.trim() !== "" ? Number(raw) : null;
+  if (explicit != null && (!Number.isInteger(explicit) || explicit <= 0)) {
+    return c.json({ message: "赛事不存在" }, 404);
+  }
+
+  let entry: SeasonEntryRow | null = null;
+  if (explicit != null) {
+    entry = await c.env.DB.prepare(COACH_ME_SEASON_ENTRY_SQL)
+      .bind(teamId, explicit)
+      .first<SeasonEntryRow>();
+    if (!entry) return c.json({ message: "赛事不存在" }, 404);
+  } else {
+    // 默认：本队最近一场待开比赛所在赛事（口径同 /me/status、/me/matches）；
+    // 没有待开比赛就取最新报名赛事（非草稿）；再没有 → season:null。
+    const next = await c.env.DB.prepare(COACH_DEFAULT_TOURNAMENT_SQL)
+      .bind(teamId, teamId)
+      .first<{ tournament_id: number }>();
+    if (next) {
+      entry = await c.env.DB.prepare(COACH_ME_SEASON_ENTRY_SQL)
+        .bind(teamId, next.tournament_id)
+        .first<SeasonEntryRow>();
+    }
+    if (!entry) {
+      entry = await c.env.DB.prepare(COACH_ME_SEASON_LATEST_ENTRY_SQL)
+        .bind(teamId)
+        .first<SeasonEntryRow>();
+    }
+    if (!entry) {
+      const empty: CoachMeSeasonResp = { season: null };
+      return c.json(empty);
+    }
+  }
+
+  const resp: CoachMeSeasonResp = { season: await buildMeSeason(c.env, entry) };
   return c.json(resp);
 });
 

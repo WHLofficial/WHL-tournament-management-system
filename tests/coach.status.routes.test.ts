@@ -2,12 +2,13 @@
 // 钉死：停赛按赛事口径（切赛事重算）、伤停跨赛事不随赛事变、只回本队球员、
 // 草稿赛事不进列表也不当默认、未绑队回空结构、字段形状（防 D1 蛇形列名静默 undefined）。
 // 另含赛前回显契约（详情页「已提交阵容」Tab 靠它）：未开赛也能取到本队那份，对手那份拿不到。
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import { hashPassword } from "../worker/lib/crypto";
 import { computeSuspensions, getSuspensionConfig } from "../worker/lib/suspension";
 import { FORMS } from "../shared/tactics";
+import type { CoachMeSeasonResp, CoachPlayerStatsResp } from "../shared/types";
 import { applyMigrations, createTestD1, createTestKV, insertPlayer } from "./d1";
 
 let userHash = "";
@@ -110,6 +111,15 @@ function freshEnv(opts: { bind?: number | null; noAuthDb?: boolean } = {}) {
 
 const getStatus = (env: Record<string, unknown>, qs = "") =>
   app.request(`/api/coach/me/status${qs}`, { headers: { Cookie: "whl_session=tok-coach" } }, env);
+
+const getTeam = (env: Record<string, unknown>) =>
+  app.request("/api/coach/me/team", { headers: { Cookie: "whl_session=tok-coach" } }, env);
+
+const getSeason = (env: Record<string, unknown>, qs = "") =>
+  app.request(`/api/coach/me/season${qs}`, { headers: { Cookie: "whl_session=tok-coach" } }, env);
+
+const jsonResponse = (body: unknown) =>
+  new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 
 const getLineup = (env: Record<string, unknown>, mid: number) =>
   app.request(`/api/coach/matches/${mid}/lineup`, { headers: { Cookie: "whl_session=tok-coach" } }, env);
@@ -318,5 +328,643 @@ describe("教练端赛前回显本队阵容", () => {
     expect(((await (await getLineup(freshEnv({ bind: null }).env, 802)).json()) as LineupBody).lineup).toBeNull();
     // 本队不参赛的场次（冠军杯第 2 轮只有红队一侧）
     expect(((await (await getLineup(freshEnv({ bind: 11 }).env, 811)).json()) as LineupBody).lineup).toBeNull();
+  });
+});
+
+describe("教练端待开比赛的开球字段", () => {
+  it("返回 kickoffWeek/Day/Time，并按开球时间把未排期场次放最后", async () => {
+    const { env, sqlite } = freshEnv();
+    // 802 是联赛第 3 轮；811 是冠军杯第 2 轮。给两场不同开球时间，验证按周次排序。
+    sqlite.prepare("UPDATE match SET kickoff_week = 18, kickoff_day = 6, kickoff_time = '14:30' WHERE id = 802").run();
+    sqlite.prepare("UPDATE match SET kickoff_week = 17, kickoff_day = 5, kickoff_time = '20:00' WHERE id = 811").run();
+    const res = await app.request(
+      "/api/coach/me/matches",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      matches: { id: number; kickoffWeek: number | null; kickoffDay: number | null; kickoffTime: string | null }[];
+    };
+    expect(body.matches.map((m) => m.id)).toEqual([811, 802]);
+    expect(body.matches[0]).toMatchObject({ kickoffWeek: 17, kickoffDay: 5, kickoffTime: "20:00" });
+    expect(body.matches[1]).toMatchObject({ kickoffWeek: 18, kickoffDay: 6, kickoffTime: "14:30" });
+  });
+});
+
+describe("教练端球员赛季数据 BFF", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("按当前 club 赛季聚合全队，并写 KV 缓存", async () => {
+    const { env } = freshEnv();
+    env.CLUB_API_BASE = "https://club.test";
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push(url);
+        if (url.endsWith("/api/seasons/current")) {
+          return new Response(JSON.stringify({ season: { season: 9, status: "running" } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (/\/api\/players\/\d+\/matches$/.test(url)) {
+          return new Response(
+            JSON.stringify({
+              player: { position: "GK" },
+              seasons: [
+                {
+                  season: 9,
+                  total: {
+                    appearances: 8,
+                    goals: 2,
+                    assists: 3,
+                    yellow: 1,
+                    red: 0,
+                    ratingCount: 6,
+                    avgRating: 7.25,
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      }),
+    );
+
+    const first = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(first.status).toBe(200);
+    const body = (await first.json()) as CoachPlayerStatsResp;
+    expect(body.season).toBe(9);
+    expect(body.degraded).toBe(false);
+    expect(body.players).toHaveLength(11);
+    expect(body.players[0]).toMatchObject({
+      stats: {
+        appearances: 8,
+        goals: 2,
+        assists: 3,
+        yellow: 1,
+        red: 0,
+        ratingCount: 6,
+        avgRating: 7.25,
+      },
+    });
+    expect(calls).toHaveLength(12); // current season + 11 players
+
+    const second = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(second.status).toBe(200);
+    expect(calls).toHaveLength(12); // 第二次直接命中 KV 缓存
+  });
+
+  it("club 不可达时仍返回名册，逐人降级为 null", async () => {
+    const { env } = freshEnv();
+    env.CLUB_API_BASE = "https://club.test";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("down", { status: 503 })));
+
+    const res = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as CoachPlayerStatsResp;
+    expect(body.season).toBeNull(); // 没有 club 赛季，也没有 season 表种子
+    expect(body.players).toHaveLength(11);
+    expect(body.players.every((p) => p.stats === null)).toBe(true);
+    expect(body.degraded).toBe(true);
+  });
+
+  it("透传门将位置与零封/扑救，并把缓存键升到 v2", async () => {
+    const { env } = freshEnv();
+    env.CLUB_API_BASE = "https://club.test";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/seasons/current")) return jsonResponse({ season: { season: 9, status: "running" } });
+        return jsonResponse({
+          player: { position: "GK" },
+          seasons: [
+            {
+              season: 9,
+              total: {
+                appearances: 8,
+                goals: 0,
+                assists: 0,
+                yellow: 1,
+                red: 0,
+                ratingCount: 6,
+                avgRating: 7.1,
+                cleanSheets: 3,
+                saves: 21,
+              },
+            },
+          ],
+        });
+      }),
+    );
+
+    const res = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as CoachPlayerStatsResp;
+    expect(body.players.every((p) => p.position === "GK")).toBe(true);
+    expect(body.players[0]).toMatchObject({ position: "GK", stats: { cleanSheets: 3, saves: 21 } });
+
+    // 缓存形状带上了新字段；旧键不再写入（v2 前缀是形状变更的边界）
+    const kv = env.KV as unknown as KVNamespace;
+    const cached = await kv.get("cache:coach-player-stats:v2:10:9");
+    expect(cached).toContain('"position":"GK"');
+    expect(cached).toContain('"cleanSheets":3');
+    expect(cached).toContain('"saves":21');
+    expect(await kv.get("cache:coach-player-stats:10:9")).toBeNull();
+  });
+
+  it("非门将缺零封/扑救补 0；有 position 但没有赛季 total 时 stats 为 null、position 仍透传", async () => {
+    const { env } = freshEnv();
+    env.CLUB_API_BASE = "https://club.test";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/seasons/current")) return jsonResponse({ season: { season: 9 } });
+        const pid = Number(/\/api\/players\/(\d+)\/matches$/.exec(url)?.[1] ?? 0);
+        if (pid === 100) {
+          // 有 total 但没有门将字段：按 0 补齐（前端门将列不会出现 undefined）
+          return jsonResponse({ player: { position: "ST" }, seasons: [{ season: 9, total: { appearances: 2 } }] });
+        }
+        // 只有位置、没有赛季行：整条统计降级为 null，但位置分组仍可用
+        return jsonResponse({ player: { position: "GK" }, seasons: [] });
+      }),
+    );
+
+    const res = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    const body = (await res.json()) as CoachPlayerStatsResp;
+    const p100 = body.players.find((p) => p.playerId === 100)!;
+    expect(p100).toMatchObject({
+      position: "ST",
+      stats: { appearances: 2, cleanSheets: 0, saves: 0 },
+    });
+    const p101 = body.players.find((p) => p.playerId === 101)!;
+    expect(p101).toMatchObject({ position: "GK", stats: null });
+    expect(body.degraded).toBe(true);
+  });
+});
+
+// MyTeam 工作台 B/C 共用的赛季视图：一次取整季场次，本队视角 + 积分榜摘要。
+describe("教练端本队赛季（/me/season）", () => {
+  const seasonOf = async (env: Record<string, unknown>, qs = "") => {
+    const res = await getSeason(env, qs);
+    expect(res.status).toBe(200);
+    return ((await res.json()) as CoachMeSeasonResp).season;
+  };
+
+  it("默认赛事 = 最近一场待开比赛所在赛事；场次按本队视角映射", async () => {
+    const { env } = freshEnv();
+    const season = (await seasonOf(env))!;
+    expect(season).toMatchObject({
+      tournamentId: 9,
+      tournamentName: "冠军杯",
+      tournamentStatus: "running",
+      entryId: 600,
+      stageId: 90,
+      stageName: null,
+      stageKind: "round_robin",
+      stageLabel: "联赛阶段",
+      team: { id: 10, name: "红队", logoUrl: null },
+    });
+    expect(season.matches.map((m) => m.id)).toEqual([810, 811]);
+    const [finished, pending] = season.matches;
+    // 对手 entry 未落位 → opponent 为 null（不是空壳对象）
+    expect(finished).toMatchObject({
+      status: "finished",
+      side: "home",
+      isBye: false,
+      opponent: null,
+      scoreFor: null,
+      scoreAgainst: null,
+      result: "D",
+      walkoverSide: null,
+      lineupSubmitted: false,
+      proxyGranted: false,
+      kickoffWeek: null,
+      kickoffDay: null,
+      kickoffTime: null,
+    });
+    expect(pending).toMatchObject({ status: "pending", result: null });
+    expect(season.nextMatch?.id).toBe(811);
+    expect(season.nextMatches.map((m) => m.id)).toEqual([811]);
+    expect(season.recentMatches.map((m) => m.id)).toEqual([810]);
+    // 无积分榜 → 本队完赛聚合；points/rank 无来源必须为 null（不是 0/1）
+    expect(season.summary).toMatchObject({
+      played: 1,
+      won: 0,
+      drawn: 1,
+      lost: 0,
+      goalsFor: 0,
+      goalsAgainst: 0,
+      goalDiff: 0,
+      points: null,
+      rank: null,
+      rankLabel: null,
+      stageName: null,
+      form: ["D"],
+    });
+  });
+
+  it("默认链没有待开比赛时回落到最新报名赛事，而不是草稿/空赛事", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "UPDATE match SET status = 'finished', finished_at = '2026-03-01T10:00:00Z' WHERE id IN (802, 811)",
+      )
+      .run();
+
+    const season = (await seasonOf(env))!;
+    expect(season).toMatchObject({ tournamentId: 9, entryId: 600 });
+    expect(season.nextMatch).toBeNull();
+    expect(season.matches.every((m) => m.status === "finished")).toBe(true);
+  });
+
+  it("默认链跳过归档赛事：有待开也不选，最新报名回落也不选", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "UPDATE match SET status = 'finished', finished_at = '2026-03-01T10:00:00Z' WHERE id IN (802, 811)",
+      )
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (15, 1, '归档杯', 'round_robin', 'archived', 1, '2026-05-01T00:00:00Z')",
+      )
+      .run();
+    sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (95, 15, 'round_robin', 1)").run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (650, 15, 10, 1)").run();
+    sqlite
+      .prepare(
+        "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status) VALUES (870, 95, 1, 1, 650, NULL, 'pending')",
+      )
+      .run();
+
+    const season = (await seasonOf(env))!;
+    expect(season.tournamentId).toBe(9);
+  });
+
+  it("未绑队：/me/season 直接返回 { season: null }", async () => {
+    const { env } = freshEnv({ bind: null });
+    const res = await getSeason(env);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ season: null });
+  });
+
+  it("显式 tournamentId：比分/点球按本队视角，最近五场倒序", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite.prepare("UPDATE match SET score_home = 2, score_away = 1 WHERE id = 800").run();
+    sqlite.prepare("UPDATE match SET score_home = 0, score_away = 2 WHERE id = 801").run();
+    // 决赛点球 4:3（比分 2:2）：胜负由 winner_entry_id 表达，点球比分按本队视角
+    sqlite
+      .prepare(
+        "UPDATE match SET status = 'finished', score_home = 2, score_away = 2, pen_home = 4, pen_away = 3, winner_entry_id = 500, finished_at = '2026-01-24T10:00:00Z' WHERE id = 802",
+      )
+      .run();
+
+    const season = (await seasonOf(env, "?tournamentId=7"))!;
+    expect(season).toMatchObject({
+      tournamentId: 7,
+      tournamentName: "联赛",
+      entryId: 500,
+      stageId: 70,
+      stageLabel: "联赛阶段",
+      stageKind: "round_robin",
+      team: { id: 10, name: "红队" },
+    });
+    const [m800, m801, m802] = season.matches;
+    expect(m800).toMatchObject({
+      side: "home",
+      opponent: { teamId: 11, name: "蓝队", logoUrl: null },
+      scoreFor: 2,
+      scoreAgainst: 1,
+      penFor: null,
+      penAgainst: null,
+      result: "W",
+    });
+    expect(m801).toMatchObject({ side: "away", scoreFor: 2, scoreAgainst: 0, result: "W" });
+    expect(m802).toMatchObject({
+      status: "finished",
+      scoreFor: 2,
+      scoreAgainst: 2,
+      penFor: 4,
+      penAgainst: 3,
+      result: "W",
+    });
+    expect(season.nextMatch).toBeNull();
+    expect(season.nextMatches).toEqual([]);
+    expect(season.recentMatches.map((m) => m.id)).toEqual([802, 801, 800]);
+    expect(season.summary).toMatchObject({
+      played: 3,
+      won: 3,
+      drawn: 0,
+      lost: 0,
+      goalsFor: 6,
+      goalsAgainst: 3,
+      goalDiff: 3,
+      points: null,
+      rank: null,
+      rankLabel: null,
+      form: ["W", "W", "W"],
+    });
+  });
+
+  it("tournamentId 校验：草稿 / 未报名 / 非法一律 404；已报名但未排赛程返回空赛季", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (12, 1, '蓝杯', 'round_robin', 'running', 1, '2026-04-01T00:00:00Z')",
+      )
+      .run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (610, 12, 11, 1)").run();
+
+    for (const qs of ["?tournamentId=8", "?tournamentId=12", "?tournamentId=999", "?tournamentId=abc", "?tournamentId=0"]) {
+      const res = await getSeason(env, qs);
+      expect(res.status, qs).toBe(404);
+      expect(await res.json()).toEqual({ message: "赛事不存在" });
+    }
+
+    // 蓝队自己报名了同一赛事（还没排赛程）：不是 404，而是空赛季；
+    // 阶段仍按「第一个非淘汰阶段」兜底，别让空赛程丢掉阶段名
+    const blue = freshEnv({ bind: 11 });
+    blue.sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (12, 1, '蓝杯', 'round_robin', 'running', 1, '2026-04-01T00:00:00Z')",
+      )
+      .run();
+    blue.sqlite
+      .prepare(
+        "INSERT INTO stage (id, tournament_id, kind, sort_order, name) VALUES (92, 12, 'group', 1, '东区')",
+      )
+      .run();
+    blue.sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (610, 12, 11, 1)").run();
+    const season = (await seasonOf(blue.env, "?tournamentId=12"))!;
+    expect(season).toMatchObject({
+      tournamentId: 12,
+      tournamentName: "蓝杯",
+      entryId: 610,
+      stageId: 92,
+      stageName: "东区",
+      stageKind: "group",
+      stageLabel: "东区",
+      team: { id: 11, name: "蓝队" },
+    });
+    expect(season.matches).toEqual([]);
+    expect(season.nextMatch).toBeNull();
+    expect(season.nextMatches).toEqual([]);
+    expect(season.recentMatches).toEqual([]);
+    expect(season.summary).toMatchObject({ played: 0, points: null, rank: null, rankLabel: null, form: [] });
+  });
+
+  it("轮空：isBye=true、不进下一场/最近场次，但仍留在完整赛程", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status, note) VALUES (812, 70, 4, 1, 500, NULL, 'pending', '轮空')",
+      )
+      .run();
+    const season = (await seasonOf(env, "?tournamentId=7"))!;
+    expect(season.matches.map((m) => m.id)).toEqual([800, 801, 802, 812]);
+    expect(season.matches.find((m) => m.id === 812)).toMatchObject({
+      isBye: true,
+      opponent: null,
+      status: "pending",
+      result: null,
+    });
+    expect(season.nextMatch?.id).toBe(802);
+    expect(season.nextMatches.map((m) => m.id)).toEqual([802]);
+    expect(season.recentMatches.map((m) => m.id)).toEqual([801, 800]);
+  });
+
+  it("阵容提交与代打授权按场透出", async () => {
+    const { env, sqlite } = freshEnv();
+    expect((await submitLineup(env, 802, { form: FORM, slots: lineupSlots() })).status).toBe(200);
+    sqlite
+      .prepare("INSERT INTO lineup_proxy_grant (match_id, team_id, grantee_user_id, granted_by) VALUES (802, 10, 1, 1)")
+      .run();
+    // 已撤销的授权不算（子查询只取 revoked_at IS NULL 的最小 id）
+    sqlite
+      .prepare(
+        "INSERT INTO lineup_proxy_grant (match_id, team_id, grantee_user_id, granted_by, revoked_at) VALUES (811, 10, 1, 1, '2026-02-01T00:00:00Z')",
+      )
+      .run();
+
+    const season = (await seasonOf(env, "?tournamentId=7"))!;
+    expect(season.matches.find((m) => m.id === 802)).toMatchObject({
+      lineupSubmitted: true,
+      proxyGranted: true,
+    });
+    // 只有已撤销授权的那场：开赛前也不算代打权限
+    const season9 = (await seasonOf(env, "?tournamentId=9"))!;
+    expect(season9.matches.find((m) => m.id === 811)?.proxyGranted).toBe(false);
+  });
+
+  it("接下来五场封顶 5 场；最近五场取最后 5 场并倒序", async () => {
+    const { env, sqlite } = freshEnv();
+    const addPending = sqlite.prepare(
+      "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status) VALUES (?, 70, ?, 1, 500, 501, 'pending')",
+    );
+    for (let i = 0; i < 5; i++) addPending.run(803 + i, 4 + i);
+    const addFinished = sqlite.prepare(
+      "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status, score_home, score_away, finished_at) VALUES (?, 70, ?, 1, 500, 501, 'finished', 1, 0, ?)",
+    );
+    for (let i = 0; i < 7; i++) {
+      addFinished.run(830 + i, 10 + i, `2026-02-${String(10 + i).padStart(2, "0")}T10:00:00Z`);
+    }
+
+    const season = (await seasonOf(env, "?tournamentId=7"))!;
+    expect(season.nextMatches.map((m) => m.id)).toEqual([802, 803, 804, 805, 806]);
+    expect(season.recentMatches.map((m) => m.id)).toEqual([836, 835, 834, 833, 832]);
+    expect(season.recentMatches.every((m) => m.result === "W")).toBe(true);
+  });
+
+  it("弃权：单方弃权判对侧胜，双弃权不判胜负但透传 walkoverSide；winner_entry_id 决定点球/加时胜者", async () => {
+    const { env, sqlite } = freshEnv();
+    const ins = sqlite.prepare(
+      "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status, walkover_side, score_home, score_away, winner_entry_id, finished_at) VALUES (?, 70, ?, 1, ?, ?, 'finished', ?, 0, 0, ?, ?)",
+    );
+    ins.run(840, 20, 500, 501, "home", null, "2026-03-01T10:00:00Z"); // 本队弃权 → L
+    ins.run(841, 21, 500, 501, "away", null, "2026-03-02T10:00:00Z"); // 对手弃权 → W
+    ins.run(842, 22, 501, 500, "both", null, "2026-03-03T10:00:00Z"); // 双弃权 → 不判胜负
+    ins.run(843, 23, 500, 501, "", 501, "2026-03-04T10:00:00Z"); // 点球/加时由 winner 定 → L
+
+    const season = (await seasonOf(env, "?tournamentId=7"))!;
+    const byId = new Map(season.matches.map((m) => [m.id, m]));
+    expect(byId.get(840)).toMatchObject({ side: "home", walkoverSide: "home", result: "L" });
+    expect(byId.get(841)).toMatchObject({ side: "home", walkoverSide: "away", result: "W" });
+    expect(byId.get(842)).toMatchObject({ side: "away", walkoverSide: "both", result: null });
+    expect(byId.get(843)).toMatchObject({ side: "home", walkoverSide: null, result: "L" });
+  });
+
+  it("away 单方弃权按对侧胜；双弃权 summary 与榜上同口径记 L", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (14, 1, '弃权杯', 'round_robin', 'running', 1, '2026-04-01T00:00:00Z')",
+      )
+      .run();
+    sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (94, 14, 'round_robin', 1)").run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (630, 14, 10, 1)").run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (631, 14, 11, 2)").run();
+    const ins = sqlite.prepare(
+      "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status, walkover_side, finished_at) VALUES (?, 94, ?, 1, ?, ?, 'finished', ?, ?)",
+    );
+    ins.run(860, 1, 631, 630, "home", "2026-04-05T10:00:00Z"); // 红队客场，主队弃权 → W
+    ins.run(861, 2, 630, 631, "both", "2026-04-06T10:00:00Z"); // 双弃权 → 双方各记 L
+
+    const season = (await seasonOf(env, "?tournamentId=14"))!;
+    const byId = new Map(season.matches.map((m) => [m.id, m]));
+    expect(byId.get(860)).toMatchObject({ side: "away", walkoverSide: "home", result: "W" });
+    expect(byId.get(861)).toMatchObject({ side: "home", walkoverSide: "both", result: null });
+    expect(season.summary).toMatchObject({
+      played: 2,
+      won: 1,
+      drawn: 0,
+      lost: 1,
+      form: ["W", "L"],
+    });
+  });
+
+
+  it("淘汰赛：没有积分榜 → summary 用本队完赛聚合，rank/points 为 null，stageLabel 回落赛制文案", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (13, 1, '季后赛', 'single_elim', 'running', 1, '2026-04-01T00:00:00Z')",
+      )
+      .run();
+    sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (93, 13, 'elim', 1)").run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (620, 13, 10, 1)").run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (621, 13, 11, 2)").run();
+    const m = sqlite.prepare(
+      "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status, score_home, score_away, finished_at) VALUES (?, 93, ?, 1, 620, ?, ?, ?, ?, ?)",
+    );
+    m.run(850, 1, 621, "finished", 3, 1, "2026-04-05T10:00:00Z");
+    m.run(851, 2, null, "pending", null, null, null);
+
+    const season = (await seasonOf(env, "?tournamentId=13"))!;
+    expect(season).toMatchObject({ stageId: 93, stageName: null, stageKind: "elim", stageLabel: "淘汰赛" });
+    expect(season.nextMatch?.id).toBe(851);
+    expect(season.nextMatch?.opponent).toBeNull(); // 对手未定
+    expect(season.summary).toMatchObject({
+      played: 1,
+      won: 1,
+      drawn: 0,
+      lost: 0,
+      goalsFor: 3,
+      goalsAgainst: 1,
+      goalDiff: 2,
+      points: null,
+      rank: null,
+      rankLabel: null,
+      form: ["W"],
+    });
+  });
+
+  it("积分榜命中：summary 取榜上行（pts/rank/rankLabel/form）而不是本地聚合", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite.prepare("UPDATE match SET score_home = 2, score_away = 1 WHERE id = 800").run();
+    sqlite.prepare("UPDATE match SET score_home = 0, score_away = 2 WHERE id = 801").run();
+    // pts=7 故意与两胜的 6 分不同：证明 summary 取的是榜上行，不是本地重算
+    sqlite
+      .prepare(
+        "INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga) VALUES (70, NULL, 500, 2, 2, 0, 0, 7, 4, 1)",
+      )
+      .run();
+
+    const season = (await seasonOf(env, "?tournamentId=7"))!;
+    expect(season.summary).toMatchObject({
+      played: 2,
+      won: 2,
+      drawn: 0,
+      lost: 0,
+      goalsFor: 4,
+      goalsAgainst: 1,
+      goalDiff: 3,
+      points: 7,
+      rank: 1,
+      rankLabel: "1st",
+      form: ["W", "W"],
+    });
+  });
+
+  it("本队没有任何报名：season 为 null（200）", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite.exec("DELETE FROM injury_miss; DELETE FROM injury; DELETE FROM match_event; DELETE FROM match; DELETE FROM entry;");
+    const res = await getSeason(env);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ season: null });
+  });
+
+  it("未登录：401", async () => {
+    const { env } = freshEnv();
+    const res = await app.request("/api/coach/me/season", {}, env);
+    expect(res.status).toBe(401);
+  });
+});
+
+describe("教练端本队名册（/me/team）", () => {
+  it("logoUrl 由 logo_key 生成；logo_key 为空时为 null", async () => {
+    const withLogo = freshEnv();
+    withLogo.sqlite.prepare("UPDATE team SET logo_key = 'team/10/logo.png' WHERE id = 10").run();
+    const body = (await (await getTeam(withLogo.env)).json()) as {
+      team: { id: number; name: string; logoUrl: string | null };
+    };
+    expect(body.team).toMatchObject({ id: 10, name: "红队", logoUrl: "/api/media/team/10/logo.png" });
+
+    const noLogo = freshEnv();
+    const body2 = (await (await getTeam(noLogo.env)).json()) as { team: { logoUrl: string | null } };
+    expect(body2.team.logoUrl).toBeNull();
+  });
+
+  it("positionGroup 由 player_meta 的 PosID1..4 推导，无 meta / 未知位置码为 null", async () => {
+    const { env, sqlite } = freshEnv();
+    const ins = sqlite.prepare(
+      "INSERT INTO player_meta (fc_id, attrs, synced_at) VALUES (?, ?, '2026-01-01T00:00:00.000Z')",
+    );
+    ins.run(100, JSON.stringify({ PosID1: 0 })); // GK
+    ins.run(101, JSON.stringify({ PosID1: 5 })); // CB → DEF
+    ins.run(103, JSON.stringify({ PosID1: 14 })); // CM → MID
+    ins.run(104, JSON.stringify({ PosID1: 25 })); // ST → FWD
+    ins.run(105, JSON.stringify({ PosID1: -1 })); // "-" → 不分组
+    ins.run(106, JSON.stringify({ PosID1: 99 })); // 未知码 → 不分组
+    // 107 没有 meta
+
+    const body = (await (await getTeam(env)).json()) as {
+      team: { players: { id: number; positionGroup: string | null }[] };
+    };
+    const groupOf = new Map(body.team.players.map((p) => [p.id, p.positionGroup]));
+    expect(groupOf.get(100)).toBe("GK");
+    expect(groupOf.get(101)).toBe("DEF");
+    expect(groupOf.get(103)).toBe("MID");
+    expect(groupOf.get(104)).toBe("FWD");
+    expect(groupOf.get(105)).toBeNull();
+    expect(groupOf.get(106)).toBeNull();
+    expect(groupOf.get(107)).toBeNull();
   });
 });
