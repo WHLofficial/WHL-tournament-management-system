@@ -6278,3 +6278,554 @@ button.add-stage {
   .sb-tile { min-height: 44px; }
   .sb-toolbar .btn.small { min-height: 44px; }
 }
+
+/* ============================================================
+   我的球队工作台（B 总览 / C 完整赛程）
+   spec: docs/superpowers/specs/2026-12-01-my-team-workbench-design.md
+   ============================================================ */
+.container.mt-page { max-width: 1200px; }
+.mt-page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.mt-page-head-main { min-width: 0; }
+.mt-kicker {
+  margin: 0;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.mt-h1 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 6px 0 4px;
+  font-size: 32px;
+  line-height: 1.15;
+  min-width: 0;
+}
+.mt-h1 > span { overflow-wrap: anywhere; }
+.mt-h1 .team-logo { flex: none; }
+.mt-sub { margin: 0; }
+.mt-link {
+  color: var(--pitch);
+  font-size: 14px;
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+  white-space: nowrap;
+}
+.mt-link:hover { border-bottom-color: currentColor; }
+
+.mt-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-areas:
+    "next rail"
+    "absence rail"
+    "roster rail";
+  gap: 20px;
+  align-items: start;
+}
+.mt-area-next { grid-area: next; min-width: 0; }
+.mt-area-absence { grid-area: absence; min-width: 0; }
+.mt-area-rail { grid-area: rail; align-self: start; min-width: 0; }
+.mt-area-roster { grid-area: roster; min-width: 0; }
+@media (max-width: 1199px) {
+  .mt-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "next" "absence" "rail" "roster";
+  }
+}
+
+.mt-card { padding: 16px; }
+.mt-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.mt-card-head h3 { margin: 0; font-size: 16px; min-width: 0; }
+.mt-card-head .muted { font-size: 12px; text-align: right; }
+.mt-empty { padding: 8px 0 4px; }
+.mt-empty strong { display: block; margin-bottom: 4px; }
+.mt-empty p { margin: 0; font-size: 13px; }
+.mt-error-title { margin-top: 0; }
+
+/* ---------- 下一场 ---------- */
+.mt-next-meta {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.mt-next-teams {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 4px 0 12px;
+}
+.mt-side {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.mt-side-away { flex-direction: row-reverse; text-align: right; }
+.mt-side.mt-me {
+  border-left: 5px solid var(--pitch);
+  padding-left: 10px;
+}
+.mt-side-text { min-width: 0; }
+.mt-side-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+}
+.mt-side.mt-me .mt-side-name { font-weight: 700; }
+.mt-side-role { display: block; font-size: 11px; color: var(--muted); }
+.mt-next-mid { text-align: center; min-width: 88px; }
+.mt-next-score {
+  display: block;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.mt-next-vs { font-size: 18px; }
+.mt-next-state { display: block; font-size: 11px; color: var(--muted); min-height: 1em; }
+.mt-next-state.live { color: var(--live); font-weight: 600; }
+.mt-next-pen,
+.mt-next-walkover { display: block; font-size: 11px; color: var(--muted); }
+
+.mt-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.mt-chip {
+  border: 1px solid var(--border);
+  background: var(--chalk);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.mt-chip:hover { background: #eef3ee; }
+.mt-chip:focus-visible { outline: 2px solid var(--pitch); outline-offset: 2px; }
+.mt-chip-static { cursor: default; }
+.mt-chip-static:hover { background: var(--chalk); }
+.mt-next-foot { display: flex; justify-content: flex-end; margin-top: 8px; }
+
+.mt-res {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  flex: none;
+}
+.mt-res-w { background: #166534; }
+.mt-res-d { background: #5f6b64; }
+.mt-res-l { background: #b91c1c; }
+.mt-res-empty { display: inline-block; width: 20px; }
+
+.mt-h2h {
+  border-top: 1px solid var(--border);
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.mt-h2h h4 { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+.mt-h2h ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.mt-h2h li { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+.mt-h2h-score {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mt-h2h-meta {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 缺阵 ---------- */
+#absence-panel-title:focus { outline: 2px solid var(--pitch); outline-offset: 2px; }
+.mt-absence { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.mt-absence th,
+.mt-absence td {
+  padding: 7px 6px;
+  font-size: 13px;
+  border-bottom: 1px solid #edf1ed;
+  text-align: left;
+  vertical-align: top;
+}
+.mt-absence th { color: var(--muted); font-size: 12px; font-weight: 600; }
+.mt-absence tr:last-child td { border-bottom: none; }
+.mt-absence .col-player { width: 34%; }
+.mt-absence .col-type { width: 14%; white-space: nowrap; }
+.mt-absence .col-reason { width: 34%; }
+.mt-absence .col-absence { width: 18%; white-space: nowrap; }
+.mt-absence-player,
+.mt-absence-reason,
+.mt-absence-span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mt-absence-type { display: inline-flex; gap: 3px; align-items: center; }
+.mt-absence-icon { font-size: 14px; line-height: 1; }
+.mt-absence-type-text { white-space: nowrap; }
+
+/* ---------- 右栏 ---------- */
+.mt-rail { display: grid; gap: 20px; align-self: start; }
+.mt-rank { display: flex; align-items: baseline; gap: 10px; }
+.mt-rank-label { display: inline-flex; align-items: baseline; }
+.mt-rank-num {
+  font-family: var(--font-display);
+  font-size: 44px;
+  line-height: 1;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.mt-rank-sup { font-size: 15px; margin-left: 2px; color: var(--muted); }
+.mt-rank-none { color: var(--muted); }
+.mt-rank-pts { font-size: 14px; color: var(--muted); }
+.mt-rank-hint { margin: 2px 0 8px; font-size: 12px; }
+.mt-season-sub { margin: 6px 0 12px; font-size: 12px; color: var(--muted); }
+.mt-stats4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.mt-stat {
+  background: var(--chalk);
+  border-radius: 6px;
+  padding: 7px 8px;
+  min-width: 0;
+}
+.mt-stat-label { display: block; font-size: 11px; color: var(--muted); }
+.mt-stat-value {
+  display: block;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mt-schedule-btn { flex: none; font-size: 12px; padding: 4px 10px; }
+.mt-seg { margin-bottom: 10px; }
+.mt-form-empty { margin: 8px 0 0; font-size: 13px; }
+.mt-form-list { list-style: none; margin: 0; padding: 0; }
+.mt-form-row {
+  display: grid;
+  grid-template-columns: 20px minmax(52px, auto) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 0;
+  border-bottom: 1px solid #edf1ed;
+  font-size: 13px;
+}
+.mt-form-row:last-child { border-bottom: none; }
+.mt-form-dot { color: var(--muted); text-align: center; }
+.mt-form-score {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mt-form-note {
+  margin-left: 4px;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  color: var(--muted);
+}
+.mt-form-opp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-form-week {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+/* ---------- 名单 ---------- */
+.mt-roster-tools { display: flex; align-items: center; gap: 8px; flex: none; }
+.mt-roster-toggle { font-size: 12px; padding: 4px 10px; }
+.mt-roster {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.mt-roster col.col-player { width: 32%; }
+.mt-roster col.col-status { width: 9%; }
+.mt-roster col.col-apps { width: 9%; }
+.mt-roster col.col-stat { width: 10%; }
+.mt-roster col.col-yellow { width: 8%; }
+.mt-roster col.col-red { width: 8%; }
+.mt-roster col.col-rating { width: 14%; }
+.mt-roster th,
+.mt-roster td {
+  padding: 8px 6px;
+  font-size: 13px;
+  border-bottom: 1px solid #edf1ed;
+  vertical-align: middle;
+  text-align: left;
+}
+.mt-roster thead th {
+  background: #eef3ee;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.mt-roster .num { text-align: right; }
+.mt-roster .col-status { text-align: center; }
+.mt-roster .col-rating { text-align: right; }
+.mt-roster tbody tr:last-child td { border-bottom: none; }
+.mt-pos-head th {
+  background: #f6f8f6;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  font-weight: 600;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.mt-player-cell { display: flex; align-items: center; min-width: 0; }
+.mt-shirt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--chalk);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  margin-right: 8px;
+  flex: none;
+}
+.mt-player-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mt-status-icon { font-size: 14px; line-height: 1; }
+.mt-score-tab {
+  display: inline-block;
+  min-width: 42px;
+  text-align: center;
+  border-radius: 4px;
+  color: #fff;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  padding: 3px 5px;
+}
+.mt-score-tab.t1 { background: #065f46; }
+.mt-score-tab.t2 { background: #166534; }
+.mt-score-tab.t3 { background: #4d7c0f; }
+.mt-score-tab.t4 { background: #a16207; }
+.mt-score-tab.t5 { background: #c2410c; }
+.mt-score-tab.t6 { background: #b91c1c; }
+.mt-roster-foot { margin-top: 10px; }
+.mt-roster-foot p { margin: 2px 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
+.mt-roster-foot .warn-msg { color: #a16207; }
+
+/* ---------- C：完整赛程 ---------- */
+.mt-c-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.mt-c-title { margin-bottom: 0; }
+.mt-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.mt-sum-cell {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  min-width: 0;
+}
+.mt-sum-label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.mt-sum-value {
+  display: block;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 22px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mt-filters { display: flex; gap: 6px; margin: 14px 0; flex-wrap: wrap; }
+.mt-filter {
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.mt-filter:hover { background: var(--chalk); }
+.mt-filter[aria-pressed="true"] {
+  background: var(--pitch);
+  border-color: var(--pitch);
+  color: #fff;
+  font-weight: 600;
+}
+.mt-filter:focus-visible { outline: 2px solid var(--pitch); outline-offset: 2px; }
+.mt-sched-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+@media (min-width: 1000px) {
+  .mt-sched-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.mt-sched-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.mt-sched-card.mt-current {
+  border-left: 5px solid var(--pitch);
+  padding-left: 12px;
+}
+.mt-sched-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.mt-sched-week { font-weight: 600; color: var(--ink); margin-right: 8px; }
+.mt-sched-stage { text-align: right; min-width: 0; }
+.mt-sched-side {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--chalk);
+  color: var(--muted);
+  font-size: 11px;
+}
+.mt-sched-mid { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 15px; }
+.mt-sched-opp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-sched-bottom {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mt-sched-score {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 18px;
+  white-space: nowrap;
+}
+.mt-sched-notes { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.mt-sched-note { font-size: 12px; color: var(--muted); }
+.mt-live-note { font-size: 12px; color: var(--live); font-weight: 600; }
+.mt-sched-bye { font-size: 14px; color: var(--muted); padding: 4px 0; }
+.mt-sched-empty { margin: 4px 0 0; }
+
+/* 视觉隐藏（表头说明等） */
+.mt-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 窄屏：缺阵表隐藏原因列，名单只留 球员/状态/出场/评分 */
+@media (max-width: 620px) {
+  .mt-absence .col-reason { display: none; }
+  .mt-absence .col-player { width: 50%; }
+  .mt-absence .col-type { width: 16%; }
+  .mt-absence .col-absence { width: 34%; }
+  .mt-absence-type-text { display: none; }
+}
+@media (max-width: 320px) {
+  .mt-roster .col-stat,
+  .mt-roster .col-yellow,
+  .mt-roster .col-red { display: none; }
+  .mt-roster .col-player { width: 44%; }
+  .mt-roster .col-status { width: 14%; }
+  .mt-roster .col-apps { width: 18%; }
+  .mt-roster .col-rating { width: 24%; }
+  .mt-roster th,
+  .mt-roster td { padding: 7px 4px; }
+  .mt-shirt { width: 22px; height: 22px; margin-right: 5px; font-size: 11px; }
+  .mt-score-tab { min-width: 42px; padding: 2px 3px; }
+}
+
+/* 手机：下一场收窄、C 摘要保持四格但缩小字号，整页不横向滚动 */
+@media (max-width: 420px) {
+  .mt-page-head { gap: 8px; }
+  .mt-h1 { font-size: 24px; gap: 8px; }
+  .mt-next-teams { gap: 6px; }
+  .mt-side { gap: 6px; }
+  .mt-side.mt-me { padding-left: 6px; }
+  .mt-side-name { font-size: 13px; }
+  .mt-next-mid { min-width: 58px; }
+  .mt-next-score { font-size: 18px; }
+  .mt-next-vs { font-size: 15px; }
+  .mt-summary { gap: 6px; }
+  .mt-sum-cell { padding: 8px 6px; }
+  .mt-sum-label { font-size: 11px; }
+  .mt-sum-value { font-size: 16px; }
+  .mt-rank-num { font-size: 36px; }
+  .mt-stats4 { gap: 4px; }
+  .mt-stat { padding: 6px; }
+  .mt-stat-value { font-size: 13px; }
+  .mt-form-row { grid-template-columns: 18px minmax(46px, auto) minmax(0, 1fr) auto; gap: 6px; }
+  .mt-sched-card { padding: 10px; }
+  .mt-sched-card.mt-current { padding-left: 10px; }
+}
+
+/* 兜底：任何窄屏都不出现页面级横向滚动（spec §7.3） */
+html,
+body { max-width: 100%; }
+body { overflow-x: hidden; }

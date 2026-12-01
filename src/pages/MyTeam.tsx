@@ -1,166 +1,176 @@
-import { useEffect, useState } from "react";
+// 我的球队：教练视角 B/C 工作台。B 为默认总览，?view=schedule 为完整赛程。
+import { useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { api } from "../api";
-import { Page } from "../components/ui";
 import { useAuth } from "../auth";
-import type { PlayerDTO } from "../../shared/types";
-
-// 我的球队：教练视角只读页；未绑定时给出认证码绑定入口。
-interface MyTeam {
-  id: number;
-  name: string;
-  players: PlayerDTO[];
-  members: { id: number; name: string; joinedAt: string }[];
-  entries: {
-    id: number;
-    tournamentName: string;
-    status: string;
-    groupName: string | null;
-    seed: number;
-  }[];
-}
-
-const STATUS_LABEL: Record<string, string> = {
-  draft: "草稿",
-  registering: "报名中",
-  running: "进行中",
-  archived: "已归档",
-};
+import { TeamLogo } from "../components/TeamLogo";
+import { useMyTeamData } from "./myteam/useMyTeamData";
+import { NextMatchCard } from "./myteam/NextMatchCard";
+import { AbsencePanel } from "./myteam/AbsencePanel";
+import { SeasonRail } from "./myteam/SeasonRail";
+import { RosterTable } from "./myteam/RosterTable";
+import { ScheduleView } from "./myteam/ScheduleView";
+import { stageText } from "./myteam/pure";
 
 export default function MyTeam() {
   const { user } = useAuth();
-  const [team, setTeam] = useState<MyTeam | null | undefined>(undefined);
+  const navigate = useNavigate();
+  const [sp] = useSearchParams();
+  const data = useMyTeamData();
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  // 拉失败时 team 会被置成 null，而 null 在本页的含义是「还没绑队」——直接显示就成了假信息
-  const [loadErr, setLoadErr] = useState<string | null>(null);
-
-  async function reload() {
-    const d = await api<{ team: MyTeam | null }>("/api/coach/me/team");
-    setTeam(d.team);
-    setLoadErr(null);
-  }
-  useEffect(() => {
-    reload().catch((e: unknown) => {
-      setLoadErr(e instanceof Error ? e.message : "加载失败");
-      setTeam(null);
-    });
-  }, []);
+  const [bindErr, setBindErr] = useState<string | null>(null);
 
   async function bind(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
-    setErr(null);
+    setBindErr(null);
     try {
       await api("/api/coach/bind", { method: "POST", body: { code } });
       setCode("");
-      await reload();
+      data.reload();
     } catch (ex) {
-      setErr(ex instanceof Error ? ex.message : "绑定失败");
+      setBindErr(ex instanceof Error ? ex.message : "绑定失败");
     } finally {
       setBusy(false);
     }
   }
 
+  if (data.team === undefined) {
+    return (
+      <main className="container mt-page">
+        <p className="muted">加载中…</p>
+      </main>
+    );
+  }
+
+  if (data.teamErr) {
+    return (
+      <main className="container mt-page">
+        <div className="card">
+          <h2 className="mt-error-title">球队信息加载失败</h2>
+          <p className="error-msg">{data.teamErr}</p>
+          <p className="muted">这不代表你没有球队，请重试。</p>
+          <button type="button" className="btn" onClick={data.reload}>
+            重试
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  if (data.team === null) {
+    return (
+      <main className="container mt-page">
+        <div className="page-head">
+          <h1 className="mt-h1">我的球队</h1>
+        </div>
+        {user?.locked ? (
+          <div className="card">
+            <h3>观众账号</h3>
+            <p className="muted">
+              你的账号是观众号，暂时不能绑定球队。请联系管理员解锁，解锁后凭球队认证码绑队。
+            </p>
+          </div>
+        ) : (
+          <div className="card">
+            <h3>绑定球队</h3>
+            <p className="muted">
+              还没加入球队。找管理员要一个 8 位认证码，在下面输入就能绑定。
+            </p>
+            <form onSubmit={bind} className="inline-form">
+              <input
+                value={code}
+                onChange={(e) => setCode(e.target.value.toUpperCase())}
+                placeholder="认证码"
+                maxLength={8}
+                style={{ letterSpacing: "0.2em", textTransform: "uppercase" }}
+              />
+              <button className="btn btn-primary" disabled={busy || code.length !== 8}>
+                绑定
+              </button>
+            </form>
+            {bindErr && <p className="error-msg">{bindErr}</p>}
+          </div>
+        )}
+      </main>
+    );
+  }
+
+  if (sp.get("view") === "schedule") {
+    return (
+      <ScheduleView
+        season={data.season}
+        seasonErr={data.seasonErr}
+        teamErr={data.teamErr}
+        onBack={() => navigate("/my-team")}
+      />
+    );
+  }
+
+  const team = data.team;
+  const season = data.season;
+  let seasonText = "尚未参加已发布赛事";
+  if (data.seasonErr) seasonText = "赛季数据暂不可用";
+  else if (season === undefined) seasonText = "赛季数据加载中…";
+  else if (season)
+    seasonText = `${season.tournamentName} · ${stageText(season.stageName, season.stageLabel, season.stageKind)}`;
+  const subtitle = `${seasonText} · 教练 ${user?.name ?? "—"} · ${team.players.length} 名球员`;
+
   return (
-    <Page>
-      <div className="page-head">
-        <h2>我的球队</h2>
+    <main className="container mt-page">
+      <header className="mt-page-head">
+        <div className="mt-page-head-main">
+          <p className="mt-kicker">我的球队</p>
+          <h1 className="mt-h1">
+            <TeamLogo name={team.name} url={team.logoUrl} size={40} />
+            <span>{team.name}</span>
+          </h1>
+          <p className="muted mt-sub">{subtitle}</p>
+        </div>
+        <Link className="mt-link" to="/tactics">
+          去战术板
+        </Link>
+      </header>
+
+      <div className="mt-layout">
+        <div className="mt-area-next">
+          <NextMatchCard
+            season={season}
+            seasonErr={data.seasonErr}
+            status={data.status}
+            statusErr={data.statusErr}
+            h2h={data.h2h}
+          />
+        </div>
+
+        <div className="mt-area-absence">
+          <AbsencePanel
+            status={data.status}
+            statusErr={data.statusErr}
+            nextMatchId={season?.nextMatch?.id ?? null}
+            nextTournamentId={season?.tournamentId ?? null}
+          />
+        </div>
+
+        <div className="mt-area-rail">
+          <SeasonRail
+            season={season}
+            seasonErr={data.seasonErr}
+            onSchedule={() => navigate("/my-team?view=schedule")}
+          />
+        </div>
+
+        <div className="mt-area-roster">
+          <RosterTable
+            players={team.players}
+            status={data.status}
+            statusErr={data.statusErr}
+            playerStats={data.playerStats}
+            playerStatsErr={data.playerStatsErr}
+          />
+        </div>
       </div>
-
-      {team === undefined && <p className="muted">加载中…</p>}
-
-      {loadErr && (
-        <div className="card">
-          <h3>球队信息加载失败</h3>
-          <p className="error-msg">{loadErr}</p>
-          <p className="muted">这不代表你没有球队，请刷新页面重试。</p>
-        </div>
-      )}
-
-      {team === null && !loadErr && user?.locked && (
-        <div className="card">
-          <h3>观众账号</h3>
-          <p className="muted">
-            你的账号是观众号，暂时不能绑定球队。请联系管理员解锁，解锁后凭球队认证码绑队。
-          </p>
-        </div>
-      )}
-
-      {team === null && !loadErr && !user?.locked && (
-        <div className="card">
-          <h3>绑定球队</h3>
-          <p className="muted">
-            还没加入球队。找管理员要一个 8 位认证码，在下面输入就能绑定。
-          </p>
-          <form onSubmit={bind} className="inline-form">
-            <input
-              value={code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
-              placeholder="认证码"
-              maxLength={8}
-              style={{ letterSpacing: "0.2em", textTransform: "uppercase" }}
-            />
-            <button className="btn btn-primary" disabled={busy || code.length !== 8}>
-              绑定
-            </button>
-          </form>
-          {err && <p className="error-msg">{err}</p>}
-        </div>
-      )}
-
-      {team && (
-        <>
-          <p className="pub-head">
-            <strong style={{ fontSize: "1.2em" }}>{team.name}</strong>
-          </p>
-          <p className="muted">
-            名单由管理员维护，需要转会或增补球员就找管理员。
-          </p>
-
-          {team.entries.length > 0 && (
-            <div className="card">
-              <h3>参加的赛事</h3>
-              <ul className="team-list">
-                {team.entries.map((e) => (
-                  <li key={e.id}>
-                    {e.tournamentName}
-                    <span className={`status-badge st-${e.status}`} style={{ marginLeft: 8 }}>
-                      {STATUS_LABEL[e.status] ?? e.status}
-                    </span>
-                    {e.groupName && <span className="muted">（{e.groupName} 组）</span>}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <h3>球员名单（{team.players.length}）</h3>
-          {team.players.length === 0 ? (
-            <p className="muted">还没有录入球员。</p>
-          ) : (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>号码</th>
-                  <th>姓名</th>
-                </tr>
-              </thead>
-              <tbody>
-                {team.players.map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.number ?? "—"}</td>
-                    <td>{p.name}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-
-          <h3>教练组（{team.members.length}）</h3>
-          <p className="muted">{team.members.map((m) => m.name).join("、")}</p>
-        </>
-      )}
-    </Page>
+    </main>
   );
 }

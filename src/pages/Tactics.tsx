@@ -211,6 +211,7 @@ export default function Tactics() {
   const statusReq = useRef<number | null | undefined>(undefined); // 上次请求带的 tournamentId；undefined = 还没请求过
   const mineCache = useRef(new Map<number, { v: TeamLineupDTO | null; at: number }>());
   const matchesAt = useRef(0);
+  const wantMidApplied = useRef(false); // ?mid= 只在首次成功加载时生效，之后不覆盖用户手选
   const toastTimer = useRef<number | null>(null);
   const armTimer = useRef<number | null>(null);
   const subArmTimer = useRef<number | null>(null);
@@ -269,7 +270,18 @@ export default function Tactics() {
         const list = b.matches ?? [];
         matchesAt.current = Date.now();
         setSubMatches(list);
-        setSubMatchId((cur) => (cur != null && list.some((m) => m.id === cur) ? cur : list[0]?.id ?? null));
+        const rawMid = sp.get("mid");
+        const wantMid = rawMid != null ? Number(rawMid) : Number.NaN;
+        const fromDeepLink =
+          !wantMidApplied.current &&
+          Number.isInteger(wantMid) &&
+          list.some((m) => m.id === wantMid);
+        if (!wantMidApplied.current) wantMidApplied.current = true;
+        if (fromDeepLink) {
+          setSubMatchId(wantMid);
+        } else {
+          setSubMatchId((cur) => (cur != null && list.some((m) => m.id === cur) ? cur : list[0]?.id ?? null));
+        }
         const sessions = b.sessions ?? [];
         setProxySessions(sessions);
         setProxyMid((cur) =>
