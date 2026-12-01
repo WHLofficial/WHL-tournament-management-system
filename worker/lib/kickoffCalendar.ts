@@ -362,8 +362,8 @@ export function tournamentName(season: string, competition: Competition): string
 }
 
 /**
- * 生成赛历落库 SQL：season / season_week / time_pool / round_window。
- * 全部按唯一键 upsert，重复执行不会插重。
+ * 生成赛历落库 SQL：season / season_week / time_pool / round_window / stage_round_window。
+ * 全部按唯一键 upsert（映射行用 INSERT OR IGNORE），重复执行不会插重。
  *
  * 注意 INSERT ... SELECT 后面必须带 WHERE 再写 ON CONFLICT：SQLite 会把紧跟在 FROM
  * 子句后的 ON 当成 join 约束解析（仓库里踩过）。
@@ -408,7 +408,112 @@ ON CONFLICT DO UPDATE SET week = excluded.week, day_start = excluded.day_start,
     );
   }
 
+  // 0039 之后 stage_round_window 的常规写入方：导赛历时同步建映射。
+  // 赛历标签本身就写明了「这是第几轮」，display_round 从标签数字来，不在读取侧猜数字。
+  // stage 挑选规则与 0039 回填同构（顶级/次级联赛 → 无 source 的循环赛阶段；次级 15–20
+  // 的窗口 → 该赛事所有带 source 的循环赛阶段，决赛阶段各组共享同一批窗口；附加赛与
+  // 杯淘汰 → elim 阶段；杯小组 → group 阶段）。INSERT OR IGNORE：重导赛历不覆盖手工行。
+  // 决赛阶段接在本赛事（次级）预赛最大轮次之后；不能取全赛历所有 league 窗口的最大值，
+  // 否则顶级的 22 轮会把次级 15–20 推到 23–28。
+  const leagueMaxRound = mapping.windows.reduce(
+    (max, w) => (w.competition === "sub" && w.stream === "league" ? Math.max(max, w.round) : max),
+    0
+  );
+  // 与 stageWindowMappingSql 的 DB 口径一致：决赛阶段 display_round 接在本赛事预赛最大轮次之后。
+  const playoffDisplayOffset = leagueMaxRound > 0 ? leagueMaxRound : SUB_PLAYOFF_FROM - 1;
+  for (const w of mapping.windows) {
+    const leg = w.leg === null ? "NULL" : String(w.leg);
+    const leg0 = w.leg === null ? "0" : String(w.leg);
+    let stageCond: string;
+    let stageRound = w.round;
+    let displayRound: string;
+    if (w.stream === "league") {
+      stageCond = "st.kind = 'round_robin' AND json_extract(st.config_json, '$.source') IS NULL";
+      displayRound = String(w.round);
+    } else if (w.stream === "playoff" && w.round > 0) {
+      stageCond = "st.kind = 'round_robin' AND json_extract(st.config_json, '$.source') IS NOT NULL";
+      displayRound = String(w.round + playoffDisplayOffset);
+    } else if (w.stream === "playoff") {
+      // 次级附加赛：stage 5 只有 round 1，窗口用 round 0 占位（见 mapLabel）。
+      stageCond = "st.kind = 'elim'";
+      stageRound = 1;
+      displayRound = "NULL";
+    } else if (w.stream === "group") {
+      stageCond = "st.kind = 'group'";
+      displayRound = String(w.round);
+    } else {
+      stageCond = "st.kind = 'elim'";
+      displayRound = String(w.round);
+    }
+    out.push(
+      `INSERT OR IGNORE INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
+SELECT st.id, ${stageRound}, ${leg0}, rw.id, ${displayRound}
+  FROM season s JOIN tournament t ON t.name = ${q(tournamentName(mapping.season, w.competition))}
+  JOIN round_window rw ON rw.season_id = s.id AND rw.tournament_id = t.id
+   AND rw.stream = ${q(w.stream)} AND rw.round = ${w.round} AND COALESCE(rw.leg, 0) = COALESCE(${leg}, 0)
+  JOIN stage st ON st.tournament_id = t.id AND ${stageCond}
+ WHERE s.name = ${s}`,
+    );
+  }
+
   return out.map((sql) => `${sql};`).join("\n\n");
+}
+
+/**
+ * 新建/重建 stage 后补 stage_round_window 映射（0039 之后阶段重建的常规写入方）。
+ * 与上面 buildCalendarSql 的「按窗口挑 stage」反向同构——这里是「按 stage 挑窗口」，
+ * 两条路产出的行必须同构，条件改动要一起改：
+ *   round_robin 无 source → 本赛事 league 窗口（顶级/次级预赛）；
+ *   round_robin 带 source → playoff round>0 窗口（决赛阶段，display 接在预赛最大轮次之后，
+ *     S9 = league 14 → 15..20，与 0039 回填、buildCalendarSql 的标签口径一致）；
+ *   group → group 窗口；elim → playoff round=0 两窗（附加赛，stage_round=1、不显示数字）
+ *   + elim 窗口（杯淘汰，stage_round/leg/display 用窗口自身口径）。
+ * 赛事还没导赛历（无窗口）或窗口不匹配时自然 0 行；INSERT OR IGNORE 与导赛历同步、
+ * 0039 回填互不冲突也不覆盖。
+ */
+export function stageWindowMappingSql(stageId: number, tid: number, kind: string, hasSource: boolean): string[] {
+  const sid = Number(stageId);
+  const t = Number(tid);
+  if (!Number.isInteger(sid) || !Number.isInteger(t) || sid <= 0 || t <= 0) return [];
+  if (kind === "round_robin" && !hasSource) {
+    return [
+      `INSERT OR IGNORE INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
+SELECT ${sid}, rw.round, 0, rw.id, rw.round
+  FROM round_window rw
+ WHERE rw.tournament_id = ${t} AND rw.stream = 'league'`,
+    ];
+  }
+  if (kind === "round_robin" && hasSource) {
+    return [
+      `INSERT OR IGNORE INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
+SELECT ${sid}, rw.round, 0, rw.id,
+       rw.round + COALESCE((SELECT MAX(r2.round) FROM round_window r2
+                            WHERE r2.tournament_id = rw.tournament_id AND r2.stream = 'league'), 0)
+  FROM round_window rw
+ WHERE rw.tournament_id = ${t} AND rw.stream = 'playoff' AND rw.round > 0`,
+    ];
+  }
+  if (kind === "group") {
+    return [
+      `INSERT OR IGNORE INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
+SELECT ${sid}, rw.round, 0, rw.id, rw.round
+  FROM round_window rw
+ WHERE rw.tournament_id = ${t} AND rw.stream = 'group'`,
+    ];
+  }
+  if (kind === "elim") {
+    return [
+      `INSERT OR IGNORE INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
+SELECT ${sid}, 1, COALESCE(rw.leg, 0), rw.id, NULL
+  FROM round_window rw
+ WHERE rw.tournament_id = ${t} AND rw.stream = 'playoff' AND rw.round = 0`,
+      `INSERT OR IGNORE INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
+SELECT ${sid}, rw.round, COALESCE(rw.leg, 0), rw.id, rw.round
+  FROM round_window rw
+ WHERE rw.tournament_id = ${t} AND rw.stream = 'elim'`,
+    ];
+  }
+  return [];
 }
 
 // ---------- 插件赛程 → tour 场次 ----------

@@ -102,57 +102,19 @@ async function loadWindow(
     .first<WindowRow>();
 }
 
-/** 窗口对应哪些 stage：次级联赛的「联赛轮」与「小组/淘汰轮」共用 round 号，只能靠 stage 配置区分。 */
-async function stageIdsFor(
-  db: D1Database,
-  window: WindowRow,
-  comp: Competition
-): Promise<number[]> {
-  const { results } = await db
-    .prepare(`SELECT id, kind, config_json FROM stage WHERE tournament_id = ? ORDER BY sort_order, id`)
-    .bind(window.tournament_id)
-    .all<{ id: number; kind: string; config_json: string | null }>();
-  const hasSource = (json: string | null): boolean => {
-    try {
-      return Boolean(JSON.parse(json ?? "{}").source);
-    } catch {
-      return false;
-    }
-  };
-  if (comp === "cup") {
-    const kind = window.stream === "group" ? "group" : "elim";
-    return results.filter((r) => r.kind === kind).map((r) => r.id);
-  }
-  if (comp === "sub") {
-    if (window.stream === "league") {
-      return results.filter((r) => r.kind === "round_robin" && !hasSource(r.config_json)).map((r) => r.id);
-    }
-    // 附加赛窗口用 round=0 记，对应 stage 5 的 round 1
-    if (window.round === 0) return results.filter((r) => r.kind === "elim").map((r) => r.id);
-    return results.filter((r) => r.kind === "round_robin" && hasSource(r.config_json)).map((r) => r.id);
-  }
-  return results.filter((r) => r.kind === "round_robin").map((r) => r.id);
-}
-
-/** 窗口里的场次：附加赛（round 0）落到 stage 的 round 1。 */
-async function loadWindowMatches(
-  db: D1Database,
-  window: WindowRow,
-  comp: Competition
-): Promise<MatchRow[]> {
-  const stageIds = await stageIdsFor(db, window, comp);
-  if (stageIds.length === 0) return [];
-  const matchRound = comp === "sub" && window.stream === "playoff" && window.round === 0 ? 1 : window.round;
-  const legSql = window.leg == null ? "m.leg IS NULL" : "m.leg = ?";
-  const args: unknown[] = [JSON.stringify(stageIds), matchRound];
-  if (window.leg != null) args.push(window.leg);
+/** 窗口里的场次：直查 stage_round_window 映射（stage + 轮次 + 腿都对上才属于本窗口；0039 起不猜 stage）。 */
+async function loadWindowMatches(db: D1Database, windowId: number): Promise<MatchRow[]> {
   const { results } = await db
     .prepare(
       `${MATCH_SELECT}
-        WHERE m.stage_id IN (SELECT value FROM json_each(?)) AND m.round = ? AND ${legSql}
-        ORDER BY m.slot, m.id`
+        JOIN stage_round_window srw
+          ON srw.stage_id = m.stage_id
+         AND srw.stage_round = m.round
+         AND srw.leg = COALESCE(m.leg, 0)
+       WHERE srw.window_id = ?
+       ORDER BY m.slot, m.id`
     )
-    .bind(...args)
+    .bind(windowId)
     .all<MatchRow>();
   return results;
 }
@@ -299,7 +261,7 @@ type Plan = {
 
 async function buildPlan(db: D1Database, window: WindowRow): Promise<Plan> {
   const comp = competitionOf(window.tournament_name);
-  const matches = await loadWindowMatches(db, window, comp);
+  const matches = await loadWindowMatches(db, window.id);
   const playable = matches.filter((m) => m.home_team_id != null && m.away_team_id != null).length;
   const maxRound = await maxRoundOfStream(db, window.season_id, window.tournament_id, window.stream);
   const isLast = maxRound != null && window.round === maxRound;
@@ -427,7 +389,7 @@ async function seasonAuditState(
   const rules = await loadSeasonRules(db, seasonId);
   const placements = applySeasonOverrides(data, overrides);
   const violations = validateSeason(
-    { segments: data.segments, placements, pools: data.pools, season: data.season },
+    { segments: data.segments, placements, pools: data.pools, season: data.season, matches: data.matches },
     rules
   );
   return { data, placements, violations, baseRevision };
@@ -489,9 +451,22 @@ app.get("/:id/windows", async (c) => {
   )
     .bind(tid)
     .all<WindowRow>();
+  // 0039 §4.4：一次性拉齐本赛事各窗口的映射行（37–42 由 stage3/4 共享，两行 displayRound 一致；
+  // 防御性取 MIN，不假设一致）。displayRound=null=升级附加赛；没有行的窗口不带 stageRoundMapping。
+  const { results: mappingRows } = await c.env.DB.prepare(
+    `SELECT srw.window_id AS window_id, MIN(srw.display_round) AS display_round
+       FROM stage_round_window srw
+      WHERE srw.window_id IN (SELECT id FROM round_window WHERE tournament_id = ?)
+      GROUP BY srw.window_id`
+  )
+    .bind(tid)
+    .all<{ window_id: number; display_round: number | null }>();
+  const mappingByWindow = new Map(
+    mappingRows.map((r) => [r.window_id, { displayRound: r.display_round } as const]),
+  );
   const windows: Array<Record<string, unknown>> = [];
   for (const w of results) {
-    const matches = await loadWindowMatches(c.env.DB, w, competitionOf(w.tournament_name));
+    const matches = await loadWindowMatches(c.env.DB, w.id);
     windows.push({
       id: w.id,
       seasonId: w.season_id, // S4：赛季总览页靠它从赛事跳到赛季（round_window.season_id）
@@ -506,6 +481,9 @@ app.get("/:id/windows", async (c) => {
       scheduledCount: matches.filter((m) => m.kickoff_week != null && m.kickoff_time != null).length,
       playableCount: matches.filter((m) => m.home_team_id != null && m.away_team_id != null).length,
       hasOverride: w.slot_override != null,
+      // 0039 §4.4：单段下钻页据此出「决赛阶段第 15 轮 / 升级附加赛 · 首回合 / 1/4 决赛」等文案；
+      // 字段缺省 = 无映射行 → 前端回落旧口径（后端未迁移时整页仍可用）
+      ...(mappingByWindow.has(w.id) ? { stageRoundMapping: mappingByWindow.get(w.id) } : {}),
     });
   }
   return c.json({ windows });
@@ -746,6 +724,8 @@ app.delete("/:id/windows/:wid/schedule", async (c) => {
       placements: placementsAfterClear,
       pools: state.data.pools,
       season: state.data.season,
+      // 0039：无映射场次一并入册（只记录不 gate，清空路由本身不拦）。
+      matches: state.data.matches,
     },
     rules
   );
@@ -959,24 +939,21 @@ app.patch("/:id/matches/:matchId/kickoff", async (c) => {
     .first<MatchRow>();
   if (!row) return c.json({ message: "场次不存在" }, 404);
 
-  const { results: windows } = await c.env.DB.prepare(
+  // 0039：这场属于哪个窗口直查 stage_round_window（stage + 轮次 + 腿都对上），不再按 kind/source/stream/round0 猜。
+  const window = await c.env.DB.prepare(
     `SELECT w.*, t.name AS tournament_name
        FROM round_window w JOIN tournament t ON t.id = w.tournament_id
-      WHERE w.tournament_id = ?`
+      WHERE w.tournament_id = ?
+        AND EXISTS (
+          SELECT 1 FROM stage_round_window m
+           WHERE m.window_id = w.id
+             AND m.stage_id = ?
+             AND m.stage_round = ?
+             AND m.leg = COALESCE(?, 0)
+        )`
   )
-    .bind(tid)
-    .all<WindowRow>();
-  let window: WindowRow | null = null;
-  for (const w of windows) {
-    const comp = competitionOf(w.tournament_name);
-    const stageIds = await stageIdsFor(c.env.DB, w, comp);
-    const matchRound = comp === "sub" && w.stream === "playoff" && w.round === 0 ? 1 : w.round;
-    const legOk = w.leg == null ? row.leg == null : row.leg === w.leg;
-    if (stageIds.includes(row.stage_id) && row.round === matchRound && legOk) {
-      window = w;
-      break;
-    }
-  }
+    .bind(tid, row.stage_id, row.round, row.leg)
+    .first<WindowRow>();
   if (!window) return c.json({ message: "该场次没有排期窗口" }, 409);
   if (window.locked_at) return c.json({ message: "窗口已公布，先解锁再改单场" }, 409);
   if (row.status !== "pending" || row.score_home != null || row.score_away != null)

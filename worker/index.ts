@@ -54,6 +54,23 @@ app.onError((err, c) => {
   if (err instanceof SeasonRevisionError) {
     return c.json({ error: err.code, message: err.message }, 409);
   }
+  // 0039：代码先于迁移部署（本地库停在 0038）时，排期路由会把 stage_round_window 的缺表
+  // 当成普通 500 吞掉。这里认出这一种，给出明确的修复指引——「先跑迁移再部署」。
+  if (
+    err instanceof Error &&
+    err.message.includes("no such table") &&
+    err.message.includes("stage_round_window")
+  ) {
+    console.error(`[error] ${c.req.method} ${c.req.path}: ${err.message}`);
+    return c.json(
+      {
+        error: "migration_pending",
+        message:
+          "排期映射表 stage_round_window 未就绪：请先在 D1 上执行 migrations/0039_round_window_stage_mapping.sql 再使用排期功能",
+      },
+      503,
+    );
+  }
   console.error(
     `[error] ${c.req.method} ${c.req.path}: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`,
   );

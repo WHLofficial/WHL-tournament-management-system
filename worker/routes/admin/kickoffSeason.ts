@@ -25,6 +25,7 @@ import {
   guardRevisionStmt,
   hashSeasonAssignments,
   listSeasonRevisions,
+  listStageRoundWindows,
   loadSeasonData,
   loadSeasonRules,
   restoreSeasonRevision,
@@ -188,6 +189,7 @@ app.get("/:id/schedule", async (c) => {
   ]);
   const savedSegmentIds = savedRows.results.map((r) => r.segment_id);
   const violations = validateSeason(data, rules);
+  const stageRoundWindows = await listStageRoundWindows(c.env.DB, seasonId);
   const matchById = new Map(data.matches.map((m) => [m.id, m]));
 
   const segments = data.segments.map((s) => {
@@ -241,6 +243,8 @@ app.get("/:id/schedule", async (c) => {
     }),
     unmatchedMatchIds: data.unmatched.map((m) => m.id),
     savedSegmentIds,
+    // 0039：stage ↔ 窗口映射明细（前端展示「显示轮次」用 displayRound，如次级决赛阶段 15–20）。
+    stageRoundWindows,
     violations,
     rules,
     revisions,
@@ -361,6 +365,8 @@ app.post("/:id/schedule/commit", async (c) => {
         placements: updatedPlacements,
         pools: data.pools,
         season: data.season,
+        // 0039：无映射场次是 hard，写库前再 gate 一次也要拦（部分提交由 scopedCommitViolations 圈范围）。
+        matches: data.matches,
       },
       rules
     );

@@ -69,6 +69,14 @@ function freshEnv(withFinished = false) {
     { time: "20:00", cap: 1 },
   ]));
 
+  // 0039：窗口 ↔ stage 归属直查 stage_round_window，夹具补上映射（stage 131 的 r11/r12）。
+  sqlite
+    .prepare(
+      `INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
+       VALUES (131, 11, 0, 10, 11), (131, 12, 0, 11, 12)`
+    )
+    .run();
+
   const kv = new Map<string, string>([["sess:tok-admin", JSON.stringify({ userId: 1 })]]);
   const env: Record<string, unknown> = {
     DB: createTestD1(sqlite),
@@ -92,10 +100,15 @@ describe("排期窗口接口", () => {
     const { env } = freshEnv();
     const res = await call(env, "/api/admin/tournaments/13/windows");
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { windows: Array<Record<string, number>> };
+    const body = (await res.json()) as {
+      windows: Array<Record<string, number> & { stageRoundMapping?: { displayRound: number | null } }>;
+    };
     expect(body.windows).toHaveLength(2);
     expect(body.windows[0].matchCount).toBe(2);
     expect(body.windows[0].scheduledCount).toBe(0);
+    // 0039 §4.4：夹具种了 (131,11,0,10,11)/(131,12,0,11,12) 映射 → 清单逐窗带 displayRound
+    expect(body.windows[0].stageRoundMapping).toEqual({ displayRound: 11 });
+    expect(body.windows[1].stageRoundMapping).toEqual({ displayRound: 12 });
   });
 
   it("预览只出提案不动库", async () => {

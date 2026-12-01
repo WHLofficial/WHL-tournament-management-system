@@ -3,6 +3,9 @@
 
 import { describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { applyMigrations, sqlAll, sqlGet } from "./d1";
 import {
   buildCalendarSql,
@@ -174,6 +177,150 @@ describe("buildCalendarSql", () => {
 S9,5,6,7,友谊赛,其他
 `;
     expect(() => buildCalendarSql(mapCalendarCsv(bad))).toThrow();
+  });
+});
+
+describe("buildCalendarSql · stage_round_window 映射（0039 之后的常规写入方）", () => {
+  const migrationsDir = fileURLToPath(new URL("../migrations/", import.meta.url));
+
+  // 一份完整 S9 赛历：52 个窗口（超级杯跳过不计），标签数字即对外轮号。
+  function s9CalendarCsv(): string {
+    const lines = ["season,week,day_start,day_end,label,category", "S9,3,6,6,超级杯,杯赛"];
+    for (let r = 1; r <= 22; r++) lines.push(`S9,${r + 4},6,7,顶级联赛${r},顶级联赛`);
+    for (let r = 1; r <= 20; r++) lines.push(`S9,${r + 9},6,7,次级联赛${r},次级联赛`);
+    lines.push("S9,30,2,3,次级附加赛首回合,次级联赛");
+    lines.push("S9,30,6,7,次级附加赛次回合,次级联赛");
+    for (let r = 1; r <= 3; r++) lines.push(`S9,${r + 7},2,3,冠军杯小组赛${r},冠军杯`);
+    lines.push("S9,20,2,3,冠军杯1/4赛首回合,冠军杯");
+    lines.push("S9,22,2,3,冠军杯1/4赛次回合,冠军杯");
+    lines.push("S9,24,2,3,冠军杯半决赛首回合,冠军杯");
+    lines.push("S9,25,2,3,冠军杯半决赛次回合,冠军杯");
+    lines.push("S9,31,6,6,冠军杯决赛,冠军杯");
+    return `${lines.join("\n")}\n`;
+  }
+
+  // S9 形状的赛事/阶段骨架：顶级 1 个循环赛；次级 预赛 + 决赛阶段两组 + 附加赛；
+  // 冠军杯 小组 + 淘汰。与生产 stage 结构同构（source 标记决赛阶段）。
+  function seedS9Shape(sqlite: DatabaseSync): void {
+    sqlite.prepare("INSERT INTO user (id, name, password_hash) VALUES (1, 'admin', 'x')").run();
+    const t = sqlite.prepare(
+      "INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (?, 1, ?, 'round_robin', 'running', 1)",
+    );
+    t.run(11, tournamentName("S9", "top"));
+    t.run(12, tournamentName("S9", "sub"));
+    t.run(13, tournamentName("S9", "cup"));
+    const st = sqlite.prepare(
+      "INSERT INTO stage (id, tournament_id, kind, sort_order, config_json) VALUES (?, ?, ?, ?, ?)",
+    );
+    st.run(101, 11, "round_robin", 1, "{}");
+    st.run(102, 12, "round_robin", 1, "{}");
+    st.run(103, 12, "round_robin", 2, '{"source":{"from":1,"to":4,"fromStage":102}}');
+    st.run(104, 12, "round_robin", 3, '{"source":{"from":5,"to":8,"fromStage":102}}');
+    st.run(105, 12, "elim", 4, '{"legs":2}');
+    st.run(106, 13, "group", 1, '{"group_count":5}');
+    st.run(107, 13, "elim", 2, '{"legs":2,"final_legs":1}');
+  }
+
+  it("导完整 S9 赛历：52 窗 + 58 行映射，形状与 0039 回填一致，重导幂等", () => {
+    const sqlite = new DatabaseSync(":memory:");
+    applyMigrations(sqlite); // 0039 在空库回填 0 行，但表已建好
+    seedS9Shape(sqlite);
+
+    const mapping = mapCalendarCsv(s9CalendarCsv());
+    expect(mapping.errors).toEqual([]);
+    expect(mapping.windows).toHaveLength(52);
+    const sql = buildCalendarSql(mapping);
+    sqlite.exec(sql);
+
+    expect(sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM round_window")?.n).toBe(52);
+    const rows = sqlAll<{
+      stage_id: number;
+      stage_round: number;
+      leg: number;
+      display_round: number | null;
+      window_id: number;
+    }>(
+      sqlite,
+      "SELECT stage_id, stage_round, leg, display_round, window_id FROM stage_round_window ORDER BY stage_id, stage_round, leg",
+    );
+    expect(rows).toHaveLength(58);
+
+    // 分布：22/14/6/6/2/3/5（次级淘汰 5 个 (round,leg) 组合）
+    const byStage = new Map<number, number>();
+    for (const r of rows) byStage.set(r.stage_id, (byStage.get(r.stage_id) ?? 0) + 1);
+    expect([...byStage.entries()].sort((a, b) => a[0] - b[0])).toEqual([
+      [101, 22],
+      [102, 14],
+      [103, 6],
+      [104, 6],
+      [105, 2],
+      [106, 3],
+      [107, 5],
+    ]);
+
+    // 决赛阶段：两组共享同批窗口，display 15–20 从标签数字来（不写死 15）
+    const s103 = rows.filter((r) => r.stage_id === 103);
+    const s104 = rows.filter((r) => r.stage_id === 104);
+    expect(s103.map((r) => [r.stage_round, r.display_round])).toEqual([
+      [1, 15],
+      [2, 16],
+      [3, 17],
+      [4, 18],
+      [5, 19],
+      [6, 20],
+    ]);
+    expect(s104.map((r) => r.window_id)).toEqual(s103.map((r) => r.window_id));
+
+    // 附加赛：stage_round=1、两回合、不显示轮次数字
+    expect(rows.filter((r) => r.stage_id === 105).map((r) => [r.stage_round, r.leg, r.display_round])).toEqual([
+      [1, 1, null],
+      [1, 2, null],
+    ]);
+
+    // 杯淘汰：5 行（1/4 决赛两回合、半决赛两回合、决赛单场）
+    expect(rows.filter((r) => r.stage_id === 107).map((r) => [r.stage_round, r.leg, r.display_round])).toEqual([
+      [1, 1, 1],
+      [1, 2, 1],
+      [2, 1, 2],
+      [2, 2, 2],
+      [3, 0, 3],
+    ]);
+    // 杯小组 3 行；顶级 22 行 display=round
+    expect(rows.filter((r) => r.stage_id === 106).map((r) => [r.stage_round, r.display_round])).toEqual([
+      [1, 1],
+      [2, 2],
+      [3, 3],
+    ]);
+    expect(rows.filter((r) => r.stage_id === 101).map((r) => r.display_round)).toEqual(
+      Array.from({ length: 22 }, (_, i) => i + 1),
+    );
+
+    // 重导赛历不插重（唯一键 + INSERT OR IGNORE）
+    sqlite.exec(sql);
+    expect(sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM stage_round_window")?.n).toBe(58);
+
+    // 导完赛历再跑一遍 0039：同一批主键，OR IGNORE 全部忽略，仍是 58 行
+    sqlite.exec(readFileSync(join(migrationsDir, "0039_round_window_stage_mapping.sql"), "utf8"));
+    expect(sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM stage_round_window")?.n).toBe(58);
+  });
+
+  it("赛事名或阶段对不上时静默 0 行（与既有 upsert 语义一致），不报错", () => {
+    const sqlite = new DatabaseSync(":memory:");
+    applyMigrations(sqlite);
+    sqlite.prepare("INSERT INTO user (id, name, password_hash) VALUES (1, 'admin', 'x')").run();
+    // 只建赛事、不建阶段：窗口照常落库，映射 0 行，留给 hard violation 如实暴露
+    const t = sqlite.prepare(
+      "INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (?, 1, ?, 'round_robin', 'running', 1)",
+    );
+    t.run(11, tournamentName("S9", "top"));
+
+    const csv = `season,week,day_start,day_end,label,category
+S9,5,6,7,顶级联赛1,顶级联赛
+`;
+    const sql = buildCalendarSql(mapCalendarCsv(csv));
+    sqlite.exec(sql);
+    expect(sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM round_window")?.n).toBe(1);
+    expect(sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM stage_round_window")?.n).toBe(0);
   });
 });
 

@@ -10,9 +10,9 @@
 // 和窗口级接口的关系：
 //   - 窗口级预览/提交/公布/回滚仍在 routes/admin/kickoff.ts，读写 match.kickoff_* 与
 //     schedule_snapshot；本文件不碰 schedule_snapshot。
-//   - 这里按「赛事 → stage → round_window」的同一口径把场次映射到段，
-//     口径与 kickoff.ts 的 stageIdsFor / loadWindowMatches / poolFor / parseOverride /
-//     collapseToCommonSlot 保持一致（S3 收口时合并）。
+//   - 0039 起段与场次的挂接走 stage_round_window 映射表（见 stageRoundKey/DAO 一节），
+//     两侧不再各自按 stage.kind/config_json.source/stream/round0 猜测；
+//     kickoff.ts 的窗口取数与这里共用同一张表。
 import { auditStmt } from "./audit";
 import { sha256Hex } from "./crypto";
 import { phaseForWeek, type Competition, type Stream } from "./kickoffCalendar";
@@ -46,7 +46,7 @@ export type SeasonSegment = {
   dayEnd: number;
   slotOverride: string | null;
   lockedAt: string | null;
-  /** 该段对应的 stage id（次级联赛的联赛轮/附加赛共用 round 号，靠 stage 配置区分） */
+  /** 该段挂的 stage id（0039 起直查 stage_round_window；一个窗口可同挂多个 stage，如 S9 冲刺/挑战组） */
   stageIds: number[];
 };
 
@@ -69,7 +69,7 @@ export type SeasonMatch = {
   kickoffTime: string | null;
   override: boolean;
   reason: string | null;
-  /** 解析出来的段；null = 这场没有对应的 round_window（异常数据，归档时单列） */
+  /** 0039 映射查出来的段；null = 该 (stage, round, leg) 没有 stage_round_window 行（hard violation，归档时单列） */
   segmentId: number | null;
 };
 
@@ -217,13 +217,6 @@ type WindowRow = {
   tournament_name: string;
 };
 
-type StageRow = {
-  id: number;
-  tournament_id: number;
-  kind: string;
-  config_json: string | null;
-};
-
 type MatchRow = {
   id: number;
   stage_id: number;
@@ -273,35 +266,95 @@ export function competitionOf(name: string): Competition {
   return "top";
 }
 
-/** 与 routes/admin/kickoff.ts 的 stageIdsFor 同口径。 */
-function stageIdsForWindow(
-  window: { stream: Stream; round: number },
-  stages: StageRow[],
-  comp: Competition
-): number[] {
-  const hasSource = (json: string | null): boolean => {
-    try {
-      return Boolean(JSON.parse(json ?? "{}").source);
-    } catch {
-      return false;
-    }
-  };
-  if (comp === "cup") {
-    const kind = window.stream === "group" ? "group" : "elim";
-    return stages.filter((s) => s.kind === kind).map((s) => s.id);
-  }
-  if (comp === "sub") {
-    if (window.stream === "league") {
-      return stages.filter((s) => s.kind === "round_robin" && !hasSource(s.config_json)).map((s) => s.id);
-    }
-    // 附加赛窗口用 round=0 记，对应 stage 的 round 1
-    if (window.round === 0) return stages.filter((s) => s.kind === "elim").map((s) => s.id);
-    return stages.filter((s) => s.kind === "round_robin" && hasSource(s.config_json)).map((s) => s.id);
-  }
-  return stages.filter((s) => s.kind === "round_robin").map((s) => s.id);
+// ---------- stage_round_window 映射（0039）：stage 轮次 → 排期窗口的正式口径 ----------
+// stage 挂哪个窗口不再按 kind/source/stream/round0 猜，一律查 stage_round_window。
+
+type StageRoundWindowRow = {
+  stage_id: number;
+  stage_round: number;
+  leg: number;
+  window_id: number;
+  display_round: number | null;
+};
+
+/** 映射查表键：`${stageId}:${round}:${leg ?? 0}`；无腿/单腿记 0，与 stage_round_window.leg 同口径。 */
+export function stageRoundKey(stageId: number, round: number, leg: number | null): string {
+  return `${stageId}:${round}:${leg ?? 0}`;
 }
 
-async function loadSeasonSegments(db: D1Database, seasonId: number): Promise<SeasonSegment[]> {
+/**
+ * 赛季的映射原始行（一趟查回来给 map / segments / DTO 三用，别各查一遍）。
+ * 表不存在（0039 迁移没跑）时 SQLite 会抛「no such table: stage_round_window」，
+ * 由 worker/index.ts 的 onError 统一转成 503 + 修复指引，路由不用各自兜。
+ */
+async function stageRoundWindowRows(db: D1Database, seasonId: number): Promise<StageRoundWindowRow[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT m.stage_id, m.stage_round, m.leg, m.window_id, m.display_round
+         FROM stage_round_window m
+         JOIN round_window w ON w.id = m.window_id
+        WHERE w.season_id = ?
+        ORDER BY m.stage_id, m.stage_round, m.leg`
+    )
+    .bind(seasonId)
+    .all<StageRoundWindowRow>();
+  return results;
+}
+
+/** 赛季的「stage 轮次腿 → 窗口 id」全表；窗口按 season 圈定，跨季不串。 */
+export async function getStageRoundWindowMap(
+  db: D1Database,
+  seasonId: number,
+  rows?: StageRoundWindowRow[]
+): Promise<Map<string, number>> {
+  const list = rows ?? (await stageRoundWindowRows(db, seasonId));
+  const map = new Map<string, number>();
+  for (const row of list) {
+    map.set(stageRoundKey(row.stage_id, row.stage_round, row.leg), row.window_id);
+  }
+  return map;
+}
+
+/** 一个窗口挂在哪些 stage 上（窗口级接口当 stageIds 用；S9 冲刺/挑战组窗口同挂两个 stage）。 */
+export async function getWindowStageIds(db: D1Database, windowId: number): Promise<number[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT stage_id FROM stage_round_window WHERE window_id = ? ORDER BY stage_id`
+    )
+    .bind(windowId)
+    .all<{ stage_id: number }>();
+  return results.map((r) => r.stage_id);
+}
+
+export type StageRoundWindowDto = {
+  stageId: number;
+  stageRound: number;
+  leg: number;
+  windowId: number;
+  displayRound: number | null;
+};
+
+/** GET /seasons/:id/schedule 的映射明细（stageRoundWindows 字段）。 */
+export async function listStageRoundWindows(
+  db: D1Database,
+  seasonId: number,
+  rows?: StageRoundWindowRow[]
+): Promise<StageRoundWindowDto[]> {
+  const list = rows ?? (await stageRoundWindowRows(db, seasonId));
+  return list.map((r) => ({
+    stageId: r.stage_id,
+    stageRound: r.stage_round,
+    leg: r.leg,
+    windowId: r.window_id,
+    displayRound: r.display_round,
+  }));
+}
+
+async function loadSeasonSegments(
+  db: D1Database,
+  seasonId: number,
+  mappingRows: StageRoundWindowRow[]
+): Promise<SeasonSegment[]> {
   const { results: windows } = await db
     .prepare(
       `SELECT w.id, w.season_id, w.tournament_id, w.stream, w.round, w.leg, w.week,
@@ -316,63 +369,66 @@ async function loadSeasonSegments(db: D1Database, seasonId: number): Promise<Sea
     .all<WindowRow>();
   if (windows.length === 0) return [];
 
-  const tournamentIds = [...new Set(windows.map((w) => w.tournament_id))];
-  const { results: stages } = await db
+  // 0039：窗口挂哪些 stage 直查 stage_round_window，不再按 kind/source/stream/round0 猜。
+  // mappingRows 已按 stage_id 升序，同窗的 stage 顺序天然稳定。
+  const stageIdsByWindow = new Map<number, number[]>();
+  for (const m of mappingRows) {
+    const list = stageIdsByWindow.get(m.window_id);
+    if (list) list.push(m.stage_id);
+    else stageIdsByWindow.set(m.window_id, [m.stage_id]);
+  }
+
+  return windows.map((w) => ({
+    id: w.id,
+    tournamentId: w.tournament_id,
+    tournamentName: w.tournament_name,
+    competition: competitionOf(w.tournament_name),
+    stream: w.stream,
+    round: w.round,
+    leg: w.leg,
+    week: w.week,
+    dayStart: w.day_start,
+    dayEnd: w.day_end,
+    slotOverride: w.slot_override,
+    lockedAt: w.locked_at,
+    stageIds: stageIdsByWindow.get(w.id) ?? [],
+  }));
+}
+
+/** 场次落在哪个窗口：直查 stage_round_window 映射（stage + round + leg 都对上才算），缺失即 null。 */
+function segmentIdForMatch(
+  windowByStageRound: Map<string, number>,
+  match: Pick<MatchRow, "stage_id" | "round" | "leg">
+): number | null {
+  return windowByStageRound.get(stageRoundKey(match.stage_id, match.round, match.leg)) ?? null;
+}
+
+/**
+ * 赛季可见的 stage：该赛季有排期窗口的赛事下的全部 stage。
+ * 刻意不依赖 stage_round_window——某个 stage 一行映射都没有时（stage 重建级联删、
+ * 新建 stage、S10 未回填），它的场次也必须进总览/体检，否则「无映射 → hard」根本看不见，
+ * 数量、revision 的 totalMatches、commit/publish 闸门全会跟着漏（评审 HIGH）。
+ */
+async function seasonStageIds(db: D1Database, seasonId: number): Promise<number[]> {
+  const { results } = await db
     .prepare(
-      `SELECT id, tournament_id, kind, config_json
-         FROM stage
-        WHERE tournament_id IN (SELECT value FROM json_each(?))
-        ORDER BY sort_order, id`
+      `SELECT DISTINCT s.id AS id
+         FROM stage s
+         JOIN round_window w ON w.tournament_id = s.tournament_id
+        WHERE w.season_id = ?
+        ORDER BY s.id`
     )
-    .bind(JSON.stringify(tournamentIds))
-    .all<StageRow>();
-  const stagesByTournament = new Map<number, StageRow[]>();
-  for (const stage of stages) {
-    const list = stagesByTournament.get(stage.tournament_id);
-    if (list) list.push(stage);
-    else stagesByTournament.set(stage.tournament_id, [stage]);
-  }
-
-  return windows.map((w) => {
-    const comp = competitionOf(w.tournament_name);
-    return {
-      id: w.id,
-      tournamentId: w.tournament_id,
-      tournamentName: w.tournament_name,
-      competition: comp,
-      stream: w.stream,
-      round: w.round,
-      leg: w.leg,
-      week: w.week,
-      dayStart: w.day_start,
-      dayEnd: w.day_end,
-      slotOverride: w.slot_override,
-      lockedAt: w.locked_at,
-      stageIds: stageIdsForWindow(w, stagesByTournament.get(w.tournament_id) ?? [], comp),
-    };
-  });
+    .bind(seasonId)
+    .all<{ id: number }>();
+  return results.map((r) => r.id);
 }
 
-/** 场次落在哪个段：stage + round + leg 三者都要对上；同轮有多个窗口时优先周次相同的。 */
-function segmentIdForMatch(segments: SeasonSegment[], match: MatchRow): number | null {
-  let fallback: number | null = null;
-  for (const segment of segments) {
-    if (!segment.stageIds.includes(match.stage_id)) continue;
-    const round =
-      segment.competition === "sub" && segment.stream === "playoff" && segment.round === 0
-        ? 1
-        : segment.round;
-    if (round !== match.round) continue;
-    const legOk = segment.leg == null ? match.leg == null : match.leg === segment.leg;
-    if (!legOk) continue;
-    if (match.kickoff_week != null && segment.week === match.kickoff_week) return segment.id;
-    if (fallback == null) fallback = segment.id;
-  }
-  return fallback;
-}
-
-async function loadSeasonMatches(db: D1Database, segments: SeasonSegment[]): Promise<SeasonMatch[]> {
-  const stageIds = [...new Set(segments.flatMap((s) => s.stageIds))];
+async function loadSeasonMatches(
+  db: D1Database,
+  seasonId: number,
+  windowByStageRound: Map<string, number>
+): Promise<SeasonMatch[]> {
+  const stageIds = await seasonStageIds(db, seasonId);
   if (stageIds.length === 0) return [];
   const { results } = await db
     .prepare(
@@ -410,7 +466,7 @@ async function loadSeasonMatches(db: D1Database, segments: SeasonSegment[]): Pro
     kickoffTime: m.kickoff_time,
     override: m.kickoff_override === 1,
     reason: m.kickoff_reason,
-    segmentId: segmentIdForMatch(segments, m),
+    segmentId: segmentIdForMatch(windowByStageRound, m),
   }));
 }
 
@@ -423,8 +479,11 @@ export async function loadSeasonData(db: D1Database, seasonId: number): Promise<
   if (!season) {
     return { season: null, segments: [], matches: [], placements: [], unmatched: [], pools: [] };
   }
-  const segments = await loadSeasonSegments(db, seasonId);
-  const matches = await loadSeasonMatches(db, segments);
+  // 映射行只查一趟：segments 的 stageIds、场次查表 map、GET schedule 的明细 DTO 三用。
+  const mappingRows = await stageRoundWindowRows(db, seasonId);
+  const segments = await loadSeasonSegments(db, seasonId, mappingRows);
+  const windowByStageRound = await getStageRoundWindowMap(db, seasonId, mappingRows);
+  const matches = await loadSeasonMatches(db, seasonId, windowByStageRound);
   const placements: SeasonPlacement[] = [];
   for (const m of matches) {
     if (m.kickoffWeek == null || m.kickoffDay == null || m.kickoffTime == null) continue;
@@ -637,7 +696,7 @@ export type SeasonAudit = { violations: SeasonViolation[]; metrics: SeasonMetric
 
 /**
  * 整季体检 + 指标（S2 完整版）。一次扫描覆盖：
- *   1. 映射不到段的已排场次（hard）；
+ *   1. 映射不到窗口的场次（hard，0039 起含未排的：给了 matches 就一起查）；
  *   2. 同队间隔：全季 placements 混在一个时间轴上，跨赛事、跨段、前后相邻场全覆盖
  *      —— gap < minGap（48h）hard；gap < softGap（64h）且非两连主 soft；gap < reportGap（72h）report；
  *   3. 档位池：天数越界 / 时刻不在池子 / 同段同档超容量（越窗 override 的场豁免）；
@@ -648,6 +707,8 @@ export function auditSeason(
   data: Pick<SeasonData, "placements" | "segments"> & {
     pools?: SegmentPool[];
     season?: SeasonRow | null;
+    /** 0039：给了就连未排场次一起查「没有窗口映射」；不给则维持旧口径（只查已排的）。 */
+    matches?: SeasonMatch[];
   },
   rules: SeasonRule[] = []
 ): SeasonAudit {
@@ -668,9 +729,18 @@ export function auditSeason(
   const segmentsById = new Map(data.segments.map((s) => [s.id, s]));
   const out: SeasonViolation[] = [];
 
+  // 没有窗口映射：已排的从 placements 里查，未排的从 matches 里补（同一场只报一次）。
+  const unmappedScheduled = new Set<number>();
   for (const p of placements) {
     if (p.segmentId == null) {
-      out.push({ matchId: p.matchId, level: "hard", reason: "该场不在任何排期窗口" });
+      out.push({ matchId: p.matchId, level: "hard", reason: "该场次没有窗口映射" });
+      unmappedScheduled.add(p.matchId);
+    }
+  }
+  if (data.matches) {
+    for (const m of data.matches) {
+      if (m.segmentId != null || unmappedScheduled.has(m.id)) continue;
+      out.push({ matchId: m.id, level: "hard", reason: "该场次没有窗口映射" });
     }
   }
 
@@ -883,6 +953,8 @@ export function validateSeason(
   data: Pick<SeasonData, "placements" | "segments"> & {
     pools?: SegmentPool[];
     season?: SeasonRow | null;
+    /** 0039：给了就连未排场次一起查「没有窗口映射」；不给则维持旧口径（只查已排的）。 */
+    matches?: SeasonMatch[];
   },
   rules: SeasonRule[] = []
 ): SeasonViolation[] {
@@ -1183,6 +1255,8 @@ export async function scheduleSeason(
         segments: data.segments,
         pools: data.pools,
         season: data.season,
+        // 0039：候选体检也要看无映射的未排场次，别让它们混进「可以提交」的候选里。
+        matches: data.matches,
       },
       rules
     );
@@ -2066,7 +2140,7 @@ export async function restoreSeasonRevision(
   }
   placements.sort((a, b) => a.matchId - b.matchId);
   const violations = validateSeason(
-    { segments: data.segments, placements, pools: data.pools, season: data.season },
+    { segments: data.segments, placements, pools: data.pools, season: data.season, matches: data.matches },
     rules
   );
 

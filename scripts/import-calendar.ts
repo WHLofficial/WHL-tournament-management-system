@@ -1,4 +1,5 @@
-// 赛历导入：calendar_s9.csv → season / season_week / time_pool / round_window
+// 赛历导入：calendar_s9.csv → season / season_week / time_pool / round_window / stage_round_window
+// （窗口映射随赛历一起落库：stage_round_window 是 0039 之后的常规写入方，重导赛历即重建映射）
 //
 //   node scripts/import-calendar.ts <calendar.csv>                  # dry-run，只打印映射结果
 //   node scripts/import-calendar.ts <calendar.csv> --remote --commit # 生成 SQL 并写线上 D1

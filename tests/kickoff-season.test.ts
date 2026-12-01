@@ -31,6 +31,7 @@ import {
   validateSeason,
 } from "../worker/lib/kickoffSeason";
 import type {
+  SeasonMatch,
   SeasonPlacement,
   SeasonRule,
   SeasonSegment,
@@ -612,7 +613,23 @@ describe("赛季级排期 S2：整季体检规则", () => {
     const placements = [mkPlace({ matchId: 9, segmentId: null, week: 20, day: 1, time: "20:00" })];
     const violations = validateSeason({ segments: [mkSeg({ id: 1 })], placements }, RULES);
     expect(violations).toEqual([
-      { matchId: 9, level: "hard", reason: "该场不在任何排期窗口" },
+      { matchId: 9, level: "hard", reason: "该场次没有窗口映射" },
+    ]);
+  });
+
+  it("0039：未排场次没有映射 → hard（给了 matches 才查，同一场不重复报）", () => {
+    const segments = [mkSeg({ id: 1 })];
+    const placements = [mkPlace({ matchId: 9, segmentId: null, week: 20, day: 1, time: "20:00" })];
+    // 已排的 9 号场在 placements 里报过了；未排的 10 号场没有映射由 matches 补报。
+    const matches = [
+      { id: 9, segmentId: null },
+      { id: 10, segmentId: null },
+      { id: 11, segmentId: 1 },
+    ] as unknown as SeasonMatch[];
+    const violations = validateSeason({ segments, placements, matches }, RULES);
+    expect(violations).toEqual([
+      { matchId: 9, level: "hard", reason: "该场次没有窗口映射" },
+      { matchId: 10, level: "hard", reason: "该场次没有窗口映射" },
     ]);
   });
 

@@ -32,6 +32,7 @@ import {
   sortSourceStandings,
 } from "../../lib/qualifierSource";
 import { resolveQualifiers } from "../../lib/qualifiers";
+import { stageWindowMappingSql } from "../../lib/kickoffCalendar";
 import {
   MAX_FIRST_ROUND,
   rebuildStmts,
@@ -239,6 +240,46 @@ app.post("/:id/stages", async (c) => {
   }
   const results = await c.env.DB.batch(stmts);
   const stageId = Number(results[0].meta.last_row_id);
+  // 0039 之后映射随阶段结构走：删 stage 会级联清掉它的映射行，重建/补建阶段就在这里
+  // 按该赛事既有窗口补回（规则与 kickoffCalendar.buildCalendarSql 的导赛历同步反向同构，
+  // 两条路都 INSERT OR IGNORE，互不覆盖）。赛事还没导赛历 → 0 行不报错，导赛历时再补；
+  // 映射表未迁移（0039 未跑）时同步失败也不挡阶段创建（阶段行已落库，回滚反而更乱），
+  // 缺口由排期读取侧的 503 migration_pending / hard violation 如实暴露。
+  const mappingStmts = stageWindowMappingSql(stageId, tid, body.kind, source !== undefined).map(
+    (sql) => c.env.DB.prepare(sql)
+  );
+  if (mappingStmts.length > 0) {
+    try {
+      await c.env.DB.batch(mappingStmts);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes("no such table: stage_round_window")) {
+        // 0039 未跑：阶段可以先建，映射等迁移后由读取侧报 hard violation。
+        // 但必须留下日志与响应标记，不能静默。
+        console.warn(
+          `[schedule] stage ${stageId} (tournament ${tid}) 的映射未写入：stage_round_window 未迁移`
+        );
+        return c.json(
+          {
+            ok: true,
+            stageId,
+            sortOrder,
+            mappingWarning: "stage_round_window 未迁移，映射待补",
+          },
+          201
+        );
+      }
+      // 其他错误：阶段已创建但映射缺失，会留下一个只能靠手工修的阶段。
+      // 新阶段还没有比赛，直接回滚阶段比留下半成品安全。
+      console.error(`[schedule] stage ${stageId} (tournament ${tid}) 映射写入失败`, err);
+      try {
+        await c.env.DB.prepare("DELETE FROM stage WHERE id = ?").bind(stageId).run();
+      } catch (cleanupErr) {
+        console.error(`[schedule] stage ${stageId} 回滚失败`, cleanupErr);
+      }
+      return c.json({ message: "阶段窗口映射写入失败，已回滚新建阶段，请重试" }, 500);
+    }
+  }
   return c.json({ ok: true, stageId, sortOrder }, 201);
 });
 

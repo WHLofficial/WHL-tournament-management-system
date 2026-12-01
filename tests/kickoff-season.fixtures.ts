@@ -67,6 +67,14 @@ export function freshEnv() {
     .prepare("INSERT INTO schedule_snapshot (window_id, payload, created_by) VALUES (10, ?, 'seed')")
     .run(JSON.stringify({ assignments: [] }));
 
+  // 0039：窗口 ↔ stage 归属直查 stage_round_window，夹具补上映射（stage 131 的 r11/r12）。
+  sqlite
+    .prepare(
+      `INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
+       VALUES (131, 11, 0, 10, 11), (131, 12, 0, 11, 12)`
+    )
+    .run();
+
   const kv = new Map<string, string>([["sess:tok-admin", JSON.stringify({ userId: 1 })]]);
   const env: Record<string, unknown> = {
     DB: createTestD1(sqlite),
@@ -149,6 +157,17 @@ export function fullEnv() {
   insertWindow.run(214, 14, "elim", 2, 1, 8, 2, 3, null, "2026-11-01T00:00:00Z");
   insertWindow.run(215, 14, "elim", 2, 2, 9, 2, 3, null, null);
   insertWindow.run(216, 14, "elim", 3, null, 11, 6, 6, null, null);
+
+  // 0039：窗口 ↔ stage 归属直查 stage_round_window，夹具补上 16 行映射。
+  const insertMapping = sqlite.prepare(
+    `INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
+     VALUES (?, ?, ?, ?, ?)`
+  );
+  for (let r = 1; r <= 10; r += 1) insertMapping.run(131, r, 0, 200 + r, r);
+  for (let r = 1; r <= 3; r += 1) insertMapping.run(141, r, 0, 210 + r, r);
+  insertMapping.run(142, 2, 1, 214, 2);
+  insertMapping.run(142, 2, 2, 215, 2);
+  insertMapping.run(142, 3, 0, 216, 3);
 
   // 8 队单循环对局表（circle method），偶数轮主客互换；第 8-10 轮复用第 1-3 轮对局再互换主客
   const circle: Array<Array<[number, number]>> = [];
