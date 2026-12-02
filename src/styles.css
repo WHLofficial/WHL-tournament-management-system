@@ -6934,12 +6934,19 @@ button.add-stage {
   .mt-roster .col-stat,
   .mt-roster .col-yellow,
   .mt-roster .col-red { display: none; }
-  .mt-roster .col-player { width: 44%; }
-  .mt-roster .col-status { width: 14%; }
-  .mt-roster .col-apps { width: 18%; }
-  .mt-roster .col-rating { width: 24%; }
+  .mt-roster .col-player { width: 60%; }
+  .mt-roster .col-status { width: 10%; }
+  .mt-roster .col-apps { width: 10%; }
+  .mt-roster .col-rating { width: 20%; }
   .mt-roster th,
-  .mt-roster td { padding: 7px 4px; }
+  .mt-roster td { padding: 7px 2px; }
+  .mt-roster thead th { font-size: 11px; }
+  .mt-roster .mt-shirt {
+    width: 24px;
+    height: 24px;
+    margin-right: 6px;
+    font-size: 11px;
+  }
   .mt-shirt { width: 22px; height: 22px; margin-right: 5px; font-size: 11px; }
   .mt-score-tab { min-width: 42px; padding: 2px 3px; }
 }
