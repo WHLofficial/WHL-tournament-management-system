@@ -316,6 +316,11 @@ export function matchScoreText(m: SeasonMatch): string {
   return `${m.scoreFor} – ${m.scoreAgainst}`;
 }
 
+/** 右栏紧凑比分，如 `2–1`；不改变 C 赛程卡的宽松格式。 */
+export function compactScoreText(m: SeasonMatch): string {
+  return matchScoreText(m).replace(/\s*–\s*/g, "–");
+}
+
 /** 点球（本队视角），如 `(点球 4–3)`；无点球 null。 */
 export function matchPenText(m: SeasonMatch): string | null {
   if (m.penFor == null || m.penAgainst == null) return null;

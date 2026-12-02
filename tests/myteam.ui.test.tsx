@@ -46,6 +46,10 @@ function rerender(node: ReactNode) {
   act(() => root!.render(node));
 }
 
+function mountWithRouter(node: ReactNode) {
+  mount(<MemoryRouter>{node}</MemoryRouter>);
+}
+
 afterEach(() => {
   unmountCurrent();
   vi.restoreAllMocks();
@@ -658,7 +662,7 @@ describe("NextMatchCard", () => {
 
 describe("SeasonRail", () => {
   it("排名大数字+sup、四格固定顺序、en dash 战绩", () => {
-    mount(<SeasonRail season={season()} seasonErr={null} onSchedule={() => {}} />);
+    mountWithRouter(<SeasonRail season={season()} seasonErr={null} onSchedule={() => {}} />);
     expect(host!.querySelector(".mt-rank-num")?.textContent).toBe("3");
     expect(host!.querySelector(".mt-rank-sup")?.textContent).toBe("rd");
     expect(text()).toContain("24 分");
@@ -668,8 +672,16 @@ describe("SeasonRail", () => {
     expect(values).toEqual(["7–3–2", "+13", "24", "11"]);
   });
 
+  it("赛季状态卡提供积分榜入口", () => {
+    mountWithRouter(<SeasonRail season={season()} seasonErr={null} onSchedule={() => {}} />);
+    const link = host!.querySelector(".mt-standings-link") as HTMLAnchorElement;
+    expect(link).toBeTruthy();
+    expect(link.getAttribute("href")).toBe("/t/1?tab=standings");
+    expect(link.getAttribute("aria-label")).toContain("S9 联赛");
+  });
+
   it("淘汰赛无名次显示 — 与说明；无赛事显示空态", () => {
-    mount(
+    mountWithRouter(
       <SeasonRail
         season={season({
           summary: { ...season().summary, rank: null, rankLabel: null, points: null },
@@ -682,13 +694,13 @@ describe("SeasonRail", () => {
     expect(text()).toContain("淘汰赛无阶段排名");
     expect(host!.querySelector(".mt-rank-pts")?.textContent).toBe("—");
 
-    mount(<SeasonRail season={null} seasonErr={null} onSchedule={() => {}} />);
+    mountWithRouter(<SeasonRail season={null} seasonErr={null} onSchedule={() => {}} />);
     expect(text()).toContain("还没有赛季数据");
   });
 
   it("完整赛程按钮在卡片头右侧并触发回调；最近/接下来切换与空态", () => {
     const onSchedule = vi.fn();
-    mount(<SeasonRail season={season()} seasonErr={null} onSchedule={onSchedule} />);
+    mountWithRouter(<SeasonRail season={season()} seasonErr={null} onSchedule={onSchedule} />);
     const btn = [...host!.querySelectorAll("button")].find((b) => b.textContent === "完整赛程")!;
     act(() => btn.click());
     expect(onSchedule).toHaveBeenCalledTimes(1);
@@ -701,7 +713,7 @@ describe("SeasonRail", () => {
   });
 
   it("最近五场双弃权：结果徽标隐藏，比分后显示双弃权", () => {
-    mount(
+    mountWithRouter(
       <SeasonRail
         season={season({
           recentMatches: [
@@ -724,7 +736,7 @@ describe("SeasonRail", () => {
   });
 
   it("最近五场行显示 W/D/L 徽标、本队比分、点球与弃权", () => {
-    mount(
+    mountWithRouter(
       <SeasonRail
         season={season({
           recentMatches: [
@@ -744,13 +756,13 @@ describe("SeasonRail", () => {
       />,
     );
     expect(host!.querySelector(".mt-res-w")?.textContent).toBe("W");
-    expect(text()).toContain("3 – 2");
+    expect(text()).toContain("3–2");
     expect(text()).toContain("(点球 4–3)");
     expect(text()).toContain("vs 红队 · S9 联赛 · 小组赛");
   });
 
   it("最近/接下来五场取全赛事，并逐行显示各自赛事名", () => {
-    mount(
+    mountWithRouter(
       <SeasonRail
         season={season({
           allRecentMatches: [
@@ -788,7 +800,7 @@ describe("ScheduleView", () => {
   const base = season({ matches, nextMatch: matches[1] });
 
   it("摘要四格顺序固定，进入时下一场卡 aria-current 高亮", () => {
-    mount(<ScheduleView season={base} seasonErr={null} teamErr={null} onBack={() => {}} />);
+    mountWithRouter(<ScheduleView season={base} seasonErr={null} teamErr={null} onBack={() => {}} />);
     const labels = [...host!.querySelectorAll(".mt-sum-label")].map((el) => el.textContent);
     expect(labels).toEqual(["战绩", "阶段排名", "进球", "失球"]);
     expect([...host!.querySelectorAll(".mt-sum-value")].map((el) => el.textContent)).toEqual([
@@ -797,13 +809,13 @@ describe("ScheduleView", () => {
       "24",
       "11",
     ]);
-    const current = host!.querySelector('[aria-current="true"]') as HTMLElement;
-    expect(current.id).toBe("mt-match-2");
-    expect(current.className).toContain("mt-current");
+    const current = host!.querySelector('a.mt-sched-link[aria-current="page"]') as HTMLAnchorElement;
+    expect(current.getAttribute("href")).toBe("/t/1/match/2");
+    expect(current.querySelector(".mt-current")).toBeTruthy();
   });
 
   it("筛选 全部/主场/客场/未踢：本地切换、aria-pressed、不重新请求", () => {
-    mount(<ScheduleView season={base} seasonErr={null} teamErr={null} onBack={() => {}} />);
+    mountWithRouter(<ScheduleView season={base} seasonErr={null} teamErr={null} onBack={() => {}} />);
     const cards = () => host!.querySelectorAll(".mt-sched-card");
     expect(cards()).toHaveLength(4);
     const filterBtn = (label: string) =>
@@ -827,11 +839,16 @@ describe("ScheduleView", () => {
       ],
       nextMatch: null,
     });
-    mount(<ScheduleView season={cross} seasonErr={null} teamErr={null} onBack={() => {}} />);
+    mountWithRouter(<ScheduleView season={cross} seasonErr={null} teamErr={null} onBack={() => {}} />);
     expect(text()).toContain("本队赛程");
     expect(text()).not.toContain("跨赛事");
     expect(host!.querySelector("#mt-match-31")?.textContent).toContain("联赛");
     expect(host!.querySelector("#mt-match-32")?.textContent).toContain("冠军杯");
+    const links = [...host!.querySelectorAll(".mt-sched-link")] as HTMLAnchorElement[];
+    expect(links.map((a) => a.getAttribute("href"))).toEqual([
+      "/t/1/match/31",
+      "/t/1/match/32",
+    ]);
   });
 
   it("淘汰赛只显示阶段与回合，不拼第 N 轮", () => {
@@ -848,14 +865,14 @@ describe("ScheduleView", () => {
       ],
       nextMatch: null,
     });
-    mount(<ScheduleView season={cup} seasonErr={null} teamErr={null} onBack={() => {}} />);
+    mountWithRouter(<ScheduleView season={cup} seasonErr={null} teamErr={null} onBack={() => {}} />);
     const card = host!.querySelector("#mt-match-41")?.textContent ?? "";
     expect(card).toContain("半决赛 · 首回合");
     expect(card).not.toContain("第 1 轮");
   });
 
   it("轮空卡只显示轮空不显对手比分；pending 显示未踢/时间待定；finished 显示结果徽标", () => {
-    mount(<ScheduleView season={base} seasonErr={null} teamErr={null} onBack={() => {}} />);
+    mountWithRouter(<ScheduleView season={base} seasonErr={null} teamErr={null} onBack={() => {}} />);
     const byId = (id: number) => host!.querySelector(`#mt-match-${id}`) as HTMLElement;
     expect(byId(3).textContent).toContain("轮空");
     expect(byId(3).querySelector(".mt-sched-mid")).toBeNull();
@@ -878,7 +895,7 @@ describe("ScheduleView", () => {
       walkoverSide: "both",
       kickoffWeek: 2,
     });
-    mount(
+    mountWithRouter(
       <ScheduleView
         season={season({ matches: [both], nextMatch: null })}
         seasonErr={null}
@@ -892,7 +909,7 @@ describe("ScheduleView", () => {
   });
 
   it("淘汰赛 rank null 摘要显示 — 与说明；无比赛/错误/加载态", () => {
-    mount(
+    mountWithRouter(
       <ScheduleView
         season={season({
           matches,
@@ -907,20 +924,20 @@ describe("ScheduleView", () => {
     expect([...host!.querySelectorAll(".mt-sum-value")][1].textContent).toBe("—");
     expect(text()).toContain("淘汰赛无阶段排名");
 
-    mount(<ScheduleView season={season({ matches: [] })} seasonErr={null} teamErr={null} onBack={() => {}} />);
+    mountWithRouter(<ScheduleView season={season({ matches: [] })} seasonErr={null} teamErr={null} onBack={() => {}} />);
     expect(text()).toContain("赛程还没生成");
 
-    mount(<ScheduleView season={base} seasonErr={null} teamErr="球队炸了" onBack={() => {}} />);
+    mountWithRouter(<ScheduleView season={base} seasonErr={null} teamErr="球队炸了" onBack={() => {}} />);
     expect(text()).toContain("赛程暂时不可用");
     expect(text()).toContain("球队炸了");
 
-    mount(<ScheduleView season={undefined} seasonErr={null} teamErr={null} onBack={() => {}} />);
+    mountWithRouter(<ScheduleView season={undefined} seasonErr={null} teamErr={null} onBack={() => {}} />);
     expect(text()).toContain("加载中");
   });
 
   it("返回按钮触发 onBack", () => {
     const onBack = vi.fn();
-    mount(<ScheduleView season={base} seasonErr={null} teamErr={null} onBack={onBack} />);
+    mountWithRouter(<ScheduleView season={base} seasonErr={null} teamErr={null} onBack={onBack} />);
     const back = [...host!.querySelectorAll("button")].find((b) => b.textContent === "返回我的球队")!;
     act(() => back.click());
     expect(onBack).toHaveBeenCalledTimes(1);

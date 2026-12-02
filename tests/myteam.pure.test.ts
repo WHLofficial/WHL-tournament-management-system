@@ -10,6 +10,7 @@ import type {
 import {
   absenceCounts,
   absenceRows,
+  compactScoreText,
   isGoalkeeper,
   matchPenText,
   matchScoreText,
@@ -361,7 +362,9 @@ describe("matchupCountOf", () => {
 describe("比分/点球/弃权文案", () => {
   it("比分为空显示破折号", () => {
     expect(matchScoreText(match({ id: 1, scoreFor: 2, scoreAgainst: 1 }))).toBe("2 – 1");
+    expect(compactScoreText(match({ id: 1, scoreFor: 2, scoreAgainst: 1 }))).toBe("2–1");
     expect(matchScoreText(match({ id: 1 }))).toBe("—");
+    expect(compactScoreText(match({ id: 1 }))).toBe("—");
   });
 
   it("点球仅在双方都有值时出现", () => {

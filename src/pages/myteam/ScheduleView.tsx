@@ -1,5 +1,6 @@
 // C 页（?view=schedule）：摘要四格 + 筛选 + 两列赛程卡；进入时滚到下一场并高亮。
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router";
 import { TeamLogo } from "../../components/TeamLogo";
 import {
   matchPenText,
@@ -135,16 +136,23 @@ export function ScheduleView({
           ) : (
             <div className="mt-sched-grid">
               {matches.map((m) => (
-                <MatchCard
+                <Link
                   key={m.id}
-                  match={m}
-                  season={season}
-                  isNext={m.id === nextId}
-                  refCb={(el) => {
-                    if (el) cardRefs.current.set(m.id, el);
-                    else cardRefs.current.delete(m.id);
-                  }}
-                />
+                  className="mt-sched-link"
+                  to={`/t/${m.tournamentId}/match/${m.id}`}
+                  aria-label={`查看 ${m.tournamentName} · ${m.opponent?.name ?? "比赛"} 详情`}
+                  aria-current={m.id === nextId ? "page" : undefined}
+                >
+                  <MatchCard
+                    match={m}
+                    season={season}
+                    isNext={m.id === nextId}
+                    refCb={(el) => {
+                      if (el) cardRefs.current.set(m.id, el);
+                      else cardRefs.current.delete(m.id);
+                    }}
+                  />
+                </Link>
               ))}
             </div>
           )}
@@ -182,7 +190,6 @@ function MatchCard({
       id={`mt-match-${match.id}`}
       ref={refCb}
       className={`mt-sched-card${isNext ? " mt-current" : ""}`}
-      aria-current={isNext ? "true" : undefined}
     >
       <div className="mt-sched-top">
         <div>

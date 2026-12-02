@@ -1,8 +1,9 @@
 // 右栏：赛季状态（排名/积分/四格）+ 最近五场/接下来五场 + 完整赛程入口。
 import { useState } from "react";
+import { Link } from "react-router";
 import {
+  compactScoreText,
   matchPenText,
-  matchScoreText,
   matchWalkoverText,
   stageRoundLabel,
   stageText,
@@ -59,7 +60,18 @@ export function SeasonRail({
       <section className="card mt-card mt-season" aria-labelledby="mt-season-title">
         <div className="mt-card-head">
           <h3 id="mt-season-title">赛季状态</h3>
-          <span className="muted">阶段榜</span>
+          {season && (
+            <div className="mt-season-links">
+              <span className="muted">阶段榜</span>
+              <Link
+                className="mt-standings-link"
+                to={`/t/${season.tournamentId}?tab=standings`}
+                aria-label={`查看 ${season.tournamentName} 积分榜`}
+              >
+                积分榜
+              </Link>
+            </div>
+          )}
         </div>
 
         {seasonErr ? (
@@ -172,7 +184,7 @@ export function SeasonRail({
                     </span>
                   )}
                   <span className="mt-form-score">
-                    {tab === "recent" ? matchScoreText(m) : "—"}
+                    {tab === "recent" ? compactScoreText(m) : "—"}
                     {pen && <span className="mt-form-note">{pen}</span>}
                     {walkover && <span className="mt-form-note">{walkover}</span>}
                   </span>
