@@ -274,7 +274,11 @@ export const COACH_DEFAULT_TOURNAMENT_SQL = `SELECT t.id AS tournament_id
          AND (m.note IS NULL OR m.note != '${BYE_NOTE}')
          AND (m.home_entry_id IN (SELECT id FROM entry WHERE team_id = ?)
               OR m.away_entry_id IN (SELECT id FROM entry WHERE team_id = ?))
-       ORDER BY t.created_at DESC, s.sort_order, m.round, m.slot LIMIT 1`;
+       ORDER BY (m.kickoff_week IS NULL), m.kickoff_week,
+                (m.kickoff_day IS NULL), m.kickoff_day,
+                (m.kickoff_time IS NULL), m.kickoff_time,
+                s.sort_order, m.round, m.slot,
+                t.created_at DESC, t.id DESC, m.id LIMIT 1`;
 
 app.get("/me/status", async (c) => {
   const user = c.get("user")!;
@@ -561,7 +565,7 @@ export const COACH_ME_SEASON_MATCHES_SQL = `SELECT m.id, m.round, m.leg, m.note,
        WHERE g2.match_id = m.id AND g2.team_id = ? AND g2.revoked_at IS NULL)
      WHERE (m.home_entry_id IN (SELECT id FROM entry WHERE team_id = ?)
             OR m.away_entry_id IN (SELECT id FROM entry WHERE team_id = ?))
-       AND m.stage_id IN (SELECT s2.id FROM stage s2 WHERE s2.tournament_id = ?)
+       AND t.status NOT IN ('draft', 'archived')
      ORDER BY (m.kickoff_week IS NULL), m.kickoff_week, m.kickoff_day, m.kickoff_time,
               s.sort_order, m.round, m.leg, m.id`;
 
@@ -599,8 +603,9 @@ type SeasonMatchRow = {
   grant_id: number | null;
 };
 
-function seasonMatchOf(r: SeasonMatchRow, entryId: number): CoachMeSeasonMatchDTO {
-  const home = r.home_eid === entryId;
+function seasonMatchOf(r: SeasonMatchRow, teamId: number): CoachMeSeasonMatchDTO {
+  // 同一球队在不同赛事有不同 entry：主客必须按 team_id 判，不能拿默认赛事的 entry_id 比。
+  const home = r.home_tid === teamId;
   const side: "home" | "away" = home ? "home" : "away";
   const oppEntryId = home ? r.away_eid : r.home_eid;
   const oppTid = home ? r.away_tid : r.home_tid;
@@ -628,8 +633,10 @@ function seasonMatchOf(r: SeasonMatchRow, entryId: number): CoachMeSeasonMatchDT
     } else if (walkover != null) {
       result = walkover === side ? "L" : "W";
     } else if (r.winner_entry_id != null) {
-      // 点球/加时等无法用比分表达的胜负由 winner_entry_id 表达
-      result = r.winner_entry_id === entryId ? "W" : "L";
+      // 点球/加时等无法用比分表达的胜负由 winner_entry_id 表达；跨赛事 entry 不同，
+      // 只把它折算到主/客边，再与当前球队的 side 比。
+      const winnerSide = r.winner_entry_id === r.home_eid ? "home" : "away";
+      result = winnerSide === side ? "W" : "L";
     } else {
       const sf = scoreFor ?? 0;
       const sa = scoreAgainst ?? 0;
@@ -639,6 +646,8 @@ function seasonMatchOf(r: SeasonMatchRow, entryId: number): CoachMeSeasonMatchDT
 
   return {
     id: r.id,
+    tournamentId: r.tournament_id,
+    tournamentName: r.tournament_name,
     stageId: r.stage_id,
     stageName: r.stage_name,
     stageKind: r.stage_kind,
@@ -670,13 +679,7 @@ async function buildMeSeason(
 ): Promise<NonNullable<CoachMeSeasonResp["season"]>> {
   const [matchRes, standings, firstStage] = await Promise.all([
     env.DB.prepare(COACH_ME_SEASON_MATCHES_SQL)
-      .bind(
-        entry.team_id,
-        entry.team_id,
-        entry.team_id,
-        entry.team_id,
-        entry.tournament_id,
-      )
+      .bind(entry.team_id, entry.team_id, entry.team_id, entry.team_id)
       .all<SeasonMatchRow>(),
     readStageStandings(env.DB, entry.tournament_id),
     env.DB.prepare(COACH_ME_SEASON_FIRST_STAGE_SQL)
@@ -684,7 +687,9 @@ async function buildMeSeason(
       .first<SeasonFirstStageRow>(),
   ]);
   const rows = matchRes.results ?? [];
-  const matches = rows.map((r) => seasonMatchOf(r, entry.entry_id));
+  const allMatches = rows.map((r) => seasonMatchOf(r, entry.team_id));
+  // 默认赛事只负责下一场卡、赛季状态与摘要；赛程/近期比赛取全赛事。
+  const matches = allMatches.filter((m) => m.tournamentId === entry.tournament_id);
 
   // 阶段元数据随场次一起带回；本队场次为空时用第一个非淘汰阶段兜底（赛程未生成也有阶段名/赛制）
   const stageMeta = new Map<number, SeasonStageMeta>();
@@ -709,6 +714,11 @@ async function buildMeSeason(
   const finished = matches.filter((m) => m.status === "finished" && !m.isBye);
   const recentMatches = finished.slice(-5).reverse();
 
+  const allUpcoming = allMatches.filter((m) => m.status === "pending" && !m.isBye);
+  const allNextMatches = allUpcoming.slice(0, 5);
+  const allFinished = allMatches.filter((m) => m.status === "finished" && !m.isBye);
+  const allRecentMatches = allFinished.slice(-5).reverse();
+
   // 阶段口径：下一场 → 最近一场完赛 → 第一个非淘汰阶段（都取自本队场次）
   const stageId = nextMatch?.stageId ?? recentMatches[0]?.stageId ?? firstNonElim;
   const meta = stageId != null ? stageMeta.get(stageId) : undefined;
@@ -729,6 +739,19 @@ async function buildMeSeason(
   const standingRow = standingStage?.groups
     .flatMap((g) => g.rows)
     .find((row) => row.entryId === entry.entry_id);
+  const opponentRow =
+    nextMatch?.opponent != null
+      ? standingStage?.groups
+          .flatMap((g) => g.rows)
+          .find((row) => row.teamId === nextMatch.opponent!.teamId)
+      : undefined;
+  if (nextMatch && opponentRow) {
+    nextMatch.opponentRecord = {
+      won: opponentRow.won,
+      drawn: opponentRow.drawn,
+      lost: opponentRow.lost,
+    };
+  }
 
   const summary: NonNullable<CoachMeSeasonResp["season"]>["summary"] = standingRow
     ? {
@@ -792,6 +815,9 @@ async function buildMeSeason(
     nextMatch,
     recentMatches,
     nextMatches,
+    allMatches,
+    allRecentMatches,
+    allNextMatches,
   };
 }
 

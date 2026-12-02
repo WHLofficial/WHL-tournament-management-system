@@ -971,6 +971,8 @@ app.get("/tournaments/:id/matches/:mid/h2h", pubCache(60), async (c) => {
     round: r.round,
     leg: r.leg,
     dateLabel: shanghaiDateOf(r.finished_at),
+    homeTeamId: r.h_tid,
+    awayTeamId: r.a_tid,
     homeTeamName: r.h_name,
     awayTeamName: r.a_name,
     homeLogoUrl: mediaUrl(r.h_logo),

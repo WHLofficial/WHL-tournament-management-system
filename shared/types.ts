@@ -736,6 +736,8 @@ export interface H2HMeetingDTO {
   leg: number | null;
   /** 完赛日期 YYYY-MM-DD（缺失为空串） */
   dateLabel: string;
+  homeTeamId: number | null;
+  awayTeamId: number | null;
   homeTeamName: string;
   awayTeamName: string;
   homeLogoUrl: string | null;
@@ -933,6 +935,8 @@ export interface CoachPlayerStatsResp {
 
 export interface CoachMeSeasonMatchDTO {
   id: number;
+  tournamentId: number;
+  tournamentName: string;
   stageId: number;
   stageName: string | null;
   stageKind: "elim" | "round_robin" | "group";
@@ -959,6 +963,8 @@ export interface CoachMeSeasonMatchDTO {
   walkoverSide: "home" | "away" | "both" | null;
   lineupSubmitted: boolean;
   proxyGranted: boolean;
+  /** 仅 nextMatch 且默认阶段积分榜有对手行时返回；淘汰赛/榜上无行时为 null */
+  opponentRecord?: { won: number; drawn: number; lost: number } | null;
 }
 
 export interface CoachMeSeasonResp {
@@ -986,10 +992,15 @@ export interface CoachMeSeasonResp {
       stageName: string | null;
       form: ("W" | "D" | "L")[];
     };
+    /** 默认赛事场次；赛季状态/摘要按此口径 */
     matches: CoachMeSeasonMatchDTO[];
     nextMatch: CoachMeSeasonMatchDTO | null;
     recentMatches: CoachMeSeasonMatchDTO[];
     nextMatches: CoachMeSeasonMatchDTO[];
+    /** 本队所有已发布赛事（含默认赛事）的场次；C 赛程与 B 右栏近期比赛用 */
+    allMatches: CoachMeSeasonMatchDTO[];
+    allRecentMatches: CoachMeSeasonMatchDTO[];
+    allNextMatches: CoachMeSeasonMatchDTO[];
   } | null;
 }
 
@@ -1094,6 +1105,7 @@ export type FormLetter = "W" | "D" | "L";
 
 export interface StandingRowDTO {
   entryId: number;
+  teamId: number;
   teamName: string;
   teamLogoUrl: string | null;
   seed: number;

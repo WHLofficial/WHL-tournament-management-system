@@ -684,6 +684,7 @@ export async function readTournamentForm(
 // 管理端与公开页共用。standing 表存重算结果，这里只做排序，不写库。
 export type StandRow = {
   entryId: number;
+  teamId: number;
   teamName: string;
   teamLogoUrl: string | null;
   groupId: number | null;
@@ -726,6 +727,7 @@ export async function readStandings(
     .bind(stageId)
     .all<{
       entry_id: number;
+      team_id: number;
       seed: number;
       group_id: number | null;
       team_name: string;
@@ -745,6 +747,7 @@ export async function readStandings(
     }>();
   const rows: StandRow[] = (res.results ?? []).map((r) => ({
     entryId: r.entry_id,
+    teamId: r.team_id,
     teamName: r.team_name,
     teamLogoUrl: mediaUrl(r.logo_key),
     groupId: r.group_id,

@@ -574,6 +574,22 @@ describe("教练端本队赛季（/me/season）", () => {
     expect(season.nextMatch?.id).toBe(811);
     expect(season.nextMatches.map((m) => m.id)).toEqual([811]);
     expect(season.recentMatches.map((m) => m.id)).toEqual([810]);
+    // 全赛事视图：默认赛事之外的联赛场次也要带 tournamentId/name
+    expect(season.allMatches.map((m) => m.id)).toEqual([800, 810, 801, 811, 802]);
+    expect(season.allMatches.map((m) => m.tournamentName)).toEqual([
+      "联赛",
+      "冠军杯",
+      "联赛",
+      "冠军杯",
+      "联赛",
+    ]);
+    expect(season.allNextMatches.map((m) => m.id)).toEqual([811, 802]);
+    expect(season.allRecentMatches.map((m) => m.id)).toEqual([801, 810, 800]);
+    // 跨赛事时同一球队 entry 不同：主客必须按 team_id 判，不能拿默认赛事 entry 600 比。
+    const cupHome = season.allMatches.find((m) => m.id === 811)!;
+    expect(cupHome).toMatchObject({ side: "home", opponent: null });
+    const leagueAway = season.allMatches.find((m) => m.id === 802)!;
+    expect(leagueAway.side).toBe("home");
     // 无积分榜 → 本队完赛聚合；points/rank 无来源必须为 null（不是 0/1）
     expect(season.summary).toMatchObject({
       played: 1,
@@ -589,6 +605,25 @@ describe("教练端本队赛季（/me/season）", () => {
       stageName: null,
       form: ["D"],
     });
+  });
+
+  it("默认赛事按最近开球时间选，不按赛事创建时间", async () => {
+    const { env, sqlite } = freshEnv();
+    // 联赛赛事更早创建，但联赛第 3 轮先开球；冠军杯赛事更新、但比赛更晚。
+    sqlite
+      .prepare("UPDATE match SET kickoff_week = 20, kickoff_day = 5, kickoff_time = '16:30' WHERE id = 802")
+      .run();
+    sqlite
+      .prepare("UPDATE match SET kickoff_week = 22, kickoff_day = 2, kickoff_time = '21:00' WHERE id = 811")
+      .run();
+
+    const statusRes = await getStatus(env);
+    const statusBody = (await statusRes.json()) as { tournamentId: number | null };
+    expect(statusBody.tournamentId).toBe(7);
+
+    const season = (await seasonOf(env))!;
+    expect(season.tournamentId).toBe(7);
+    expect(season.nextMatch?.id).toBe(802);
   });
 
   it("默认链没有待开比赛时回落到最新报名赛事，而不是草稿/空赛事", async () => {
@@ -896,6 +931,11 @@ describe("教练端本队赛季（/me/season）", () => {
         "INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga) VALUES (70, NULL, 500, 2, 2, 0, 0, 7, 4, 1)",
       )
       .run();
+    sqlite
+      .prepare(
+        "INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga) VALUES (70, NULL, 501, 2, 1, 0, 1, 3, 2, 2)",
+      )
+      .run();
 
     const season = (await seasonOf(env, "?tournamentId=7"))!;
     expect(season.summary).toMatchObject({
@@ -910,6 +950,11 @@ describe("教练端本队赛季（/me/season）", () => {
       rank: 1,
       rankLabel: "1st",
       form: ["W", "W"],
+    });
+    expect(season.nextMatch).toMatchObject({
+      id: 802,
+      opponent: { teamId: 11, name: "蓝队" },
+      opponentRecord: { won: 1, drawn: 0, lost: 1 },
     });
   });
 
