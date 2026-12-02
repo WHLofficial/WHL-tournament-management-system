@@ -81,8 +81,9 @@
 
 | 75 | v5.13.1 | 报分后主动 purge 公开 API 缓存 + 淘汰赛分享卡双回合展示（purge 设计见 `docs/public-cache-purge.md`）：①分享卡（`1ec3fa2`）`ShareMatch` 加 leg、`MatchCardData.tieLegs`、`tieScoreLabel` 输出「首回合 x:y · 次回合 y:x · 总比分 A:B」，淘汰赛分享时拉同轮同 slot 两 leg 分开展示；②`worker/lib/public-cache.ts` 生成 19 条规范 URL（有 stage/round 时 20 条，300s 组 9 + 60s 组 11）并按 30 条分片调用 Cloudflare `purge_cache`，未配 token/zone 完全 no-op、失败只 `console.warn`；③`worker/env.ts` Bindings 加 `CLOUDFLARE_ZONE_ID`/`CLOUDFLARE_PURGE_TOKEN`，`wrangler.jsonc` 写入 zone id；④`worker/routes/admin/scoring.ts` 终场 `runStageRebuildGuard` 成功且 `followUpOk` 后 `waitUntil` 触发，改判/弃权同路径覆盖；⑤新增 `tests/publicCache.test.ts`、`tests/share.tie.test.ts` 与 finish 路由 purge 断言。测试 75 文件 / **983 通过（7 跳过）**，typecheck 0 错误，build 成功；package.json 5.13.1、VERSIONS 当前版本 5.13.1 | patch：纯展示增强 + 缓存治理，无新增端点/数据口径变更 |
 | 76 | v5.14.0 | 管理端阵容「较上场」差异：比赛列表「阵容」备案显示首发换人、替补换人、阵型与战术码变/未变，小改逐人标「新」、大改加粗摘要 | minor：新增用户可见能力 |
+| 77 | v5.15.0 | 教练「我的球队」工作台按低保真对齐：B 默认双栏（主栏 + 320px 右栏）、C `?view=schedule` 赛程页；默认赛事改为按最近待开 kickoff 选择（不再按赛事创建时间），B 右栏最近/接下来五场与 C 赛程跨赛事、摘要/排名仍按默认赛事；修跨赛事主客视角、H2H 历史交锋比分视角、淘汰赛阶段轮次文案；下一场卡补绿色顶边/开球条/VS 胶囊/阵容状态/双方战绩，本队竖线移至队名前，健康图标统一 `✅`，H2H 去队徽并标主客；赛季四格窄屏 2×2，≤420px 下一场堆叠。测试 86 文件 / **1159 通过（7 跳过）**，typecheck/build 通过 | minor：新增教练工作台与跨赛事赛程能力；无迁移、无新依赖 |
 
-**当前版本：v5.14.0**
+**当前版本：v5.15.0**
 
 
 ## 落地位置
