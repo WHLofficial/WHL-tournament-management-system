@@ -7,7 +7,8 @@ import {
   matchWalkoverText,
   scheduleFilter,
   sortMatches,
-  stageText,
+  stageLabelOf,
+  stageRoundLabel,
   type ScheduleFilter,
   type Season,
   type SeasonMatch,
@@ -44,9 +45,10 @@ export function ScheduleView({
   const didScroll = useRef(false);
 
   const nextId = season?.nextMatch?.id ?? null;
+  const sourceMatches = season?.allMatches?.length ? season.allMatches : season?.matches;
   const matches = useMemo(
-    () => sortMatches(scheduleFilter(season?.matches, filter)),
-    [season, filter],
+    () => sortMatches(scheduleFilter(sourceMatches, filter)),
+    [sourceMatches, filter],
   );
 
   useEffect(() => {
@@ -63,9 +65,7 @@ export function ScheduleView({
     <main className="container mt-page">
       <header className="mt-c-head">
         <div>
-          <p className="mt-kicker">
-            {season ? `${season.tournamentName} · 本队赛程` : "本队赛程"}
-          </p>
+          <p className="mt-kicker">本队赛程</p>
           <h1 className="mt-h1 mt-c-title">赛程与赛果</h1>
         </div>
         <button type="button" className="btn btn-ghost" onClick={onBack}>
@@ -83,7 +83,7 @@ export function ScheduleView({
         </section>
       ) : season === undefined ? (
         <p className="muted">加载中…</p>
-      ) : !season || season.matches.length === 0 ? (
+      ) : !season || !sourceMatches || sourceMatches.length === 0 ? (
         <section className="card mt-card">
           <div className="mt-empty">
             <strong>赛程还没生成</strong>
@@ -101,7 +101,7 @@ export function ScheduleView({
             </div>
             <div className="mt-sum-cell">
               <span className="mt-sum-label">阶段排名</span>
-              <span className="mt-sum-value">{season.summary.rankLabel ?? "—"}</span>
+              <span className="mt-sum-value mt-sum-rank">{season.summary.rankLabel ?? "—"}</span>
             </div>
             <div className="mt-sum-cell">
               <span className="mt-sum-label">进球</span>
@@ -187,16 +187,21 @@ function MatchCard({
       <div className="mt-sched-top">
         <div>
           <span className="mt-sched-week">
-            {match.kickoffWeek != null ? `第 ${match.kickoffWeek} 周` : `第 ${match.round} 轮`}
+            {match.kickoffWeek != null ? `第 ${match.kickoffWeek} 周` : "时间待定"}
           </span>
-          {match.leg != null ? (
-            <span className="mt-sched-round">第 {match.leg} 回合</span>
-          ) : match.kickoffWeek != null ? (
-            <span className="mt-sched-round">第 {match.round} 轮</span>
-          ) : null}
+          {match.kickoffTime && <span className="mt-sched-round">{match.kickoffTime}</span>}
         </div>
         <div className="mt-sched-stage">
-          {stageText(match.stageName, season.stageLabel, match.stageKind)}
+          {match.tournamentName} ·{" "}
+          {stageRoundLabel(
+            match.stageName,
+            match.tournamentId === season.tournamentId
+              ? season.stageLabel
+              : stageLabelOf(match.stageKind),
+            match.stageKind,
+            match.round,
+            match.leg,
+          )}
           <span className="mt-sched-side">{match.side === "home" ? "主" : "客"}</span>
         </div>
       </div>

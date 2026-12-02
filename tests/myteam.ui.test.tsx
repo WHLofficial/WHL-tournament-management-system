@@ -57,6 +57,8 @@ function text(): string {
 
 function match(partial: Partial<CoachMeSeasonMatchDTO> & { id: number }): CoachMeSeasonMatchDTO {
   return {
+    tournamentId: 1,
+    tournamentName: "S9 联赛",
     stageId: 1,
     stageName: "小组赛",
     stageKind: "group",
@@ -110,6 +112,9 @@ function season(partial: Partial<Season> = {}): Season {
     nextMatch: null,
     recentMatches: [],
     nextMatches: [],
+    allMatches: [],
+    allRecentMatches: [],
+    allNextMatches: [],
     ...partial,
   };
 }
@@ -275,6 +280,7 @@ describe("RosterTable", () => {
     expect(rowOf("中场丁").querySelector(".mt-status-icon")?.getAttribute("aria-label")).toBe("停赛");
     expect(rowOf("前锋戊").querySelector(".mt-status-icon")?.getAttribute("aria-label")).toBe("伤停");
     expect(rowOf("后卫乙").querySelector(".mt-status-icon")?.getAttribute("aria-label")).toBe("健康");
+    expect(rowOf("后卫乙").querySelector(".mt-status-icon")?.textContent).toBe("✅");
   });
 
   it("分组头 colSpan=8、只渲染有球员的组；无数据列显示 —", () => {
@@ -426,7 +432,8 @@ describe("NextMatchCard", () => {
         nextMatch: match({ id: 7, scoreFor: 0, scoreAgainst: 0, kickoffTime: "17:30" }),
       }),
     });
-    expect(host!.querySelector(".mt-next-score")?.textContent).toBe("17:30");
+    expect(host!.querySelector(".mt-next-kickoff")?.textContent).toContain("17:30");
+    expect(host!.querySelector(".mt-next-vs")?.textContent).toBe("VS");
     expect(text()).not.toContain("0 – 0");
     const cta = [...host!.querySelectorAll("button")].find((b) => b.textContent === "排阵容")!;
     expect(cta.hasAttribute("disabled")).toBe(false);
@@ -438,6 +445,22 @@ describe("NextMatchCard", () => {
     });
     expect(host!.querySelector(".mt-next-vs")?.textContent).toBe("VS");
     expect(text()).toContain("时间待定");
+  });
+
+  it("下一场头部/阵容状态/双方战绩/本队竖线", () => {
+    renderCard({
+      season: season({
+        nextMatch: match({
+          id: 7,
+          lineupSubmitted: true,
+          opponentRecord: { won: 7, drawn: 3, lost: 2 },
+        }),
+      }),
+    });
+    expect(text()).toContain("下一场 · S9 联赛");
+    expect(text()).toContain("阵容已提交 11/11");
+    expect(host!.querySelector(".mt-side.mt-me .mt-side-name")?.textContent).toBe("本队");
+    expect(text()).toContain("7 胜 3 平 2 负");
   });
 
   it("finished 显示比分+已结束，CTA 禁用；点球单独显示", () => {
@@ -507,6 +530,8 @@ describe("NextMatchCard", () => {
           round: 2,
           leg: 1,
           dateLabel: "第 2 周",
+          homeTeamId: 1,
+          awayTeamId: 10,
           homeTeamName: "本队",
           awayTeamName: "红队",
           homeLogoUrl: null,
@@ -554,6 +579,8 @@ describe("NextMatchCard", () => {
     expect(text()).toContain("本赛季第 2 次交手");
     expect(text()).toContain("最近交手");
     expect(host!.querySelectorAll(".mt-h2h li")).toHaveLength(1);
+    expect(host!.querySelector(".mt-h2h-side")?.textContent).toBe("主");
+    expect(host!.querySelector(".mt-h2h .team-logo")).toBeNull();
 
     renderCard({ season: season({ nextMatch: match({ id: 7 }) }), h2h: { ...h2h, meetings: [] } });
     expect(host!.querySelector(".mt-h2h")).toBeNull();
@@ -721,6 +748,34 @@ describe("SeasonRail", () => {
     expect(text()).toContain("(点球 4–3)");
     expect(text()).toContain("vs 红队 · S9 联赛 · 小组赛");
   });
+
+  it("最近/接下来五场取全赛事，并逐行显示各自赛事名", () => {
+    mount(
+      <SeasonRail
+        season={season({
+          allRecentMatches: [
+            match({
+              id: 21,
+              tournamentName: "冠军杯",
+              status: "finished",
+              result: "W",
+              scoreFor: 1,
+              scoreAgainst: 0,
+            }),
+          ],
+          allNextMatches: [
+            match({ id: 22, tournamentName: "联赛", status: "pending" }),
+          ],
+        })}
+        seasonErr={null}
+        onSchedule={() => {}}
+      />,
+    );
+    expect(text()).toContain("vs 红队 · 冠军杯 · 小组赛 · 第 1 轮");
+    const nextTab = [...host!.querySelectorAll("button")].find((b) => b.textContent === "接下来五场")!;
+    act(() => nextTab.click());
+    expect(text()).toContain("vs 红队 · 联赛 · 小组赛 · 第 1 轮");
+  });
 });
 
 describe("ScheduleView", () => {
@@ -762,6 +817,41 @@ describe("ScheduleView", () => {
     expect(cards()).toHaveLength(1);
     act(() => filterBtn("客场").click());
     expect(cards()).toHaveLength(2);
+  });
+
+  it("C 赛程取全赛事，每张卡显示自己的赛事名；标题不写跨赛事", () => {
+    const cross = season({
+      allMatches: [
+        match({ id: 31, tournamentName: "联赛", kickoffWeek: 2 }),
+        match({ id: 32, tournamentName: "冠军杯", kickoffWeek: 3 }),
+      ],
+      nextMatch: null,
+    });
+    mount(<ScheduleView season={cross} seasonErr={null} teamErr={null} onBack={() => {}} />);
+    expect(text()).toContain("本队赛程");
+    expect(text()).not.toContain("跨赛事");
+    expect(host!.querySelector("#mt-match-31")?.textContent).toContain("联赛");
+    expect(host!.querySelector("#mt-match-32")?.textContent).toContain("冠军杯");
+  });
+
+  it("淘汰赛只显示阶段与回合，不拼第 N 轮", () => {
+    const cup = season({
+      allMatches: [
+        match({
+          id: 41,
+          tournamentName: "冠军杯",
+          stageName: "半决赛",
+          stageKind: "elim",
+          round: 1,
+          leg: 1,
+        }),
+      ],
+      nextMatch: null,
+    });
+    mount(<ScheduleView season={cup} seasonErr={null} teamErr={null} onBack={() => {}} />);
+    const card = host!.querySelector("#mt-match-41")?.textContent ?? "";
+    expect(card).toContain("半决赛 · 首回合");
+    expect(card).not.toContain("第 1 轮");
   });
 
   it("轮空卡只显示轮空不显对手比分；pending 显示未踢/时间待定；finished 显示结果徽标", () => {

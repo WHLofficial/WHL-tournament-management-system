@@ -8,7 +8,8 @@ import {
   matchWalkoverText,
   matchupCountOf,
   meetingsOf,
-  stageText,
+  stageLabelOf,
+  stageRoundLabel,
   type Season,
 } from "./pure";
 
@@ -25,6 +26,46 @@ export function jumpToAbsences(): void {
   const panel = document.getElementById("absence-panel");
   panel?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
   document.getElementById("absence-panel-title")?.focus({ preventScroll: true });
+}
+
+type TeamRecord = { won: number; drawn: number; lost: number };
+
+function TeamBlock({
+  name,
+  logoUrl,
+  role,
+  record,
+  me,
+  away,
+}: {
+  name: string;
+  logoUrl: string | null;
+  role: "主" | "客";
+  record: TeamRecord | null;
+  me: boolean;
+  away: boolean;
+}) {
+  const longRecord = record ? `${record.won} 胜 ${record.drawn} 平 ${record.lost} 负` : null;
+  const shortRecord = record ? `${record.won}-${record.drawn}-${record.lost}` : null;
+  return (
+    <div className={`mt-side${me ? " mt-me" : ""}${away ? " mt-side-away" : ""}`}>
+      <TeamLogo name={name} url={logoUrl} size={48} />
+      <span className="mt-side-text">
+        <span className="mt-side-name" title={name} aria-label={name}>
+          {name}
+        </span>
+        <span className="mt-side-sub">
+          <span className="mt-side-role">{role}</span>
+          {longRecord && shortRecord && (
+            <span className="mt-record" title={longRecord}>
+              <span className="mt-record-long">{longRecord}</span>
+              <span className="mt-record-short">{shortRecord}</span>
+            </span>
+          )}
+        </span>
+      </span>
+    </div>
+  );
 }
 
 export function NextMatchCard({
@@ -92,12 +133,18 @@ export function NextMatchCard({
 
   const opponent = match.opponent;
   const meHome = match.side === "home";
+  const ownRecord: TeamRecord = {
+    won: season.summary.won,
+    drawn: season.summary.drawn,
+    lost: season.summary.lost,
+  };
+  const opponentRecord = match.opponentRecord ?? null;
   const home = meHome
-    ? { name: season.team.name, logoUrl: season.team.logoUrl, me: true }
-    : { name: opponent?.name ?? "对手待定", logoUrl: opponent?.logoUrl ?? null, me: false };
+    ? { name: season.team.name, logoUrl: season.team.logoUrl, me: true, record: ownRecord }
+    : { name: opponent?.name ?? "对手待定", logoUrl: opponent?.logoUrl ?? null, me: false, record: opponentRecord };
   const away = meHome
-    ? { name: opponent?.name ?? "对手待定", logoUrl: opponent?.logoUrl ?? null, me: false }
-    : { name: season.team.name, logoUrl: season.team.logoUrl, me: true };
+    ? { name: opponent?.name ?? "对手待定", logoUrl: opponent?.logoUrl ?? null, me: false, record: opponentRecord }
+    : { name: season.team.name, logoUrl: season.team.logoUrl, me: true, record: ownRecord };
 
   const kickoff = kickoffText(match.kickoffWeek, match.kickoffDay, match.kickoffTime);
   const homeScore = meHome ? match.scoreFor : match.scoreAgainst;
@@ -109,9 +156,15 @@ export function NextMatchCard({
   const isFinished = match.status === "finished";
   const walkover = isFinished ? matchWalkoverText(match) : null;
 
-  const stage = stageText(match.stageName, season.stageLabel, match.stageKind);
-  const legText = match.leg != null ? ` · 第 ${match.leg} 回合` : "";
-  const eventLine = `${season.tournamentName} · ${stage} · 第 ${match.round} 轮${legText}`;
+  const stageFallback =
+    match.tournamentId === season.tournamentId ? season.stageLabel : stageLabelOf(match.stageKind);
+  const stageLine = stageRoundLabel(
+    match.stageName,
+    stageFallback,
+    match.stageKind,
+    match.round,
+    match.leg,
+  );
 
   const counts = status && !statusErr
     ? absenceCounts(status.injuries, status.players)
@@ -135,21 +188,30 @@ export function NextMatchCard({
 
   return (
     <section className="card mt-card mt-next" aria-labelledby="mt-next-title">
-      <div className="mt-card-head">
-        <h3 id="mt-next-title">下一场</h3>
-        <span className="muted">{kickoff ?? "时间待定"}</span>
+      <h3 id="mt-next-title" className="mt-sr-only">下一场</h3>
+      <div className="mt-next-head">
+        <div className="mt-next-head-main">
+          <p className="mt-next-eyebrow">下一场 · {season.tournamentName}</p>
+          <p className="mt-next-stage">{stageLine}</p>
+        </div>
+        <span className={`mt-lineup-state${match.lineupSubmitted ? "" : " is-pending"}`}>
+          {match.lineupSubmitted ? "阵容已提交 11/11" : "阵容未提交"}
+        </span>
       </div>
 
-      <p className="mt-next-meta">{eventLine}</p>
+      <div className="mt-next-kickoff" role="group" aria-label="开球时间">
+        <span>{kickoff ?? "时间待定"}</span>
+      </div>
 
       <div className="mt-next-teams">
-        <div className={`mt-side${home.me ? " mt-me" : ""}`}>
-          <TeamLogo name={home.name} url={home.logoUrl} size={48} />
-          <span className="mt-side-text">
-            <span className="mt-side-name" title={home.name}>{home.name}</span>
-            <span className="mt-side-role">主队</span>
-          </span>
-        </div>
+        <TeamBlock
+          name={home.name}
+          logoUrl={home.logoUrl}
+          role="主"
+          record={home.record}
+          me={home.me}
+          away={false}
+        />
 
         <div className="mt-next-mid">
           {hasScore && (isLive || isFinished) ? (
@@ -157,7 +219,7 @@ export function NextMatchCard({
           ) : isFinished ? (
             <span className="mt-next-score">—</span>
           ) : (
-            <span className="mt-next-score mt-next-vs">{match.kickoffTime ?? "VS"}</span>
+            <span className="mt-next-vs">VS</span>
           )}
           <span className={`mt-next-state${isLive ? " live" : ""}`}>
             {isLive ? "进行中" : isFinished ? "已结束" : ""}
@@ -168,13 +230,14 @@ export function NextMatchCard({
           {walkover && <span className="mt-next-walkover">{walkover}</span>}
         </div>
 
-        <div className={`mt-side mt-side-away${away.me ? " mt-me" : ""}`}>
-          <TeamLogo name={away.name} url={away.logoUrl} size={48} />
-          <span className="mt-side-text">
-            <span className="mt-side-name" title={away.name}>{away.name}</span>
-            <span className="mt-side-role">客队</span>
-          </span>
-        </div>
+        <TeamBlock
+          name={away.name}
+          logoUrl={away.logoUrl}
+          role="客"
+          record={away.record}
+          me={away.me}
+          away
+        />
       </div>
 
       {(counts.injury > 0 || counts.suspension > 0 || matchup >= 2) && (
@@ -182,7 +245,7 @@ export function NextMatchCard({
           {counts.injury > 0 && (
             <button
               type="button"
-              className="mt-chip"
+              className="mt-chip mt-chip-warn"
               aria-label={`伤停 ${counts.injury} 人，跳转到缺阵表`}
               onClick={jumpToAbsences}
             >
@@ -192,7 +255,7 @@ export function NextMatchCard({
           {counts.suspension > 0 && (
             <button
               type="button"
-              className="mt-chip"
+              className="mt-chip mt-chip-danger"
               aria-label={`停赛 ${counts.suspension} 人，跳转到缺阵表`}
               onClick={jumpToAbsences}
             >
@@ -216,15 +279,14 @@ export function NextMatchCard({
                 ) : (
                   <span className={`mt-res mt-res-${row.result.toLowerCase()}`}>{row.result}</span>
                 )}
-                <TeamLogo name={row.meName} url={row.meLogoUrl} size={18} />
+                <span className="mt-h2h-side">{row.side === "home" ? "主" : "客"}</span>
                 <span className="mt-h2h-score">{row.scoreLabel}</span>
-                <TeamLogo name={row.oppName} url={row.oppLogoUrl} size={18} />
                 <span className="mt-h2h-meta" title={row.metaLabel}>
                   {row.metaLabel}
                   {row.dateLabel ? ` · ${row.dateLabel}` : ""}
+                  {row.penLabel ? ` ${row.penLabel}` : ""}
+                  {row.walkoverLabel ? ` ${row.walkoverLabel}` : ""}
                 </span>
-                {row.penLabel && <span className="mt-h2h-meta">{row.penLabel}</span>}
-                {row.walkoverLabel && <span className="mt-h2h-meta">{row.walkoverLabel}</span>}
               </li>
             ))}
           </ul>

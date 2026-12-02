@@ -33,7 +33,37 @@ export function stageText(
   if (!stageName) return stageLabel;
   const type = stageKind ? STAGE_KIND_LABEL[stageKind] : null;
   if (!type || stageName.includes(type)) return stageName;
+  // 「联赛」+「联赛阶段」这类简称/全称关系不重复拼接，直接给规范名。
+  if (type.includes(stageName)) return type;
   return `${stageName}（${type}）`;
+}
+
+/**
+ * 比赛阶段行：赛事名由调用方另行保留。
+ * 淘汰赛的 round 表示轮次树层级（半决赛、1/4 决赛已写在 stageName 里），
+ * 不能再拼「第 N 轮」；小组/循环赛才拼轮次。两回合淘汰赛补首/次回合。
+ */
+export function stageRoundLabel(
+  stageName: string | null | undefined,
+  stageLabel: string,
+  stageKind: "elim" | "round_robin" | "group" | null | undefined,
+  round: number,
+  leg: number | null,
+): string {
+  if (stageKind === "elim") {
+    const stage = stageName || stageLabel;
+    if (leg == null) return stage;
+    const legText = leg === 1 ? "首回合" : leg === 2 ? "次回合" : `第 ${leg} 回合`;
+    return `${stage} · ${legText}`;
+  }
+  return `${stageText(stageName, stageLabel, stageKind)} · 第 ${round} 轮`;
+}
+
+/** 阶段类型规范名；跨赛事卡片没有默认赛事的 stageLabel 时用它兜底。 */
+export function stageLabelOf(
+  stageKind: "elim" | "round_robin" | "group" | null | undefined,
+): string {
+  return stageKind ? STAGE_KIND_LABEL[stageKind] : "";
 }
 
 /** B/C 赛程筛选口径：未踢 = pending 且非轮空。 */
@@ -62,6 +92,8 @@ export type PlayerAvailability = "suspended" | "injured" | "fit";
 export interface H2HRow {
   matchId: number;
   result: "W" | "D" | "L";
+  /** 本队在该场的主/客身份 */
+  side: "home" | "away";
   /** 本队视角比分，如 `2 – 1` */
   scoreLabel: string;
   /** 本队视角点球，如 `(点球 4–3)`；无点球为 null */
@@ -302,15 +334,21 @@ export function matchWalkoverText(m: SeasonMatch): string | null {
  */
 export function meetingsOf(h2h: H2HDTO | null | undefined, myTeamId: number): H2HRow[] {
   if (!h2h || !h2h.meetings.length) return [];
-  const mySide: "home" | "away" =
+  const fallbackSide: "home" | "away" =
     h2h.away?.teamId === myTeamId && h2h.home?.teamId !== myTeamId ? "away" : "home";
-  const meTeam = mySide === "home" ? h2h.home : h2h.away;
-  const oppTeam = mySide === "home" ? h2h.away : h2h.home;
   return h2h.meetings.slice(0, 3).map((m) => {
-    const myScore = mySide === "home" ? m.scoreHome : m.scoreAway;
-    const oppScore = mySide === "home" ? m.scoreAway : m.scoreHome;
-    const myPen = mySide === "home" ? m.penHome : m.penAway;
-    const oppPen = mySide === "home" ? m.penAway : m.penHome;
+    // 每场都按该场的主客队判断本队视角；旧数据缺 teamId 时才回退到当前场。
+    const mySide: "home" | "away" =
+      m.homeTeamId === myTeamId
+        ? "home"
+        : m.awayTeamId === myTeamId
+          ? "away"
+          : fallbackSide;
+    const meHome = mySide === "home";
+    const myScore = meHome ? m.scoreHome : m.scoreAway;
+    const oppScore = meHome ? m.scoreAway : m.scoreHome;
+    const myPen = meHome ? m.penHome : m.penAway;
+    const oppPen = meHome ? m.penAway : m.penHome;
     const result: H2HRow["result"] =
       m.winnerTeamId == null ? "D" : m.winnerTeamId === myTeamId ? "W" : "L";
     const walkoverLabel =
@@ -318,16 +356,17 @@ export function meetingsOf(h2h: H2HDTO | null | undefined, myTeamId: number): H2
     return {
       matchId: m.matchId,
       result,
+      side: mySide,
       scoreLabel:
         myScore == null || oppScore == null ? "—" : `${myScore}–${oppScore}`,
       penLabel:
         myPen == null || oppPen == null ? null : `(点球 ${myPen}–${oppPen})`,
       walkoverLabel,
       metaLabel: `${m.tournamentName} · ${m.stageName ?? `第 ${m.round} 轮`}`,
-      meName: meTeam?.teamName ?? (mySide === "home" ? m.homeTeamName : m.awayTeamName),
-      meLogoUrl: meTeam?.logoUrl ?? (mySide === "home" ? m.homeLogoUrl : m.awayLogoUrl),
-      oppName: oppTeam?.teamName ?? (mySide === "home" ? m.awayTeamName : m.homeTeamName),
-      oppLogoUrl: oppTeam?.logoUrl ?? (mySide === "home" ? m.awayLogoUrl : m.homeLogoUrl),
+      meName: meHome ? m.homeTeamName : m.awayTeamName,
+      meLogoUrl: meHome ? m.homeLogoUrl : m.awayLogoUrl,
+      oppName: meHome ? m.awayTeamName : m.homeTeamName,
+      oppLogoUrl: meHome ? m.awayLogoUrl : m.homeLogoUrl,
       dateLabel: m.dateLabel || null,
     };
   });

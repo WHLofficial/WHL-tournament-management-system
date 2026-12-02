@@ -4,6 +4,7 @@ import {
   matchPenText,
   matchScoreText,
   matchWalkoverText,
+  stageRoundLabel,
   stageText,
   type Season,
   type SeasonMatch,
@@ -17,7 +18,7 @@ function weekText(m: SeasonMatch): string {
 
 function opponentText(m: SeasonMatch, tournamentName: string, stageLabel: string): string {
   const name = m.opponent?.name ?? "对手待定";
-  const stage = stageText(m.stageName, stageLabel, m.stageKind);
+  const stage = stageRoundLabel(m.stageName, stageLabel, m.stageKind, m.round, m.leg);
   return `vs ${name} · ${tournamentName} · ${stage}`;
 }
 
@@ -44,7 +45,13 @@ export function SeasonRail({
     }
   }
 
-  const matches = tab === "recent" ? season?.recentMatches ?? [] : season?.nextMatches ?? [];
+  const recentMatches = season?.allRecentMatches?.length
+    ? season.allRecentMatches
+    : season?.recentMatches ?? [];
+  const nextMatches = season?.allNextMatches?.length
+    ? season.allNextMatches
+    : season?.nextMatches ?? [];
+  const matches = tab === "recent" ? recentMatches : nextMatches;
   const emptyText = tab === "recent" ? "还没有已完赛" : "没有待开比赛";
 
   return (
@@ -148,6 +155,9 @@ export function SeasonRail({
             {matches.map((m) => {
               const pen = tab === "recent" ? matchPenText(m) : null;
               const walkover = tab === "recent" ? matchWalkoverText(m) : null;
+              const stageFallback =
+                m.tournamentId === season?.tournamentId ? season?.stageLabel ?? "" : "";
+              const opponent = opponentText(m, m.tournamentName, stageFallback);
               return (
                 <li className="mt-form-row" key={m.id}>
                   {tab === "recent" ? (
@@ -166,8 +176,8 @@ export function SeasonRail({
                     {pen && <span className="mt-form-note">{pen}</span>}
                     {walkover && <span className="mt-form-note">{walkover}</span>}
                   </span>
-                  <span className="mt-form-opp" title={opponentText(m, season?.tournamentName ?? "", season?.stageLabel ?? "")}>
-                    {opponentText(m, season?.tournamentName ?? "", season?.stageLabel ?? "")}
+                  <span className="mt-form-opp" title={opponent}>
+                    {opponent}
                   </span>
                   <span className="mt-form-week">{weekText(m)}</span>
                 </li>

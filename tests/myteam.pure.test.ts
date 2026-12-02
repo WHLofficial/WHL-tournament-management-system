@@ -21,12 +21,15 @@ import {
   rosterStatCols,
   scheduleFilter,
   sortMatches,
+  stageRoundLabel,
   stageText,
 } from "../src/pages/myteam/pure";
 import { ordinal } from "../shared/roster";
 
 function match(partial: Partial<CoachMeSeasonMatchDTO> & { id: number }): CoachMeSeasonMatchDTO {
   return {
+    tournamentId: 1,
+    tournamentName: "S9 联赛",
     stageId: 1,
     stageName: "小组赛",
     stageKind: "group",
@@ -101,8 +104,21 @@ describe("stageText", () => {
   it("自定义阶段名补回赛制类型，未命名时回退 stageLabel", () => {
     expect(stageText("A 组", "小组赛", "group")).toBe("A 组（小组赛）");
     expect(stageText("联赛阶段", "联赛阶段", "round_robin")).toBe("联赛阶段");
+    expect(stageText("联赛", "联赛阶段", "round_robin")).toBe("联赛阶段");
     expect(stageText(null, "淘汰赛", "elim")).toBe("淘汰赛");
     expect(stageText("", "小组赛", "group")).toBe("小组赛");
+  });
+});
+
+describe("stageRoundLabel", () => {
+  it("循环赛/小组赛拼轮次，淘汰赛只保留阶段与回合", () => {
+    expect(stageRoundLabel("联赛阶段", "联赛阶段", "round_robin", 5, null)).toBe(
+      "联赛阶段 · 第 5 轮",
+    );
+    expect(stageRoundLabel("A 组", "小组赛", "group", 3, null)).toBe("A 组（小组赛） · 第 3 轮");
+    expect(stageRoundLabel("预赛阶段", "淘汰赛", "elim", 2, 2)).toBe("预赛阶段 · 次回合");
+    expect(stageRoundLabel(null, "淘汰赛", "elim", 2, 1)).toBe("淘汰赛 · 首回合");
+    expect(stageRoundLabel("附加赛", "淘汰赛", "elim", 2, null)).toBe("附加赛");
   });
 });
 
@@ -383,6 +399,8 @@ describe("meetingsOf", () => {
     round: 3,
     leg: 1,
     dateLabel: "第 3 周",
+    homeTeamId: 2,
+    awayTeamId: 1,
     homeTeamName: "红队",
     awayTeamName: "本队",
     homeLogoUrl: null,
@@ -412,6 +430,7 @@ describe("meetingsOf", () => {
     expect(rows[0]).toMatchObject({
       matchId: 11,
       result: "D",
+      side: "away",
       scoreLabel: "2–1",
       penLabel: "(点球 4–3)",
       metaLabel: "联赛 · 第 3 轮",
@@ -420,6 +439,33 @@ describe("meetingsOf", () => {
     expect(rows[1].result).toBe("W");
     expect(rows[1].dateLabel).toBeNull();
     expect(rows[2].result).toBe("L");
+  });
+
+  it("历史场次按该场主客判断，不沿用当前场视角", () => {
+    const rows = meetingsOf(
+      h2h({
+        meetings: [
+          {
+            ...meeting,
+            homeTeamId: 1,
+            awayTeamId: 2,
+            homeTeamName: "本队",
+            awayTeamName: "红队",
+            scoreHome: 2,
+            scoreAway: 1,
+            winnerTeamId: 1,
+          },
+        ],
+      }),
+      1,
+    );
+    expect(rows[0]).toMatchObject({
+      result: "W",
+      side: "home",
+      scoreLabel: "2–1",
+      meName: "本队",
+      oppName: "红队",
+    });
   });
 
   it("无比分显示破折号，空 H2H 返回空数组", () => {

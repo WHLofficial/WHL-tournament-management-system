@@ -76,7 +76,7 @@ export function RosterTable({
     }
     const injury = injuredById.get(player.id);
     if (injury != null) return { icon: "🚑", label: "伤停", title: `伤停（${injury}）` };
-    return { icon: "✓", label: "健康", title: "健康" };
+    return { icon: "✅", label: "健康", title: "健康" };
   }
 
   function ratingCell(stat: CoachPlayerStatsPlayerDTO | undefined) {
