@@ -1,0 +1,442 @@
+// 登记抽屉的单一状态：天数、伤名、自动/手动勾选、dirty、roll/save。
+// spec §5.5：天数变化必须一次性完成「clamp → 伤名池 → 清空失效伤名 → 自动勾选 → 摘要」。
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../../api";
+import {
+  injuryPoolForDays,
+  type InjuryCatalogItem,
+  type InjuryDrawV2,
+} from "../../../shared/injuries";
+import type {
+  InjuryCalendarDTO,
+  InjuryCalendarReason,
+  InjuryCandidatesResp,
+  InjuryConfigResp,
+  InjuryMissCandidateDTO,
+  InjuryRandomSource,
+  InjuryRollResp,
+  InjurySaveResp,
+} from "../../../shared/types";
+import { COPY } from "./injuryCopy";
+import {
+  computeAutoSelection,
+  formatReturn,
+  modeOf,
+  type DrawerSession,
+  type RegistrationMode,
+} from "./injuryModel";
+
+function messageOf(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : "请求失败，请稍后重试。";
+}
+
+function parseDays(raw: string): number | null {
+  if (raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isInteger(n) ? n : null;
+}
+
+function idsKey(ids: Iterable<number>): string {
+  return [...ids].sort((a, b) => a - b).join(",");
+}
+
+export interface RegistrationOptions {
+  session: DrawerSession;
+  config: InjuryConfigResp | null;
+  onSaved: (created: boolean) => void;
+  onRevoked: () => void;
+  onClose: () => void;
+}
+
+export function useInjuryRegistration({
+  session,
+  config,
+  onSaved,
+  onRevoked,
+  onClose,
+}: RegistrationOptions) {
+  const injury = session.injury;
+  const readOnly = session.readOnly;
+  const maxOutDays = config?.maxOutDays ?? null;
+
+  const [outDays, setOutDays] = useState(() =>
+    injury?.outDays != null ? String(injury.outDays) : "",
+  );
+  const [injuryName, setInjuryName] = useState(() => injury?.injuryName ?? "");
+  const [note, setNote] = useState(() => injury?.note ?? "");
+  const [mode, setMode] = useState<RegistrationMode>(() =>
+    injury ? modeOf(injury) : "auto",
+  );
+  const [selected, setSelected] = useState<Set<number>>(
+    () => new Set(injury?.misses.map((m) => m.matchId) ?? []),
+  );
+  const [candidates, setCandidates] = useState<InjuryMissCandidateDTO[]>([]);
+  const [candidatesLoading, setCandidatesLoading] = useState(true);
+  const [candidatesError, setCandidatesError] = useState<string | null>(null);
+  const [calendar, setCalendar] = useState<InjuryCalendarDTO | null>(null);
+  const [autoEligible, setAutoEligible] = useState(true);
+  const [autoReason, setAutoReason] = useState<InjuryCalendarReason | null>(null);
+  const [fallback, setFallback] = useState(false);
+  const [randomSource, setRandomSource] = useState<InjuryRandomSource | null>(
+    injury?.randomSource ?? null,
+  );
+  const [draw, setDraw] = useState<InjuryDrawV2 | null>(injury?.draw ?? null);
+  const [rolling, setRolling] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [rollError, setRollError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<string | null>(null);
+
+  const initial = useRef({
+    outDays: injury?.outDays != null ? String(injury.outDays) : "",
+    injuryName: injury?.injuryName ?? "",
+    note: injury?.note ?? "",
+    mode: injury ? modeOf(injury) : "auto",
+    ids: idsKey(injury?.misses.map((m) => m.matchId) ?? []),
+    fallback: false,
+    randomSource: injury?.randomSource ?? null,
+    draw: injury?.draw ?? null,
+    calendar: null as InjuryCalendarDTO | null,
+  });
+
+  const outDaysNum = parseDays(outDays);
+  const seasonId = injury?.calendarSeasonId ?? calendar?.seasonId ?? 0;
+
+  const injuryDay = useMemo(() => {
+    const own = candidates.find((c) => c.matchId === session.event.matchId)?.dayIndex;
+    if (own != null) return own;
+    if (calendar) return calendar.injuryDay;
+    if (injury?.returnDay != null && injury?.outDays != null) {
+      return injury.returnDay - injury.outDays;
+    }
+    return null;
+  }, [candidates, calendar, injury, session.event.matchId]);
+
+  const pool = useMemo<InjuryCatalogItem[]>(() => {
+    if (outDaysNum == null) return [];
+    if (maxOutDays != null && (outDaysNum < 1 || outDaysNum > maxOutDays)) return [];
+    return injuryPoolForDays(outDaysNum);
+  }, [outDaysNum, maxOutDays]);
+
+  const returnDay =
+    injuryDay != null && outDaysNum != null ? injuryDay + outDaysNum : (injury?.returnDay ?? null);
+  const seasonEndsAfterReturn =
+    calendar != null &&
+    returnDay != null &&
+    calendar.returnDay === returnDay &&
+    calendar.seasonEndsAfterReturn;
+  const returnLabel = formatReturn(returnDay) + (seasonEndsAfterReturn ? "（赛季结束后）" : "");
+
+  const dirty = useMemo(() => {
+    const first = initial.current;
+    return (
+      outDays !== first.outDays ||
+      injuryName !== first.injuryName ||
+      note !== first.note ||
+      mode !== first.mode ||
+      idsKey(selected) !== first.ids ||
+      fallback !== first.fallback ||
+      randomSource !== first.randomSource ||
+      draw !== first.draw ||
+      calendar !== first.calendar
+    );
+  }, [calendar, draw, fallback, injuryName, mode, note, outDays, randomSource, selected]);
+
+  // 候选比赛：按事件取该队可勾选比赛（UI spec §6.1 口径）。
+  useEffect(() => {
+    let cancelled = false;
+    setCandidatesLoading(true);
+    setCandidatesError(null);
+    api<InjuryCandidatesResp>(
+      `/api/admin/injuries/candidates?eventId=${session.event.eventId}`,
+    )
+      .then((resp) => {
+        if (!cancelled) setCandidates(resp.candidates);
+      })
+      .catch((error) => {
+        if (!cancelled) setCandidatesError(messageOf(error));
+      })
+      .finally(() => {
+        if (!cancelled) setCandidatesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session.event.eventId]);
+
+  // 候选晚到但天数已填：自动模式补一次勾选（已有勾选不覆盖）。
+  useEffect(() => {
+    if (mode !== "auto" || outDaysNum == null || injuryDay == null || candidates.length === 0) {
+      return;
+    }
+    setSelected((prev) => {
+      if (prev.size > 0) return prev;
+      return new Set(
+        computeAutoSelection({
+          candidates,
+          seasonId,
+          eventMatchId: session.event.matchId,
+          injuryDay,
+          outDays: outDaysNum,
+        }),
+      );
+    });
+  }, [candidates, injuryDay, mode, outDaysNum, seasonId, session.event.matchId]);
+
+  const changeOutDays = useCallback(
+    (raw: string) => {
+      if (readOnly) return;
+      let next = raw;
+      let days = parseDays(raw);
+      if (days != null && maxOutDays != null) {
+        if (days < 1) days = 1;
+        if (days > maxOutDays) days = maxOutDays;
+        if (String(days) !== raw) next = String(days);
+      }
+      setOutDays(next);
+      setSaveError(null);
+      if (days != null && injuryName && !injuryPoolForDays(days).some((i) => i.name === injuryName)) {
+        setInjuryName("");
+        setNameError(COPY.hints.pickName);
+      } else if (days != null) {
+        setNameError(null);
+      }
+      if (mode === "auto" && days != null) {
+        setSelected(
+          new Set(
+            computeAutoSelection({
+              candidates,
+              seasonId,
+              eventMatchId: session.event.matchId,
+              injuryDay,
+              outDays: days,
+            }),
+          ),
+        );
+      }
+    },
+    [candidates, injuryDay, injuryName, maxOutDays, mode, readOnly, seasonId, session.event.matchId],
+  );
+
+  const chooseInjuryName = useCallback(
+    (name: string) => {
+      if (readOnly) return;
+      setInjuryName(name);
+      setNameError(null);
+      setSaveError(null);
+    },
+    [readOnly],
+  );
+
+  const switchMode = useCallback(
+    (next: RegistrationMode) => {
+      if (readOnly || next === mode) return;
+      if (next === "auto") {
+        if (autoEligible === false) return;
+        const ok = typeof window.confirm === "function" ? window.confirm(COPY.confirms.switchAuto) : true;
+        if (!ok) return;
+        setMode("auto");
+        setSelected(
+          new Set(
+            computeAutoSelection({
+              candidates,
+              seasonId,
+              eventMatchId: session.event.matchId,
+              injuryDay,
+              outDays: outDaysNum,
+            }),
+          ),
+        );
+      } else {
+        setMode("manual");
+      }
+      setSaveError(null);
+    },
+    [autoEligible, candidates, injuryDay, mode, outDaysNum, readOnly, seasonId, session.event.matchId],
+  );
+
+  const roll = useCallback(async () => {
+    if (readOnly || rolling) return;
+    setRolling(true);
+    setRollError(null);
+    setSaveError(null);
+    try {
+      const resp = await api<InjuryRollResp>("/api/admin/injuries/roll", {
+        method: "POST",
+        body: { eventId: session.event.eventId, avoidInjuryName: injuryName || undefined },
+      });
+      setOutDays(String(resp.outDays));
+      setInjuryName(resp.injuryName);
+      setRandomSource(resp.source);
+      setDraw(resp.draw);
+      setCalendar(resp.calendar);
+      setAutoEligible(resp.autoEligible);
+      setAutoReason(resp.reason);
+      setFallback(resp.fallback);
+      setNameError(null);
+      setSelected(new Set(resp.misses.map((m) => m.matchId)));
+      setMode(resp.autoEligible ? "auto" : "manual");
+      if (!resp.autoEligible) setSelected(new Set());
+    } catch (error) {
+      setRollError(messageOf(error));
+    } finally {
+      setRolling(false);
+    }
+  }, [injuryName, readOnly, rolling, session.event.eventId]);
+
+  const save = useCallback(async () => {
+    if (readOnly || saving) return;
+    if (outDaysNum == null || (maxOutDays != null && outDaysNum > maxOutDays)) return;
+    if (!injuryName) {
+      setNameError(COPY.hints.pickName);
+      return;
+    }
+    if (maxOutDays != null && pool.length === 0) {
+      setNameError(COPY.hints.poolEmpty);
+      return;
+    }
+    if (maxOutDays != null && !pool.some((item) => item.name === injuryName)) {
+      setNameError(COPY.hints.pickName);
+      return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    const base = {
+      injuryName,
+      note: note.trim(),
+      outDays: outDaysNum,
+      autoExpand: mode === "auto",
+      randomSource,
+      draw,
+    };
+    try {
+      if (injury) {
+        await api<InjurySaveResp>(`/api/admin/injuries/${injury.id}`, {
+          method: "PUT",
+          body:
+            mode === "manual"
+              ? { ...base, missMatchIds: [...selected] }
+              : base,
+        });
+      } else {
+        await api<InjurySaveResp>("/api/admin/injuries", {
+          method: "POST",
+          body: {
+            ...base,
+            eventId: session.event.eventId,
+            playerId: session.event.playerId ?? undefined,
+            ...(mode === "manual" ? { missMatchIds: [...selected] } : {}),
+          },
+        });
+      }
+      onSaved(!injury);
+    } catch (error) {
+      setSaveError(messageOf(error));
+    } finally {
+      setSaving(false);
+    }
+  }, [
+    draw,
+    injury,
+    injuryName,
+    maxOutDays,
+    mode,
+    note,
+    onSaved,
+    outDaysNum,
+    pool,
+    randomSource,
+    readOnly,
+    saving,
+    selected,
+    session.event.eventId,
+    session.event.playerId,
+  ]);
+
+  const revoke = useCallback(async () => {
+    if (!injury || readOnly || saving) return;
+    const ok =
+      typeof window.confirm === "function" ? window.confirm(COPY.confirms.revoke) : true;
+    if (!ok) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await api(`/api/admin/injuries/${injury.id}`, { method: "DELETE" });
+      onRevoked();
+    } catch (error) {
+      setSaveError(messageOf(error));
+    } finally {
+      setSaving(false);
+    }
+  }, [injury, onRevoked, readOnly, saving]);
+
+  const requestClose = useCallback(() => {
+    if (saving) return;
+    if (dirty) {
+      const ok =
+        typeof window.confirm === "function" ? window.confirm(COPY.confirms.dirtyClose) : true;
+      if (!ok) return;
+    }
+    onClose();
+  }, [dirty, onClose, saving]);
+
+  const toggleMatch = useCallback(
+    (matchId: number) => {
+      if (readOnly) return;
+      setMode("manual");
+      setSelected((prev) => {
+        const next = new Set(prev);
+        if (next.has(matchId)) next.delete(matchId);
+        else next.add(matchId);
+        return next;
+      });
+      setSaveError(null);
+    },
+    [readOnly],
+  );
+
+  return {
+    readOnly,
+    event: session.event,
+    injury,
+    maxOutDays,
+    outDays,
+    outDaysNum,
+    setOutDays: changeOutDays,
+    injuryName,
+    chooseInjuryName,
+    note,
+    setNote: (value: string) => {
+      if (!readOnly) setNote(value);
+    },
+    mode,
+    switchMode,
+    selected,
+    toggleMatch,
+    pool,
+    poolError:
+      maxOutDays != null && outDaysNum != null && pool.length === 0
+        ? COPY.hints.poolEmpty
+        : null,
+    nameError,
+    returnLabel,
+    candidates: candidates.filter((c) => c.matchId !== session.event.matchId),
+    candidatesLoading,
+    candidatesError,
+    calendar,
+    autoEligible,
+    autoReason,
+    fallback,
+    rolling,
+    rollError,
+    roll,
+    saving,
+    saveError,
+    save,
+    revoke,
+    dirty,
+    requestClose,
+  };
+}
+
+export type InjuryRegistration = ReturnType<typeof useInjuryRegistration>;

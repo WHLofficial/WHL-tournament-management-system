@@ -1,10 +1,20 @@
 // 前后端共享的类型与常量。
 import type { AssistMethod, GoalMethod } from "./methods";
-import type { InjurySeverity } from "./injuries";
+import type {
+  InjuryDrawV2,
+  InjuryDurationPolicy,
+  InjuryFallbackReason,
+  InjurySeverity,
+} from "./injuries";
 import type { AssignKey } from "./tactics";
 
-// 伤病档位定义在 shared/injuries.ts（与伤病名库同文件，便于一处维护），这里转出
-export type { InjurySeverity };
+// 伤病档位 / 抽选元数据定义在 shared/injuries.ts（与伤病名库同文件，便于一处维护），这里转出
+export type {
+  InjuryDrawV2,
+  InjuryDurationPolicy,
+  InjuryFallbackReason,
+  InjurySeverity,
+};
 
 export type Role = "coach" | "admin" | "superadmin";
 export type TournamentStatus = "draft" | "registering" | "running" | "archived";
@@ -163,6 +173,21 @@ export interface InjuryMissDTO {
   status: "pending" | "live" | "finished";
 }
 
+export type InjuryMissSource = "manual" | "auto";
+
+// 管理端缺阵行：在公开形状上补来源与开球日（dayIndex 用于排序，无开球排最后）。
+// 新字段可选：spec §6.3 要求「新增字段可选/可空，不破坏」；管理端新接口会全部返回。
+export interface AdminInjuryMissDTO extends InjuryMissDTO {
+  source?: InjuryMissSource;
+  kickoffWeek?: number | null;
+  kickoffDay?: number | null;
+  kickoffTime?: string | null;
+  /** 开球日绝对日序号 = (kickoffWeek - 1) * 7 + (kickoffDay - 1)；无开球为 null。 */
+  dayIndex?: number | null;
+}
+
+export type InjuryRandomSource = "crypto" | "random.org";
+
 // 管理端单条伤停登记
 export interface InjuryStatusDTO {
   id: number;
@@ -170,6 +195,7 @@ export interface InjuryStatusDTO {
   teamName: string;
   playerId: number;
   playerName: string;
+  position: string | null;
   eventId: number; // 挂靠的伤病事件（injury_minor / injury_major）
   severity: InjurySeverity; // 派生自事件类型；改事件类型会被拒绝（先删登记）
   injuryName: string | null;
@@ -177,8 +203,17 @@ export interface InjuryStatusDTO {
   createdAt: string;
   fromMatchId: number; // 受伤那一场（event 所属比赛）
   fromLabel: string; // 受伤那场的可读标签（赛事名 · 第几轮）
-  misses: InjuryMissDTO[];
+  fromOpponentName?: string | null; // 受伤场对手；旧接口缺省
+  fromMinute?: number | null; // 受伤事件分钟；旧接口缺省
+  misses: AdminInjuryMissDTO[];
   recoverPercent: number; // 伤愈进度 = 已打完的缺阵场 / 总勾选缺阵场
+  // 以下为伤停日历扩展字段（spec §7.5）：管理端新接口返回；旧接口/旧记录可缺省，读取按 ?? null 处理。
+  outDays?: number | null; // 伤停天数；null = 未登记天数（手动模式）
+  returnDay?: number | null; // 复出日 absoluteDay（当天可出场）
+  calendarSeasonId?: number | null; // 解析伤停窗口时用的赛季（防止跨赛季复用）
+  autoExpand?: boolean; // true = 缺阵比赛按日历自动展开
+  randomSource?: InjuryRandomSource | null; // 本次抽选实际使用的随机源
+  draw?: InjuryDrawV2 | null; // 抽名/抽时长审计元数据；不含 secret
 }
 
 export interface InjuryListResp {
@@ -186,7 +221,7 @@ export interface InjuryListResp {
 }
 
 // 可勾选为「缺阵」的比赛：该队跨赛事全量（含已完赛，支持补录）
-export interface InjuryMissCandidateDTO extends InjuryMissDTO {
+export interface InjuryMissCandidateDTO extends AdminInjuryMissDTO {
   homeTeamId: number; // 与登记球队的 teamId 比对，决定显示「主」还是「客」
   awayTeamId: number | null; // 对手未编排时为 null
   homeTeamName: string | null;
@@ -195,6 +230,62 @@ export interface InjuryMissCandidateDTO extends InjuryMissDTO {
 
 export interface InjuryCandidatesResp {
   candidates: InjuryMissCandidateDTO[];
+}
+
+// 伤停日历：absoluteDay = (week-1)*7 + (day-1)，1 基；复出日 returnDay 当天可出场。
+export interface InjuryCalendarDTO {
+  seasonId: number;
+  injuryDay: number;
+  injuryWeek: number;
+  injuryDayOfWeek: number; // 1..7（周一..周日）
+  returnDay: number;
+  returnWeek: number;
+  returnDayOfWeek: number;
+  seasonEndsAfterReturn: boolean;
+}
+
+export type InjuryCalendarReason = "season_mapping_missing" | "kickoff_missing";
+
+// POST /api/admin/injuries/roll 的响应（spec §7.1）
+export interface InjuryRollResp {
+  eventId: number;
+  severity: InjurySeverity;
+  maxOutDays: 53 | 84;
+  durationPolicy: InjuryDurationPolicy;
+  injuryName: string;
+  outDays: number;
+  source: InjuryRandomSource;
+  fallback: boolean;
+  fallbackReason?: InjuryFallbackReason;
+  draw: InjuryDrawV2;
+  calendar: InjuryCalendarDTO | null;
+  autoEligible: boolean;
+  reason: InjuryCalendarReason | null;
+  misses: AdminInjuryMissDTO[];
+}
+
+// GET /api/admin/injuries/config：客户端不得硬编码 53/84，读这里
+export interface InjuryConfigResp {
+  maxOutDays: 53 | 84;
+  hardMaxOutDays: 84;
+  durationPolicy: InjuryDurationPolicy;
+  catalogVersion: number;
+}
+
+// POST /api/admin/injuries、PUT /api/admin/injuries/:id 的响应
+export interface InjurySaveResp {
+  ok: true;
+  id: number;
+  misses: AdminInjuryMissDTO[];
+}
+
+// POST /api/admin/injuries/:id/recalc 的响应
+export interface InjuryRecalcResp {
+  ok: true;
+  added: number[];
+  removed: number[];
+  misses: AdminInjuryMissDTO[];
+  returnDay: number | null;
 }
 
 // 集中登记页的「待登记」清单：已记 injury_minor/major、但还没建伤停登记的事件

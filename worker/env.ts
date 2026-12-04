@@ -31,6 +31,13 @@ export type Bindings = {
    *  zone id 走 vars；token 走 secret（Zone.Cache Purge）。缺一即 no-op，行为退回纯 TTL。 */
   CLOUDFLARE_ZONE_ID?: string;
   CLOUDFLARE_PURGE_TOKEN?: string;
+  /** 伤病抽选随机源（spec §10）。全部可选：未配置 = 只走 crypto。
+   *  ENABLED=1 且配了 key 才尝试 random.org；REQUIRED=1 时失败返回 503 不降级；
+   *  TIMEOUT_MS 默认 2000（有效范围 500–5000）。key 只能走 secret/.dev.vars，不得入库/出日志。 */
+  RANDOM_ORG_ENABLED?: string;
+  RANDOM_ORG_API_KEY?: string;
+  RANDOM_ORG_REQUIRED?: string;
+  RANDOM_ORG_TIMEOUT_MS?: string;
 };
 
 export type SessionUser = {

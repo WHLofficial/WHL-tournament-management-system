@@ -6996,3 +6996,1189 @@ button.add-stage {
 html,
 body { max-width: 100%; }
 body { overflow-x: hidden; }
+
+/* ---------- 伤停管理（docs/superpowers/specs/2026-12-04-injury-management-ui-design.md） ---------- */
+
+.injury-shell {
+  max-width: 1180px;
+  padding: 24px;
+}
+
+.injury-page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 20px;
+}
+
+.injury-page-head h1 {
+  margin: 0;
+  font-size: 30px;
+  line-height: 1.15;
+}
+
+.injury-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--pitch-deep);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+
+.injury-primary:hover { background: #082e1b; }
+
+.injury-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.injury-kpi {
+  min-height: 76px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--card);
+  text-align: left;
+}
+
+button.injury-kpi { font: inherit; cursor: pointer; }
+
+.injury-kpi-alert {
+  background: #fff8e8;
+  border-color: #efd9a7;
+}
+
+.injury-kpi-alert .injury-kpi-value strong { color: #b45309; }
+
+.injury-kpi-action {
+  position: relative;
+  padding-right: 30px;
+}
+
+.injury-kpi-action::after {
+  content: "→";
+  position: absolute;
+  right: 12px;
+  top: 10px;
+  color: #b45309;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1;
+}
+
+button.injury-kpi-action:hover {
+  background: #fffcf4;
+  border-color: #d9a441;
+}
+
+.injury-kpi-label {
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: 0.03em;
+}
+
+.injury-kpi-value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.injury-kpi-value strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 25px;
+  line-height: 1;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.injury-kpi-value span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.injury-panel {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  overflow: hidden;
+}
+
+.injury-panel + .injury-panel { margin-top: 16px; }
+
+.injury-panel.flash { outline: 2px solid #d9a441; outline-offset: 2px; }
+
+.injury-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.injury-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.injury-count {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--pitch-deep);
+  background: #e8f4ec;
+  border: 1px solid #cfe4d8;
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.injury-refresh {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.injury-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #f0f3ef;
+}
+
+.injury-tab {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+
+.injury-tab:hover { color: var(--ink); }
+
+.injury-tab.active {
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(9, 24, 16, 0.08);
+}
+
+.injury-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 0.8fr)) auto;
+  gap: 9px;
+  align-items: center;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border);
+  background: #fbfcfa;
+}
+
+.injury-search-field {
+  position: relative;
+  min-width: 0;
+}
+
+.injury-search-field svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.injury-search-field .injury-search { padding-left: 31px; }
+
+.injury-search,
+.injury-select,
+.injury-form-grid input,
+.injury-form-grid select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  padding: 8px 10px;
+}
+
+.injury-search:focus,
+.injury-select:focus,
+.injury-form-grid input:focus,
+.injury-form-grid select:focus {
+  outline: 2px solid rgba(14, 122, 70, 0.25);
+  outline-offset: 1px;
+  border-color: var(--pitch);
+}
+
+.injury-reset {
+  border: 0;
+  background: transparent;
+  color: var(--pitch);
+  font: inherit;
+  font-size: 12px;
+  padding: 8px 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.injury-reset:hover { text-decoration: underline; }
+
+.injury-table-wrap { padding: 0 0 2px; }
+
+.injury-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.injury-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.injury-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--ink);
+  vertical-align: middle;
+}
+
+.injury-table tbody tr:hover { background: #fafcf9; }
+.injury-table tbody tr:last-child td { border-bottom: 0; }
+
+.injury-table tbody tr.injury-row-active {
+  background: #f4faf6;
+  box-shadow: inset 3px 0 0 var(--pitch);
+}
+
+.injury-table tbody tr.injury-row-healed td { color: #7b857f; }
+.injury-table tbody tr.injury-row-healed .injury-sub { color: #8a938d; }
+
+.injury-player {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.injury-avatar {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #e8f4ec;
+  color: var(--pitch-deep);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.injury-player-main,
+.injury-pending-main,
+.injury-roll-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.injury-player-main strong {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.injury-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.injury-name {
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+.injury-badge {
+  display: inline-block;
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 9px;
+  line-height: 1;
+  font-weight: 600;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.injury-badge-minor { background: #fef3c7; color: #a16207; }
+.injury-badge-major { background: #fee2e2; color: #b91c1c; }
+.injury-badge-auto { background: #e8f5ee; color: #0e7a46; }
+.injury-badge-manual { background: #eef2f7; color: #475569; }
+.injury-badge-healed { background: #f1f5f9; color: #64748b; }
+
+.injury-days {
+  display: block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 17px;
+  line-height: 1;
+  font-weight: 600;
+}
+
+.injury-days small {
+  margin-left: 2px;
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.injury-return {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.injury-progress {
+  display: inline-block;
+  width: 74px;
+  height: 5px;
+  border-radius: 3px;
+  background: #e8ece7;
+  overflow: hidden;
+  vertical-align: middle;
+}
+
+.injury-bar {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--pitch);
+}
+
+.injury-progress-text {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.injury-row-action {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.injury-row-action:hover {
+  border-color: var(--pitch);
+  color: var(--pitch);
+  text-decoration: none;
+}
+
+.injury-pending-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.injury-pending-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.injury-pending-item:nth-child(odd) { border-right: 1px solid var(--border); }
+.injury-pending-item:nth-last-child(-n + 2) { border-bottom: 0; }
+
+.injury-pending-main { flex: 1; }
+.injury-pending-main strong { font-size: 12px; font-weight: 600; }
+
+.injury-event-line {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.injury-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 34px 16px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.injury-empty strong { font-size: 13px; color: var(--ink); }
+.injury-empty p { margin: 0; font-size: 12px; }
+.injury-empty .injury-btn { margin-top: 6px; }
+.injury-empty-pending { padding: 24px 16px; }
+
+.injury-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 14px;
+  padding: 10px 12px;
+  border: 1px solid #f3cdc4;
+  border-radius: 6px;
+  background: #fff5f2;
+  color: #b91c1c;
+  font-size: 12px;
+}
+
+.injury-skeleton { padding: 14px; }
+.injury-skeleton span {
+  display: block;
+  height: 14px;
+  margin: 10px 0;
+  border-radius: 4px;
+  background: #eef0ed;
+  animation: injury-pulse 1.2s ease-in-out infinite;
+}
+.injury-skeleton span:nth-child(2) { width: 86%; }
+.injury-skeleton span:nth-child(3) { width: 72%; }
+.injury-skeleton span:nth-child(4) { width: 64%; }
+
+@keyframes injury-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+.injury-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 80;
+  max-width: calc(100vw - 32px);
+  padding: 9px 16px;
+  border-radius: 8px;
+  background: var(--pitch-deep);
+  color: #fff;
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(9, 24, 16, 0.22);
+}
+
+/* 抽屉 */
+
+.injury-drawer-wrap { position: fixed; inset: 0; z-index: 60; }
+
+.injury-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(9, 24, 16, 0.34);
+}
+
+.injury-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  box-shadow: -12px 0 32px rgba(9, 24, 16, 0.18);
+  animation: injury-slide-in 0.18s ease-out;
+}
+
+@keyframes injury-slide-in {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+.injury-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.injury-drawer-heading { min-width: 0; }
+
+.injury-drawer-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.2;
+  color: var(--ink);
+  outline: none;
+}
+
+.injury-drawer-title span {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.injury-drawer-head .injury-event-line {
+  margin-top: 5px;
+  white-space: normal;
+}
+
+.injury-drawer-head .injury-badge { margin-left: 6px; }
+
+.injury-icon-btn {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.injury-icon-btn:hover { color: var(--ink); }
+.injury-icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.injury-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+}
+
+.injury-roll-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid #cfe4d8;
+  border-radius: 8px;
+  background: #f4faf6;
+}
+
+.injury-roll-days {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 34px;
+  line-height: 1;
+  font-weight: 600;
+  color: var(--pitch-deep);
+  white-space: nowrap;
+}
+
+.injury-roll-days small {
+  margin-left: 2px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.injury-roll-main { flex: 1; }
+.injury-roll-name { font-size: 13px; font-weight: 600; color: var(--ink); }
+.injury-roll-meta { font-size: 11px; color: var(--muted); }
+
+.injury-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  padding: 8px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.injury-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.injury-btn-primary {
+  background: var(--pitch-deep);
+  border-color: var(--pitch-deep);
+  color: #fff;
+  font-weight: 600;
+}
+
+.injury-btn-ghost {
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--ink);
+}
+
+.injury-btn-danger { color: #b91c1c; }
+
+.injury-draw-main {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  border-color: var(--pitch-deep);
+  background: var(--pitch-deep);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 11px;
+}
+
+.injury-draw-main svg { width: 14px; height: 14px; flex: none; }
+
+.injury-manual-link {
+  align-self: center;
+  border: 0;
+  background: transparent;
+  color: var(--pitch);
+  font: inherit;
+  font-size: 11px;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0;
+}
+
+.injury-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.injury-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.injury-form-field-full { grid-column: 1 / -1; }
+
+.injury-form-field label,
+.injury-field-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.injury-input-wrap,
+.injury-select-wrap { position: relative; }
+
+.injury-input-wrap input { padding-right: 56px; }
+
+.injury-unit {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.injury-select-wrap select {
+  appearance: none;
+  padding-right: 26px;
+}
+
+.injury-select-wrap::after {
+  content: "⌄";
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-55%);
+  font-size: 12px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.injury-form-grid input:disabled,
+.injury-form-grid select:disabled { background: #f7f8f6; color: var(--muted); }
+
+.injury-hint { font-size: 11px; color: var(--muted); }
+
+.injury-field-error {
+  font-size: 11px;
+  color: #b91c1c;
+  margin: 0;
+}
+
+.injury-save-error { padding: 0; }
+
+.injury-readonly-value {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #f7f8f6;
+  color: var(--ink);
+  font-size: 12px;
+  min-height: 34px;
+}
+
+.injury-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 2px;
+}
+
+.injury-mode-copy { display: flex; flex-direction: column; gap: 3px; }
+.injury-mode-copy strong { font-size: 12px; font-weight: 600; }
+.injury-mode-summary { font-size: 11px; color: var(--muted); }
+
+.injury-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--card);
+}
+
+.injury-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.injury-seg button.active {
+  background: var(--pitch-deep);
+  color: #fff;
+}
+
+.injury-seg button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.injury-alert {
+  padding: 8px 10px;
+  border: 1px solid #efd9a7;
+  border-radius: 6px;
+  background: #fff8e8;
+  color: #7a4a00;
+  font-size: 11px;
+}
+
+.injury-alert-info {
+  border-color: #cfe4d8;
+  background: #f4faf6;
+  color: var(--pitch-deep);
+}
+
+.injury-match-group {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.injury-match-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  background: #f7f9f6;
+  border-bottom: 1px solid var(--border);
+}
+
+.injury-match-group-head strong {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.03em;
+}
+
+.injury-match-group-head span { font-size: 10px; color: var(--muted); }
+
+.injury-match-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 11px;
+  border-bottom: 1px solid #eff3ef;
+  cursor: pointer;
+}
+
+.injury-match-row:last-child { border-bottom: 0; }
+.injury-match-row input { accent-color: var(--pitch); margin: 0; }
+
+.injury-match-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.injury-match-main strong {
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.injury-match-source {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #e8f5ee;
+  color: #166534;
+  font-size: 9px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.injury-match-source.manual { background: #fff8e8; color: #8a5a00; }
+
+.injury-match-skeleton span {
+  display: block;
+  height: 12px;
+  margin: 10px 0;
+  border-radius: 4px;
+  background: #eef0ed;
+}
+
+.injury-recalc-trigger { align-self: flex-start; }
+
+.injury-drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: #fbfcfa;
+}
+
+.injury-foot-note {
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.injury-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.injury-foot-actions .injury-btn-danger { margin-right: 4px; }
+
+/* 选择事件 / 重算 */
+
+.injury-modal-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(9, 24, 16, 0.34);
+}
+
+.injury-modal {
+  width: min(430px, 100%);
+  max-height: 82vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 18px 44px rgba(9, 24, 16, 0.24);
+}
+
+.injury-modal h3 { margin: 0; font-size: 15px; color: var(--ink); }
+.injury-modal-note { margin: 0; font-size: 11px; color: var(--muted); }
+
+.injury-picker-list { display: flex; flex-direction: column; }
+
+.injury-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 2px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.injury-picker-item:last-child { border-bottom: 0; }
+.injury-picker-item:hover { background: #fafcf9; }
+
+.injury-picker-arrow {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.injury-empty-line { margin: 0; font-size: 12px; color: var(--muted); }
+
+.injury-diff {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin-top: 13px;
+  overflow: hidden;
+}
+
+.injury-diff-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #eff3ef;
+  font-size: 11px;
+  color: var(--ink);
+}
+
+.injury-diff-row:last-child { border-bottom: 0; }
+
+.injury-diff-row b { font-size: 10px; flex: 0 0 auto; }
+.injury-diff-add b { color: var(--pitch); }
+.injury-diff-remove b { color: #b91c1c; }
+
+.injury-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.injury-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 900px) {
+  .injury-shell { padding: 16px; }
+  .injury-page-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .injury-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .injury-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .injury-search-field { grid-column: 1 / -1; }
+
+  .injury-table-wrap { padding: 0; }
+
+  .injury-table,
+  .injury-table tbody,
+  .injury-table tr,
+  .injury-table td { display: block; width: 100%; }
+
+  .injury-table thead { display: none; }
+
+  .injury-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px 12px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .injury-table tbody tr:last-child { border-bottom: 0; }
+  .injury-table tbody tr.injury-row-active { box-shadow: inset 3px 0 0 var(--pitch); }
+
+  .injury-table td {
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .injury-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 3px;
+    font-size: 10px;
+    color: var(--muted);
+  }
+
+  .injury-cell-player { grid-row: 1; grid-column: 1; }
+  .injury-cell-mode { grid-row: 1; grid-column: 2; justify-self: end; text-align: right; align-self: start; }
+  .injury-table td.injury-cell-mode::before { display: none; }
+  .injury-cell-injury { grid-row: 2; grid-column: 1; }
+  .injury-cell-out { grid-row: 2; grid-column: 2; justify-self: end; text-align: right; }
+  .injury-cell-progress { grid-row: 3; grid-column: 1 / -1; }
+  .injury-cell-action { grid-row: 4; grid-column: 1 / -1; }
+
+  .injury-cell-action .injury-row-action {
+    width: 100%;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 12px;
+    text-align: center;
+  }
+
+  .injury-pending-list { grid-template-columns: 1fr; }
+  .injury-pending-item:nth-child(odd) { border-right: 0; }
+  .injury-pending-item:nth-last-child(-n + 2) { border-bottom: 1px solid var(--border); }
+  .injury-pending-item:last-child { border-bottom: 0; }
+
+  .injury-foot-actions { gap: 6px; }
+}
+
+@media (max-width: 520px) {
+  .injury-shell { padding: 12px; }
+
+  .injury-page-head h1 { font-size: 25px; }
+
+  .injury-kpi { min-height: 68px; padding: 10px 12px; }
+  .injury-kpi-value strong { font-size: 21px; }
+
+  .injury-panel-head { align-items: flex-start; }
+
+  .injury-tabs { width: 100%; }
+  .injury-tab { flex: 1; }
+
+  .injury-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px 12px; }
+
+  .injury-table tbody tr { grid-template-columns: minmax(0, 1fr) auto; }
+
+  .injury-drawer { width: 100%; }
+
+  .injury-drawer-head,
+  .injury-drawer-body,
+  .injury-drawer-foot { padding-left: 15px; padding-right: 15px; }
+
+  .injury-drawer-foot {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .injury-foot-note { white-space: normal; }
+
+  .injury-foot-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .injury-foot-actions .injury-btn-danger {
+    grid-column: 1 / -1;
+    order: -1;
+    margin-right: 0;
+  }
+
+  .injury-foot-actions .injury-btn-ghost,
+  .injury-foot-actions .injury-btn-primary { justify-content: center; }
+
+  .injury-form-grid { grid-template-columns: 1fr; }
+
+  .injury-mode-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .injury-seg { width: 100%; }
+  .injury-seg button { flex: 1; }
+
+  .injury-pending-item {
+    flex-direction: column;
+    align-items: flex-start;
+    border-right: 0;
+  }
+
+  .injury-pending-main {
+    flex: 0 0 auto;
+    align-self: stretch;
+  }
+
+  .injury-pending-item .injury-row-action {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  /* 窄屏卡片首两行信息已由布局表达，隐藏重复标签（mockup ≤520） */
+  .injury-table td[data-label="球员 / 球队"]::before,
+  .injury-table td[data-label="伤情"]::before,
+  .injury-table td[data-label="伤停"]::before { display: none; }
+
+  .injury-toast { bottom: 82px; }
+}
+
+@media (max-width: 360px) {
+  .injury-primary { width: 100%; justify-content: center; }
+  .injury-page-head { flex-wrap: wrap; }
+}

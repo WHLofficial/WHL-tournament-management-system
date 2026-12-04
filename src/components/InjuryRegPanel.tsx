@@ -3,7 +3,7 @@
 // 比赛页（挂在事件行下）建登记 / 改登记，球队页（挂在已有登记下）改登记 / 撤销。
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { injuryNamesOf, randomInjuryName } from "../../shared/injuries";
+import { INJURY_CATALOG } from "../../shared/injuries";
 import type {
   InjuryCandidatesResp,
   InjuryMissCandidateDTO,
@@ -60,9 +60,11 @@ export function InjuryRegPanel({
     };
   }, [teamId]);
 
-  // 档位来自事件类型：轻伤事件只列轻伤名，重伤事件只列重伤名（后端同样校验）；
-  // 顺序按常见度从高到低——常见伤排前面，省得每次翻少见伤。
-  const options = injuryNamesOf(severity);
+  // 伤名不再按事件档位过滤（spec §4.5：档位只决定 out_days 分布）；
+  // 旧面板没有天数输入，因此列全部 active 名，按常见度从高到低。
+  const options = INJURY_CATALOG.filter((it) => it.active).sort(
+    (a, b) => b.weight - a.weight,
+  );
 
   // existing 是异步拉来的（列表页先渲染面板、登记稍后到）：晚到时把登记内容灌进本地状态，
   // 否则保存会拿空表单走 PUT，把已有的伤名/备注/勾选清空。只在换了另一条登记时同步（按 id），
@@ -77,10 +79,6 @@ export function InjuryRegPanel({
 
   const pickName = (n: string) => {
     setName(n);
-  };
-  const rollName = () => {
-    // 真随机（Math.random）：把当前名字排除掉，连点两次不会抽出同一个
-    setName(randomInjuryName(severity, name));
   };
   const toggle = (id: number) => {
     setPicked((prev) => {
@@ -138,15 +136,6 @@ export function InjuryRegPanel({
             </option>
           ))}
         </select>
-        <button
-          type="button"
-          className="btn btn-sm"
-          disabled={busy}
-          onClick={rollName}
-          title="按常见度随机选一个同档位的伤名（常见的更容易抽中）"
-        >
-          随机伤名
-        </button>
         <input
           className="input"
           value={note}
