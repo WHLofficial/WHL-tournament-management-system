@@ -7358,6 +7358,35 @@ button.injury-kpi-action:hover {
 .injury-badge-manual { background: #eef2f7; color: #475569; }
 .injury-badge-healed { background: #f1f5f9; color: #64748b; }
 
+/* lifecycle 补充状态：awaiting/遗留原因小字 + 窗口未记录徽标（spec §11.3）。 */
+.injury-state-note {
+  display: inline-block;
+  margin-left: 5px;
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.injury-state-awaiting { color: #8a5a00; }
+
+.injury-backlog-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #fff8e8;
+  color: #8a5a00;
+  font-size: 9px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.injury-backlog-live {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
 .injury-days {
   display: block;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -7667,6 +7696,14 @@ button.injury-kpi-action:hover {
 
 .injury-btn-danger { color: #b91c1c; }
 
+/* mockup:567 主按钮与「手动填写」同一行（1fr auto）；≤520 退化为纵向。 */
+.injury-draw-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px;
+}
+
 .injury-draw-main {
   display: inline-flex;
   align-items: center;
@@ -7899,6 +7936,29 @@ button.injury-kpi-action:hover {
 
 .injury-recalc-trigger { align-self: flex-start; }
 
+.injury-healed-summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 11px;
+  border: 1px solid #dfe5df;
+  border-radius: 6px;
+  background: #f7f9f6;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.injury-lifecycle-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.injury-lifecycle-actions:empty { display: none; }
+
+.injury-drawer-foot > .injury-btn-danger { flex: 0 0 auto; }
+
 .injury-drawer-foot {
   display: flex;
   align-items: center;
@@ -7955,6 +8015,13 @@ button.injury-kpi-action:hover {
 
 .injury-modal h3 { margin: 0; font-size: 15px; color: var(--ink); }
 .injury-modal-note { margin: 0; font-size: 11px; color: var(--muted); }
+
+.injury-diff-summary {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
 
 .injury-picker-list { display: flex; flex-direction: column; }
 
@@ -8095,6 +8162,17 @@ button.injury-kpi-action:hover {
   .injury-pending-item:nth-last-child(-n + 2) { border-bottom: 1px solid var(--border); }
   .injury-pending-item:last-child { border-bottom: 0; }
 
+  .injury-cell-mode {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .injury-state-note,
+  .injury-backlog-badge { margin-left: 0; white-space: normal; }
+
   .injury-foot-actions { gap: 6px; }
 }
 
@@ -8117,6 +8195,8 @@ button.injury-kpi-action:hover {
 
   .injury-drawer { width: 100%; }
 
+  .injury-draw-row { grid-template-columns: 1fr; }
+
   .injury-drawer-head,
   .injury-drawer-body,
   .injury-drawer-foot { padding-left: 15px; padding-right: 15px; }
@@ -8128,6 +8208,11 @@ button.injury-kpi-action:hover {
   }
 
   .injury-foot-note { white-space: normal; }
+
+  .injury-drawer-foot > .injury-btn-danger {
+    width: 100%;
+    justify-content: center;
+  }
 
   .injury-foot-actions {
     display: grid;

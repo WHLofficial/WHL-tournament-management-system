@@ -4,7 +4,7 @@ export interface InjuryKpiRowProps {
   activeCount: number;
   pendingCount: number;
   returningCount: number;
-  returnWeek: number;
+  returnWeek: number | null;
   autoCount: number;
   onPendingClick: () => void;
 }

@@ -48,11 +48,75 @@ export interface DrawerSession {
 }
 
 export function isHealed(injury: InjuryStatusDTO): boolean {
+  // lifecycle spec §11.2：优先信服务端 state；旧接口无 state 才用缺阵行回退。
+  // 回退时 0 场不能算已伤愈（旧实现把 0 场手动登记误判为 healed）。
+  if (injury.state != null) return injury.state === "healed";
   return injury.misses.length > 0 && injury.misses.every((m) => m.status === "finished");
+}
+
+export function isAwaiting(injury: InjuryStatusDTO): boolean {
+  return injury.state === "awaiting_schedule";
 }
 
 export function isActive(injury: InjuryStatusDTO): boolean {
   return !isHealed(injury);
+}
+
+/** 状态补充文案：awaiting 的原因 / active 的遗留原因；已伤愈与正常 active 返回 null。 */
+export function stateHint(injury: InjuryStatusDTO): string | null {
+  switch (injury.stateReason) {
+    case "awaiting_manual":
+      return COPY.stateAwaitingManual;
+    case "awaiting_paused":
+      return COPY.stateAwaitingPaused;
+    case "awaiting_live":
+      return COPY.stateAwaitingLive;
+    case "awaiting_auto":
+      return COPY.stateAwaiting;
+    case "manual_no_return":
+      return COPY.stateManualNoReturn;
+    case "missing_duration":
+      return COPY.stateMissingDuration;
+    case "legacy_no_return":
+      return COPY.stateLegacy;
+    default:
+      return null;
+  }
+}
+
+/** awaiting 徽标的 title：暂停 / 手动 / 有进行中补行，按 stateReason 给解释。 */
+export function stateHintTitle(injury: InjuryStatusDTO): string | undefined {
+  switch (injury.stateReason) {
+    case "awaiting_paused":
+      return COPY.heal.paused;
+    case "awaiting_manual":
+      return COPY.heal.manualHint;
+    case "awaiting_live":
+      return COPY.backlog.live(injury.windowBacklog?.liveMatchIds.length ?? 0);
+    default:
+      return undefined;
+  }
+}
+
+/** 窗口外手工勾选的缺阵行数：进度分母包含它们，用 tooltip 说明。 */
+export function outsideWindowManualCount(injury: InjuryStatusDTO): number {
+  if (injury.injuryDay == null || injury.returnDay == null) return 0;
+  return injury.misses.filter(
+    (m) =>
+      m.source === "manual" &&
+      m.dayIndex != null &&
+      !(m.dayIndex > injury.injuryDay! && m.dayIndex < injury.returnDay!),
+  ).length;
+}
+
+/** 页面时钟：取所有记录 currentDay 的最小值；旧 DTO 没有该字段时返回 null。 */
+export function pageDayOf(injuries: readonly InjuryStatusDTO[]): number | null {
+  let min: number | null = null;
+  for (const injury of injuries) {
+    if (injury.currentDay == null) continue;
+    if (min == null || injury.currentDay < min) min = injury.currentDay;
+  }
+  return min;
 }
 
 /** 旧记录没有 auto_expand 字段，按手动处理（与后端缺省语义一致）。 */
@@ -65,10 +129,12 @@ export function returnWeekOf(injury: InjuryStatusDTO): number | null {
 }
 
 /**
- * 「本周」没有独立的后端接口（spec §13 待确认）：用赛历里最早未开打的周作为当前周，
- * 没有未开打比赛时退到「最后一场已完赛 + 1」。只用于 KPI 3 的展示口径。
+ * 页面当前周：lifecycle spec §11.2 统一用 min(currentDay) 折算；
+ * 旧 DTO 没有 currentDay 时回退旧的近似（最早未开打周，否则最后完赛周 + 1）。
  */
 export function currentWeekOf(injuries: readonly InjuryStatusDTO[]): number | null {
+  const day = pageDayOf(injuries);
+  if (day != null) return weekOfAbsoluteDay(day);
   let minPending: number | null = null;
   let maxFinished: number | null = null;
   for (const injury of injuries) {
@@ -183,7 +249,7 @@ export function toAutoRows(
   return rows;
 }
 
-/** 自动勾选（客户端近似）：窗口 D<day<R、排除受伤场；赛季维度由 interface 的 seasonId 统一填充。 */
+/** 自动勾选（客户端近似）：窗口 D<day<R（即 [D+1, D+N]）、排除受伤场；赛季维度由 interface 的 seasonId 统一填充。 */
 export function computeAutoSelection(args: {
   candidates: readonly InjuryMissCandidateDTO[];
   seasonId: number;
@@ -198,7 +264,8 @@ export function computeAutoSelection(args: {
     eventMatchId,
     seasonId,
     injuryDay,
-    returnDay: injuryDay + outDays,
+    // 不变量 1（spec §3.2）：R = D + N + 1。
+    returnDay: injuryDay + outDays + 1,
   }).map((m) => m.matchId);
 }
 

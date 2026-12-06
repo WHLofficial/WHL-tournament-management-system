@@ -12,7 +12,7 @@ export const COPY = {
     pendingLabel: "待建登记",
     pendingUnit: "条伤病事件",
     returningLabel: "本周复出",
-    returningUnit: (week: number) => `人 · 第 ${week} 周`,
+    returningUnit: (week: number | null) => (week == null ? "人 · —" : `人 · 第 ${week} 周`),
     autoLabel: "自动展开",
     autoUnit: "条登记",
     pendingAria: (n: number) => `查看 ${n} 条待建伤病登记`,
@@ -62,6 +62,44 @@ export const COPY = {
   modeManual: "手动勾选",
   healedBadge: "已伤愈",
 
+  // lifecycle spec §11.6：状态徽标追加文案（awaiting / active 的补充原因）。
+  stateAwaiting: "待排期",
+  stateAwaitingManual: "待排期（手动）",
+  stateAwaitingPaused: "待排期（已暂停）",
+  stateAwaitingLive: "待补行（有进行中）",
+  stateManualNoReturn: "无复出日（手动）",
+  stateMissingDuration: "缺伤停天数",
+  stateLegacy: "存量待回填",
+
+  backlog: {
+    badge: (n: number) => `${n} 场未记录`,
+    title: (live: number, finished: number) => `进行中 ${live} 场 / 已完赛 ${finished} 场`,
+    window: (live: number, finished: number) =>
+      `窗口内还有 ${live} 场进行中、${finished} 场已完赛没有缺阵记录。`,
+    live: (n: number) => `${n} 场进行中还没有缺阵记录，重算会补行并冻结。`,
+    finished: (m: number) => `${m} 场已完赛没有缺阵记录，可用「补录已完赛场次」补。`,
+  },
+
+  heal: {
+    trigger: "标记伤愈",
+    undo: "撤销伤愈",
+    confirm: "标记伤愈后不再计入伤停统计；已开赛/已完赛的缺阵历史保留。继续？",
+    confirmVoid: (m: number) =>
+      `将作废 ${m} 场未开打的缺阵记录（保留已开赛/已完赛）。继续？`,
+    voided: (m: number) => `已作废 ${m} 场未开打的缺阵记录。`,
+    undoConfirm: "撤销伤愈后会重新按赛历显示伤停状态。继续？",
+    auto: "自动伤愈",
+    manual: "手动伤愈",
+    legacy: "存量结案",
+    conflict: (n: number) =>
+      `窗口内仍有 ${n} 场未开打/进行中且没有缺阵记录；已伤愈记录不会自动撤销，也不会自动补行。`,
+    voidResidual: (m: number) => `还有 ${m} 场未开打的缺阵记录未作废，请再次标记伤愈。`,
+    manualHint: "手动登记不会自动结案；需要时请手动标记伤愈。",
+    paused: "已暂停自动伤愈；重算或保存自动模式后恢复。",
+    reopened: "已重新打开这条登记（缺阵集合有变化）。",
+    reopenWarn: "已伤愈，改场次会重新打开。",
+  },
+
   drawer: {
     close: "关闭",
     days: (n: number) => `${n} 天`,
@@ -91,13 +129,15 @@ export const COPY = {
   },
 
   hints: {
-    poolEmpty: "当前天数没有匹配伤名。请调整伤停天数，或补充伤病库。",
+    poolEmpty: (maxOutDays: number) =>
+      `当前天数没有匹配伤名。请把伤停天数改到 1–${maxOutDays} 天，或补充伤病库。`,
     pickName: "请选择伤名后再保存。",
     noCandidates: "该队还没有比赛，缺阵场次可以之后再补。",
     seasonMappingMissing: "该事件比赛缺少赛季映射，无法自动展开；请手动勾选。",
     kickoffMissing: "该事件比赛缺少开球时间，无法自动展开；请手动勾选。",
     noMatchesInWindow: "该窗口没有比赛。",
     fallback: "random.org 不可用，已用本地随机。",
+    manualNoReturn: "无复出日，可手动标记伤愈。",
   },
 
   confirms: {
@@ -110,18 +150,40 @@ export const COPY = {
   recalc: {
     trigger: "按当前赛历重算",
     title: "按当前赛历重算",
-    note: "只替换缺阵场次，不改伤停天数。",
+    note: "只替换未开打/进行中的自动场次；自动伤愈可能被撤销或写入，不改伤停天数。",
     confirm: "确认重算",
     added: "新增",
     removed: "移除",
     manual: "手动勾选的登记不能按赛历重算。",
+    urgent: "立即重算",
+    diff: (added: number, removed: number) => `新增 ${added} 场，移除 ${removed} 场`,
+    frozen: "已开打的场次会保留，不参与增删。",
+    skipped: (n: number) => `${n} 场已开打/已完赛，未按计划写入。`,
+    partial: "还有场次未处理完，稍后自动继续；可再点一次重算。",
+  },
+
+  backfill: {
+    trigger: "补录已完赛场次",
+    confirm: "只补窗口内还没有缺阵行的已完赛比赛，不改已冻结记录。继续？",
+  },
+
+  progress: {
+    outsideWindow: (n: number) => `含 ${n} 场窗口外手工勾选`,
+  },
+
+  save: {
+    ignoredMiss: "自动登记只改备注时不会改缺阵集合。",
   },
 
   toast: {
     saved: "已保存伤停登记",
     created: "已创建伤停登记",
     revoked: "已撤销伤停登记",
-    recalculated: "已按当前赛历重算",
+    recalculatedDiff: (added: number, removed: number) =>
+      `已按当前赛历重算：新增 ${added} 场，移除 ${removed} 场`,
+    healed: "已标记伤愈",
+    unhealed: "已撤销伤愈",
+    backfilled: "已补录已完赛场次",
   },
 
   selectEvent: "选择伤病事件",

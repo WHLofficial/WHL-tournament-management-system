@@ -35,6 +35,7 @@ let rollResponse: InjuryRollResp;
 let deferRoll: boolean = false;
 let resolveRoll: ((response: Response) => void) | null = null;
 let rollFailure: Response | null = null;
+let configOverride: InjuryConfigResp | null = null;
 
 function json(data: unknown, ok = true, status = 200): Response {
   return { ok, status, json: async () => data } as unknown as Response;
@@ -43,7 +44,7 @@ function json(data: unknown, ok = true, status = 200): Response {
 function standardHandler(call: Call): Response | Promise<Response> {
   if (call.url.includes("/candidates")) return json({ candidates });
   if (call.url.endsWith("/events")) return json({ events });
-  if (call.url.endsWith("/config")) return json(config);
+  if (call.url.endsWith("/config")) return json(configOverride ?? config);
   if (call.url.endsWith("/roll")) {
     if (rollFailure) return rollFailure;
     if (deferRoll) {
@@ -53,6 +54,55 @@ function standardHandler(call: Call): Response | Promise<Response> {
     }
     return json(rollResponse);
   }
+  if (/\/injuries\/\d+\/recalc$/.test(call.url)) {
+    const dryRun = (call.body as { dryRun?: boolean } | undefined)?.dryRun === true;
+    return json({
+      ok: true,
+      added: dryRun ? [902, 903] : [903],
+      removed: [902],
+      skipped: [900],
+      misses: [
+        miss({ matchId: 902, status: "pending", kickoffWeek: 3, kickoffDay: 2 }),
+        miss({ matchId: 903, status: "pending", kickoffWeek: 3, kickoffDay: 6 }),
+      ],
+      returnDay: 24,
+      state: "active",
+      dryRun,
+      windowBacklog: { liveMatchIds: [901], finishedMatchIds: [900] },
+    });
+  }
+  if (/\/injuries\/\d+\/heal$/.test(call.url)) {
+    return json({
+      ok: true,
+      id: 1,
+      state: "healed",
+      stateReason: "healed_manual",
+      healedAt: "2026-12-05T08:00:00.000Z",
+      healedSource: "manual",
+      healConflict: { pendingMatchIds: [], voidMatchIds: [] },
+      voidedMatchIds: [902],
+      voidedCount: 1,
+      windowBacklog: { liveMatchIds: [], finishedMatchIds: [] },
+      currentDay: 15,
+    });
+  }
+  if (/\/injuries\/\d+\/unheal$/.test(call.url)) {
+    return json({
+      ok: true,
+      id: 1,
+      state: "active",
+      stateReason: "before_return",
+      healedAt: null,
+      healedSource: null,
+      autoHealPaused: true,
+      restoredMatchIds: [902],
+      restoredCount: 1,
+      restoredSkippedMatchIds: [],
+      windowBacklog: { liveMatchIds: [], finishedMatchIds: [] },
+      currentDay: 15,
+    });
+  }
+  if (/\/injuries\/\d+\/backfill$/.test(call.url)) return json({ ok: true });
   if (call.method === "PUT" || call.method === "DELETE") return json({ ok: true });
   if (call.method === "POST" && /\/api\/admin\/injuries$/.test(call.url)) {
     return json({ ok: true, id: 99, misses: [] });
@@ -65,6 +115,7 @@ beforeEach(() => {
   deferRoll = false;
   resolveRoll = null;
   rollFailure = null;
+  configOverride = null;
   vi.spyOn(window, "confirm").mockReturnValue(true);
 
   list = [activeInjury(), healedInjury()];
@@ -124,6 +175,7 @@ const config: InjuryConfigResp = {
   hardMaxOutDays: 84,
   durationPolicy: "two_stage_53",
   catalogVersion: 4,
+  windowVersion: 2,
 };
 
 function miss(over: Partial<AdminInjuryMissDTO> & { matchId: number }): AdminInjuryMissDTO {
@@ -163,6 +215,7 @@ function injury(over: Partial<InjuryStatusDTO> & { id: number }): InjuryStatusDT
     outDays: 14,
     returnDay: 15,
     calendarSeasonId: 7,
+    currentDay: 15,
     autoExpand: true,
     randomSource: "crypto",
     draw: null,
@@ -173,6 +226,8 @@ function injury(over: Partial<InjuryStatusDTO> & { id: number }): InjuryStatusDT
 function activeInjury(): InjuryStatusDTO {
   return injury({
     id: 1,
+    state: "active",
+    stateReason: "before_return",
     misses: [
       miss({ matchId: 901, status: "finished", kickoffWeek: 2, kickoffDay: 2 }),
       miss({ matchId: 902, status: "pending", kickoffWeek: 3, kickoffDay: 2 }),
@@ -193,6 +248,10 @@ function healedInjury(): InjuryStatusDTO {
     returnDay: 8,
     autoExpand: false,
     randomSource: null,
+    state: "healed",
+    stateReason: "healed_auto",
+    healedAt: "2026-12-04T03:20:00.000Z",
+    healedSource: "auto",
     misses: [miss({ matchId: 903, status: "finished", kickoffWeek: 1, kickoffDay: 1 })],
   });
 }
@@ -484,9 +543,36 @@ describe("管理端伤停页", () => {
     await flush();
     expect(($("#injury-days") as HTMLInputElement).disabled).toBe(true);
     expect(bodyText()).not.toContain("保存登记");
-    expect(bodyText()).not.toContain("撤销");
     expect(bodyText()).not.toContain("抽取伤病");
+    expect(bodyText()).toContain("自动伤愈 ·");
+    expect(buttonByText("撤销伤愈")).toBeTruthy();
     expect(buttonByText("关闭")).toBeTruthy();
+  });
+
+  it("复出日按 R = D + N + 1 现算；旧服务端按 windowVersion 反推 D", async () => {
+    // 候选里没有受伤场，也没有 roll 日历 → 走 return_day 反推分支
+    candidates = [candidate({ matchId: 901, dayIndex: 5, kickoffWeek: 1, kickoffDay: 5 })];
+    list = [healedInjury()];
+    await mountPage();
+    click(buttonByText("已伤愈"));
+    await flush();
+    click(buttonByText("查看登记"));
+    await flush();
+    // windowVersion=2：D = 8 - 7 - 1 = 0，R = 0 + 7 + 1 = 8 → 第 2 周 周二
+    expect(text(".injury-roll-meta")).toContain("预计第 2 周 周二复出");
+  });
+
+  it("服务端给了 injuryDay 时优先用它，不被旧窗口口径反推覆盖", async () => {
+    configOverride = { ...config, windowVersion: 1 };
+    candidates = [candidate({ matchId: 901, dayIndex: 5, kickoffWeek: 1, kickoffDay: 5 })];
+    // 旧服务端 returnDay=8 会反推 D=1（R=9 周三），但 injuryDay=0 必须胜出（R=8 周二）
+    list = [injury({ id: 2, teamId: 20, outDays: 7, returnDay: 8, injuryDay: 0, misses: [miss({ matchId: 903, status: "finished", kickoffWeek: 1, kickoffDay: 1 })] })];
+    await mountPage();
+    click(buttonByText("已伤愈"));
+    await flush();
+    click(buttonByText("查看登记"));
+    await flush();
+    expect(text(".injury-roll-meta")).toContain("预计第 2 周 周二复出");
   });
 
   it("抽取伤病：请求中显示抽取中…，成功后回填天数/伤名/复出与自动勾选", async () => {
@@ -512,6 +598,8 @@ describe("管理端伤停页", () => {
     expect($(".injury-seg .active").textContent).toBe("自动展开");
     expect($(".injury-foot-note").textContent).toBe("自动展开 · 14 天 · 2 场");
     expect(bodyText()).toContain("已按 14 天自动勾选");
+    // mockup:854 口径：未开打只数 pending，已完赛单独成段
+    expect(text(".injury-mode-summary")).toBe("已选 2 场 · 1 未开打 · 1 已完赛");
   });
 
   it("抽取降级且无法自动展开：保留天数伤名，提示 fallback，切手动且不勾选", async () => {
@@ -647,15 +735,25 @@ describe("管理端伤停页", () => {
 
     click(buttonByText("按当前赛历重算"));
     await flush();
-    expect($(".injury-modal").textContent).toContain("只替换缺阵场次，不改伤停天数。");
+    expect($(".injury-modal").textContent).toContain(
+      "只替换未开打/进行中的自动场次；自动伤愈可能被撤销或写入，不改伤停天数。",
+    );
+    expect($(".injury-modal").textContent).toContain("新增 2 场，移除 1 场");
+    expect($(".injury-modal").textContent).toContain("已开打的场次会保留，不参与增删。");
+    expect($(".injury-modal").textContent).toContain("1 场已开打/已完赛，未按计划写入。");
     const row = $(".injury-diff-row");
     expect(row.children[0].tagName).toBe("SPAN");
     expect(row.children[1].textContent).toBe("新增");
+    const dry = calls.find((call) => /\/injuries\/1\/recalc$/.test(call.url));
+    expect(dry?.body).toEqual({ dryRun: true });
 
     click(buttonByText("确认重算"));
     await flush();
-    expect(calls.some((call) => call.method === "POST" && /\/injuries\/1\/recalc$/.test(call.url))).toBe(true);
-    expect($(".injury-toast").textContent).toBe("已按当前赛历重算");
+    const posts = calls.filter((call) => call.method === "POST" && /\/injuries\/1\/recalc$/.test(call.url));
+    expect(posts).toHaveLength(2);
+    expect(posts[1].body).toEqual({});
+    expect($(".injury-modal").textContent).toContain("新增 1 场，移除 1 场");
+    expect($(".injury-toast").textContent).toBe("已按当前赛历重算：新增 1 场，移除 1 场");
   });
 
   it("撤销走确认，成功后 DELETE 并 toast", async () => {
@@ -710,6 +808,245 @@ describe("管理端伤停页", () => {
     click(buttonByText("取消"));
     await flush();
     expect(has(".injury-drawer")).toBe(false);
+  });
+
+  it("awaiting_schedule 不计入伤停中 KPI，列表保留方式徽标并给出待排期原因", async () => {
+    list = [
+      injury({
+        id: 1,
+        state: "awaiting_schedule",
+        stateReason: "awaiting_paused",
+        autoHealPaused: true,
+        misses: [miss({ matchId: 902, status: "pending", kickoffWeek: 3, kickoffDay: 2 })],
+        windowBacklog: { liveMatchIds: [], finishedMatchIds: [] },
+      }),
+    ];
+    await mountPage();
+
+    expect(text(".injury-kpi")).toContain("伤停中0");
+    expect(text(".injury-state-note")).toBe("待排期（已暂停）");
+    expect($(".injury-state-note").title).toBe("已暂停自动伤愈；重算或保存自动模式后恢复。");
+    expect(text(".injury-cell-mode")).toContain("自动展开");
+    expect(text(".injury-cell-mode")).not.toContain("已伤愈");
+    expect(buttonByText("编辑登记")).toBeTruthy();
+  });
+
+  it("awaiting_live + windowBacklog：方式列给未记录徽标、进行中用警示色，0 场进度显示 —", async () => {
+    list = [
+      injury({
+        id: 1,
+        state: "awaiting_schedule",
+        stateReason: "awaiting_live",
+        outDays: null,
+        returnDay: null,
+        misses: [],
+        windowBacklog: { liveMatchIds: [901], finishedMatchIds: [900, 903] },
+      }),
+    ];
+    await mountPage();
+
+    expect(text(".injury-cell-mode")).toContain("待补行（有进行中）");
+    expect(text(".injury-cell-mode")).toContain("3 场未记录");
+    expect($(".injury-backlog-badge").className).toContain("injury-backlog-live");
+    expect($(".injury-backlog-badge").title).toBe("进行中 1 场 / 已完赛 2 场");
+    expect(text(".injury-cell-progress")).toBe("—");
+    expect(has(".injury-cell-progress .injury-progress")).toBe(false);
+  });
+
+  it("active 的遗留状态在方式列追加原因", async () => {
+    list = [
+      injury({
+        id: 1,
+        state: "active",
+        stateReason: "legacy_no_return",
+        outDays: null,
+        returnDay: null,
+        autoExpand: false,
+      }),
+    ];
+    await mountPage();
+
+    expect(text(".injury-state-note")).toBe("存量待回填");
+  });
+
+  it("manual_no_return 在抽屉提示可手动标记伤愈", async () => {
+    list = [
+      injury({
+        id: 1,
+        state: "active",
+        stateReason: "manual_no_return",
+        outDays: null,
+        returnDay: null,
+        autoExpand: false,
+      }),
+    ];
+    await mountPage();
+    click(buttonByText("编辑登记"));
+    await flush();
+
+    expect(bodyText()).toContain("无复出日，可手动标记伤愈。");
+  });
+
+  it("窗口外手工勾选写进进度 tooltip", async () => {
+    list = [
+      injury({
+        id: 1,
+        state: "active",
+        stateReason: "before_return",
+        injuryDay: 0,
+        returnDay: 8,
+        autoExpand: false,
+        misses: [
+          miss({
+            matchId: 901,
+            status: "finished",
+            source: "manual",
+            dayIndex: 20,
+            kickoffWeek: 3,
+            kickoffDay: 6,
+          }),
+        ],
+      }),
+    ];
+    await mountPage();
+
+    expect($(".injury-cell-progress").title).toBe("含 1 场窗口外手工勾选");
+  });
+
+  it("缺少 currentDay 的旧 DTO：本周复出退化为 0 人 · —，不猜周号", async () => {
+    list = [injury({ id: 1, currentDay: undefined })];
+    await mountPage();
+
+    expect($$(".injury-kpi")[2].textContent).toContain("本周复出");
+    expect($$(".injury-kpi")[2].textContent).toContain("0人 · —");
+  });
+
+  it("标记伤愈：先确认作废未开打缺阵，POST 空 body，toast 用响应 voidedCount", async () => {
+    await mountPage();
+    click(buttonByText("编辑登记"));
+    await flush();
+
+    click(buttonByText("标记伤愈"));
+    expect(window.confirm).toHaveBeenCalledWith(
+      "将作废 1 场未开打的缺阵记录（保留已开赛/已完赛）。继续？",
+    );
+    await flush();
+
+    const heal = calls.find((call) => /\/api\/admin\/injuries\/1\/heal$/.test(call.url));
+    expect(heal?.method).toBe("POST");
+    expect(heal?.body).toEqual({});
+    expect(has(".injury-drawer")).toBe(false);
+    expect($(".injury-toast").textContent).toBe("已作废 1 场未开打的缺阵记录。");
+  });
+
+  it("只读已伤愈抽屉：展示伤愈摘要与冲突提示，撤销伤愈后 POST 并关闭", async () => {
+    list = [
+      injury({
+        id: 2,
+        teamId: 20,
+        teamName: "北城队",
+        playerId: 200,
+        playerName: "周野",
+        state: "healed",
+        stateReason: "healed_manual",
+        healedAt: "2026-12-05T08:00:00.000Z",
+        healedSource: "manual",
+        healConflict: { pendingMatchIds: [901], voidMatchIds: [902] },
+        misses: [miss({ matchId: 903, status: "finished", kickoffWeek: 1, kickoffDay: 1 })],
+      }),
+    ];
+    await mountPage();
+    click(buttonByText("已伤愈"));
+    await flush();
+    click(buttonByText("查看登记"));
+    await flush();
+
+    expect($(".injury-healed-summary").textContent).toContain("手动伤愈 ·");
+    expect(bodyText()).toContain(
+      "窗口内仍有 1 场未开打/进行中且没有缺阵记录；已伤愈记录不会自动撤销，也不会自动补行。",
+    );
+    expect(bodyText()).toContain("还有 1 场未开打的缺阵记录未作废，请再次标记伤愈。");
+    expect(has(".injury-recalc-trigger")).toBe(false);
+
+    click(buttonByText("撤销伤愈"));
+    expect(window.confirm).toHaveBeenCalledWith(
+      "撤销伤愈后会重新按赛历显示伤停状态。继续？",
+    );
+    await flush();
+    const unheal = calls.find((call) => /\/api\/admin\/injuries\/2\/unheal$/.test(call.url));
+    expect(unheal?.method).toBe("POST");
+    expect(unheal?.body).toEqual({});
+    expect($(".injury-toast").textContent).toBe("已撤销伤愈");
+    expect(has(".injury-drawer")).toBe(false);
+  });
+
+  it("补录已完赛场次：窗口提示 + 确认后 POST confirm:true", async () => {
+    list = [
+      injury({
+        id: 1,
+        state: "active",
+        stateReason: "before_return",
+        windowBacklog: { liveMatchIds: [], finishedMatchIds: [900] },
+      }),
+    ];
+    await mountPage();
+    click(buttonByText("编辑登记"));
+    await flush();
+
+    expect(bodyText()).toContain("窗口内还有 0 场进行中、1 场已完赛没有缺阵记录。");
+    click(buttonByText("补录已完赛场次"));
+    expect(window.confirm).toHaveBeenCalledWith(
+      "只补窗口内还没有缺阵行的已完赛比赛，不改已冻结记录。继续？",
+    );
+    await flush();
+
+    const backfill = calls.find((call) => /\/api\/admin\/injuries\/1\/backfill$/.test(call.url));
+    expect(backfill?.method).toBe("POST");
+    expect(backfill?.body).toEqual({ confirm: true });
+    expect($(".injury-toast").textContent).toBe("已补录已完赛场次");
+  });
+
+  it("有进行中未记录时重算入口改为立即重算，dryRun 弹窗含 backlog 说明", async () => {
+    list = [
+      injury({
+        id: 1,
+        state: "active",
+        stateReason: "before_return",
+        windowBacklog: { liveMatchIds: [902], finishedMatchIds: [] },
+      }),
+    ];
+    await mountPage();
+    click(buttonByText("编辑登记"));
+    await flush();
+
+    click(buttonByText("立即重算"));
+    await flush();
+    expect($(".injury-modal").textContent).toContain("1 场进行中还没有缺阵记录，重算会补行并冻结。");
+    const dry = calls.find((call) => /\/injuries\/1\/recalc$/.test(call.url));
+    expect(dry?.body).toEqual({ dryRun: true });
+  });
+
+  it("旧 DTO 全完赛但无 state/healedAt：只读抽屉按存量结案，不给撤销伤愈", async () => {
+    list = [
+      injury({
+        id: 3,
+        state: undefined,
+        stateReason: undefined,
+        healedAt: null,
+        healedSource: null,
+        misses: [miss({ matchId: 903, status: "finished", kickoffWeek: 1, kickoffDay: 1 })],
+      }),
+    ];
+    await mountPage();
+    click(buttonByText("已伤愈"));
+    await flush();
+    click(buttonByText("查看登记"));
+    await flush();
+
+    expect($(".injury-healed-summary").textContent).toContain("存量结案");
+    const legacy = buttonByText("存量结案");
+    expect(legacy.disabled).toBe(true);
+    expect(has(".injury-drawer-foot .injury-btn-danger")).toBe(false);
   });
 
   it("表格提供 ≤900 卡片化所需的 data-label 与单元格 class，样式含断点", async () => {

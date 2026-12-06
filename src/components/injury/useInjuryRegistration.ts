@@ -12,10 +12,12 @@ import type {
   InjuryCalendarReason,
   InjuryCandidatesResp,
   InjuryConfigResp,
+  InjuryHealResp,
   InjuryMissCandidateDTO,
   InjuryRandomSource,
   InjuryRollResp,
   InjurySaveResp,
+  InjuryUnhealResp,
 } from "../../../shared/types";
 import { COPY } from "./injuryCopy";
 import {
@@ -45,6 +47,8 @@ export interface RegistrationOptions {
   config: InjuryConfigResp | null;
   onSaved: (created: boolean) => void;
   onRevoked: () => void;
+  /** heal / unheal / backfill 成功后由页面统一关抽屉、toast、刷新。 */
+  onLifecycle: (message: string) => void;
   onClose: () => void;
 }
 
@@ -53,6 +57,7 @@ export function useInjuryRegistration({
   config,
   onSaved,
   onRevoked,
+  onLifecycle,
   onClose,
 }: RegistrationOptions) {
   const injury = session.injury;
@@ -83,6 +88,9 @@ export function useInjuryRegistration({
   const [draw, setDraw] = useState<InjuryDrawV2 | null>(injury?.draw ?? null);
   const [rolling, setRolling] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [healing, setHealing] = useState(false);
+  const [unhealing, setUnhealing] = useState(false);
+  const [backfilling, setBackfilling] = useState(false);
   const [rollError, setRollError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
@@ -102,15 +110,24 @@ export function useInjuryRegistration({
   const outDaysNum = parseDays(outDays);
   const seasonId = injury?.calendarSeasonId ?? calendar?.seasonId ?? 0;
 
+  // 窗口口径版本：新服务端返回 2，旧服务端缺省按 1（spec §5.3 / §19.4）。
+  const windowVersion = config?.windowVersion ?? 1;
+
   const injuryDay = useMemo(() => {
+    // lifecycle spec §11.2：已有登记优先读服务端 DTO 的 injuryDay，旧响应才回推；
+    // 新建登记没有 DTO，才用候选里事件比赛当天的 dayIndex。
+    if (injury?.injuryDay != null) return injury.injuryDay;
     const own = candidates.find((c) => c.matchId === session.event.matchId)?.dayIndex;
     if (own != null) return own;
     if (calendar) return calendar.injuryDay;
     if (injury?.returnDay != null && injury?.outDays != null) {
-      return injury.returnDay - injury.outDays;
+      // 旧响应反推 D：v2 的 R = D+N+1，v1 的 R = D+N；只用于兼容旧服务端。
+      return windowVersion === 2
+        ? injury.returnDay - injury.outDays - 1
+        : injury.returnDay - injury.outDays;
     }
     return null;
-  }, [candidates, calendar, injury, session.event.matchId]);
+  }, [candidates, calendar, injury, session.event.matchId, windowVersion]);
 
   const pool = useMemo<InjuryCatalogItem[]>(() => {
     if (outDaysNum == null) return [];
@@ -118,8 +135,11 @@ export function useInjuryRegistration({
     return injuryPoolForDays(outDaysNum);
   }, [outDaysNum, maxOutDays]);
 
+  // 不变量 1（spec §3.2）：R = D + N + 1；R 由 D/N 现算，算不出时读服务端已归一的 return_day。
   const returnDay =
-    injuryDay != null && outDaysNum != null ? injuryDay + outDaysNum : (injury?.returnDay ?? null);
+    injuryDay != null && outDaysNum != null
+      ? injuryDay + outDaysNum + 1
+      : (injury?.returnDay ?? null);
   const seasonEndsAfterReturn =
     calendar != null &&
     returnDay != null &&
@@ -256,7 +276,7 @@ export function useInjuryRegistration({
   );
 
   const roll = useCallback(async () => {
-    if (readOnly || rolling) return;
+    if (readOnly || rolling || healing || unhealing || backfilling) return;
     setRolling(true);
     setRollError(null);
     setSaveError(null);
@@ -285,14 +305,14 @@ export function useInjuryRegistration({
   }, [injuryName, readOnly, rolling, session.event.eventId]);
 
   const save = useCallback(async () => {
-    if (readOnly || saving) return;
+    if (readOnly || saving || healing || unhealing || backfilling) return;
     if (outDaysNum == null || (maxOutDays != null && outDaysNum > maxOutDays)) return;
     if (!injuryName) {
       setNameError(COPY.hints.pickName);
       return;
     }
     if (maxOutDays != null && pool.length === 0) {
-      setNameError(COPY.hints.poolEmpty);
+      setNameError(COPY.hints.poolEmpty(maxOutDays));
       return;
     }
     if (maxOutDays != null && !pool.some((item) => item.name === injuryName)) {
@@ -336,7 +356,9 @@ export function useInjuryRegistration({
       setSaving(false);
     }
   }, [
+    backfilling,
     draw,
+    healing,
     injury,
     injuryName,
     maxOutDays,
@@ -351,10 +373,11 @@ export function useInjuryRegistration({
     selected,
     session.event.eventId,
     session.event.playerId,
+    unhealing,
   ]);
 
   const revoke = useCallback(async () => {
-    if (!injury || readOnly || saving) return;
+    if (!injury || readOnly || saving || healing || unhealing || backfilling) return;
     const ok =
       typeof window.confirm === "function" ? window.confirm(COPY.confirms.revoke) : true;
     if (!ok) return;
@@ -368,17 +391,81 @@ export function useInjuryRegistration({
     } finally {
       setSaving(false);
     }
-  }, [injury, onRevoked, readOnly, saving]);
+  }, [backfilling, healing, injury, onRevoked, readOnly, saving, unhealing]);
+
+  const heal = useCallback(async () => {
+    if (!injury || readOnly || saving || healing || unhealing || backfilling) return;
+    const pending = injury.misses.filter((m) => m.status === "pending").length;
+    const question = pending > 0 ? COPY.heal.confirmVoid(pending) : COPY.heal.confirm;
+    const ok = typeof window.confirm === "function" ? window.confirm(question) : true;
+    if (!ok) return;
+    setHealing(true);
+    setSaveError(null);
+    try {
+      const resp = await api<InjuryHealResp>(`/api/admin/injuries/${injury.id}/heal`, {
+        method: "POST",
+        body: {},
+      });
+      onLifecycle(
+        resp.voidedCount > 0 ? COPY.heal.voided(resp.voidedCount) : COPY.toast.healed,
+      );
+    } catch (error) {
+      setSaveError(messageOf(error));
+    } finally {
+      setHealing(false);
+    }
+  }, [backfilling, healing, injury, onLifecycle, readOnly, saving, unhealing]);
+
+  const unheal = useCallback(async () => {
+    if (!injury || saving || healing || unhealing || backfilling) return;
+    const ok =
+      typeof window.confirm === "function" ? window.confirm(COPY.heal.undoConfirm) : true;
+    if (!ok) return;
+    setUnhealing(true);
+    setSaveError(null);
+    try {
+      await api<InjuryUnhealResp>(`/api/admin/injuries/${injury.id}/unheal`, {
+        method: "POST",
+        body: {},
+      });
+      onLifecycle(COPY.toast.unhealed);
+    } catch (error) {
+      setSaveError(messageOf(error));
+    } finally {
+      setUnhealing(false);
+    }
+  }, [backfilling, healing, injury, onLifecycle, saving, unhealing]);
+
+  const backfill = useCallback(async () => {
+    if (!injury || readOnly || modeOf(injury) !== "auto") return;
+    if (saving || healing || unhealing || backfilling) return;
+    const ok =
+      typeof window.confirm === "function" ? window.confirm(COPY.backfill.confirm) : true;
+    if (!ok) return;
+    setBackfilling(true);
+    setSaveError(null);
+    try {
+      await api(`/api/admin/injuries/${injury.id}/backfill`, {
+        method: "POST",
+        body: { confirm: true },
+      });
+      onLifecycle(COPY.toast.backfilled);
+    } catch (error) {
+      setSaveError(messageOf(error));
+    } finally {
+      setBackfilling(false);
+    }
+  }, [backfilling, healing, injury, onLifecycle, readOnly, saving, unhealing]);
 
   const requestClose = useCallback(() => {
-    if (saving) return;
+    if (saving || healing || unhealing || backfilling) return;
     if (dirty) {
       const ok =
         typeof window.confirm === "function" ? window.confirm(COPY.confirms.dirtyClose) : true;
       if (!ok) return;
     }
     onClose();
-  }, [dirty, onClose, saving]);
+  }, [backfilling, dirty, healing, onClose, saving, unhealing]);
 
   const toggleMatch = useCallback(
     (matchId: number) => {
@@ -416,7 +503,7 @@ export function useInjuryRegistration({
     pool,
     poolError:
       maxOutDays != null && outDaysNum != null && pool.length === 0
-        ? COPY.hints.poolEmpty
+        ? COPY.hints.poolEmpty(maxOutDays)
         : null,
     nameError,
     returnLabel,
@@ -431,9 +518,15 @@ export function useInjuryRegistration({
     rollError,
     roll,
     saving,
+    healing,
+    unhealing,
+    backfilling,
     saveError,
     save,
     revoke,
+    heal,
+    unheal,
+    backfill,
     dirty,
     requestClose,
   };

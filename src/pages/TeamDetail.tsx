@@ -229,11 +229,17 @@ export function TeamDetailPage() {
                       </td>
                       <td>{inj.fromLabel}</td>
                       <td>
-                        {inj.misses.length === 0
-                          ? "未勾缺阵场次"
-                          : rest > 0
-                            ? `还缺 ${rest} 场 / 共 ${inj.misses.length} 场（伤愈 ${inj.recoverPercent}%）`
-                            : `缺阵 ${inj.misses.length} 场已走完（已伤愈）`}
+                        {inj.state === "healed"
+                          ? inj.misses.length === 0
+                            ? inj.healedAt
+                              ? "已伤愈"
+                              : "存量结案"
+                            : `缺阵 ${inj.misses.length} 场已走完（${inj.healedAt ? "已伤愈" : "存量结案"}）`
+                          : inj.misses.length === 0
+                            ? "未勾缺阵场次"
+                            : rest > 0
+                              ? `还缺 ${rest} 场 / 共 ${inj.misses.length} 场（伤愈 ${inj.recoverPercent}%）`
+                              : `缺阵 ${inj.misses.length} 场已走完（已伤愈）`}
                       </td>
                       <td>
                         <button

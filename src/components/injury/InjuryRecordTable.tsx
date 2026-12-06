@@ -4,9 +4,13 @@ import {
   finishedCount,
   formatReturn,
   initials,
+  isAwaiting,
   isHealed,
   modeOf,
+  outsideWindowManualCount,
   progressPercent,
+  stateHint,
+  stateHintTitle,
 } from "./injuryModel";
 
 export interface InjuryRecordTableProps {
@@ -35,9 +39,15 @@ export function InjuryRecordTable({ rows, activeId, onEdit, onView }: InjuryReco
         <tbody>
           {rows.map((injury) => {
             const healed = isHealed(injury);
+            const awaiting = isAwaiting(injury);
             const done = finishedCount(injury);
             const total = injury.misses.length;
             const mode = modeOf(injury);
+            const hint = stateHint(injury);
+            const liveBacklog = injury.windowBacklog?.liveMatchIds.length ?? 0;
+            const finishedBacklog = injury.windowBacklog?.finishedMatchIds.length ?? 0;
+            const backlogCount = liveBacklog + finishedBacklog;
+            const outsideManual = outsideWindowManualCount(injury);
             return (
               <tr
                 key={injury.id}
@@ -80,36 +90,66 @@ export function InjuryRecordTable({ rows, activeId, onEdit, onView }: InjuryReco
                   </span>
                   <span className="injury-return">{formatReturn(injury.returnDay ?? null)}</span>
                 </td>
-                <td data-label={COPY.table.progress} className="injury-cell-progress">
-                  <span
-                    className="injury-progress"
-                    role="progressbar"
-                    aria-valuemin={0}
-                    aria-valuemax={total}
-                    aria-valuenow={done}
-                    aria-label={`${done}/${total} 场`}
-                  >
-                    <span
-                      className="injury-bar"
-                      style={{ width: `${progressPercent(injury)}%` }}
-                    />
-                  </span>
-                  <span className="injury-progress-text">
-                    {done}/{total} 场
-                  </span>
+                <td
+                  data-label={COPY.table.progress}
+                  className="injury-cell-progress"
+                  title={outsideManual > 0 ? COPY.progress.outsideWindow(outsideManual) : undefined}
+                >
+                  {total === 0 ? (
+                    <span className="injury-progress-text">—</span>
+                  ) : (
+                    <>
+                      <span
+                        className="injury-progress"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={total}
+                        aria-valuenow={done}
+                        aria-label={`${done}/${total} 场`}
+                      >
+                        <span
+                          className="injury-bar"
+                          style={{ width: `${progressPercent(injury)}%` }}
+                        />
+                      </span>
+                      <span className="injury-progress-text">
+                        {done}/{total} 场
+                      </span>
+                    </>
+                  )}
                 </td>
                 <td data-label={COPY.table.mode} className="injury-cell-mode">
                   {healed ? (
                     <span className="injury-badge injury-badge-healed">{COPY.healedBadge}</span>
                   ) : (
-                    <span
-                      className={`injury-badge ${
-                        mode === "auto" ? "injury-badge-auto" : "injury-badge-manual"
-                      }`}
-                    >
-                      {mode === "auto" ? COPY.modeAuto : COPY.modeManual}
-                    </span>
+                    <>
+                      <span
+                        className={`injury-badge ${
+                          mode === "auto" ? "injury-badge-auto" : "injury-badge-manual"
+                        }`}
+                      >
+                        {mode === "auto" ? COPY.modeAuto : COPY.modeManual}
+                      </span>
+                      {hint ? (
+                        <span
+                          className={`injury-state-note ${awaiting ? "injury-state-awaiting" : ""}`}
+                          title={stateHintTitle(injury)}
+                        >
+                          {hint}
+                        </span>
+                      ) : null}
+                    </>
                   )}
+                  {backlogCount > 0 ? (
+                    <span
+                      className={`injury-backlog-badge ${
+                        liveBacklog > 0 ? "injury-backlog-live" : ""
+                      }`}
+                      title={COPY.backlog.title(liveBacklog, finishedBacklog)}
+                    >
+                      {COPY.backlog.badge(backlogCount)}
+                    </span>
+                  ) : null}
                 </td>
                 <td className="injury-cell-action">
                   <button

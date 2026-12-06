@@ -5,8 +5,9 @@ import type {
   InjuryMissCandidateDTO,
   InjuryStatusDTO,
 } from "../../../shared/types";
+import { useTimeFmt } from "../../lib/datetime";
 import { BODY_PART_LABELS, COPY } from "./injuryCopy";
-import { matchRowTitle, missTitle, modeOf, type DrawerSession } from "./injuryModel";
+import { isHealed, matchRowTitle, missTitle, modeOf, type DrawerSession } from "./injuryModel";
 import { useInjuryRegistration } from "./useInjuryRegistration";
 
 export interface InjuryDrawerProps {
@@ -14,6 +15,8 @@ export interface InjuryDrawerProps {
   config: InjuryConfigResp | null;
   onSaved: (created: boolean) => void;
   onRevoked: () => void;
+  /** heal / unheal / backfill 成功后页面统一 toast + 刷新。 */
+  onLifecycle: (message: string) => void;
   onClose: () => void;
   onRecalcRequest: (injury: InjuryStatusDTO) => void;
 }
@@ -26,6 +29,7 @@ export function InjuryDrawer({
   config,
   onSaved,
   onRevoked,
+  onLifecycle,
   onClose,
   onRecalcRequest,
 }: InjuryDrawerProps) {
@@ -33,10 +37,24 @@ export function InjuryDrawer({
   const titleRef = useRef<HTMLHeadingElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
+  const { time } = useTimeFmt();
 
-  const reg = useInjuryRegistration({ session, config, onSaved, onRevoked, onClose });
+  const reg = useInjuryRegistration({
+    session,
+    config,
+    onSaved,
+    onRevoked,
+    onLifecycle,
+    onClose,
+  });
   const injury = session.injury;
   const readOnly = session.readOnly;
+  const healed = injury != null && isHealed(injury);
+  const legacyHealed = healed && injury?.healedAt == null;
+  const healedAtLabel = injury?.healedAt ? time(injury.healedAt) : null;
+  const backlogLive = injury?.windowBacklog?.liveMatchIds.length ?? 0;
+  const backlogFinished = injury?.windowBacklog?.finishedMatchIds.length ?? 0;
+  const busy = reg.saving || reg.healing || reg.unhealing || reg.backfilling;
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -103,13 +121,15 @@ export function InjuryDrawer({
       ? COPY.drawer.footer(reg.mode, reg.outDaysNum, reg.selected.size)
       : COPY.drawer.footerNoDays(reg.mode, reg.selected.size);
 
-  const selectedUpcoming = useMemo(
-    () =>
-      reg.candidates.filter(
-        (candidate) => reg.selected.has(candidate.matchId) && candidate.status !== "finished",
-      ).length,
-    [reg.candidates, reg.selected],
-  );
+  // 与 mockup 的 updateSummary 同口径：未开打只数 pending；已完赛单独成段。
+  // 真实数据还有 live（mockup 的示例数据没有），单独列「进行中」而不是并入已完赛。
+  const selectedByStatus = useMemo(() => {
+    const counts = { pending: 0, live: 0, finished: 0 };
+    for (const candidate of reg.candidates) {
+      if (reg.selected.has(candidate.matchId)) counts[candidate.status] += 1;
+    }
+    return counts;
+  }, [reg.candidates, reg.selected]);
 
   const showNoCandidates =
     !readOnly && !reg.candidatesLoading && !reg.candidatesError && reg.candidates.length === 0;
@@ -161,6 +181,45 @@ export function InjuryDrawer({
         </header>
 
         <div className="injury-drawer-body">
+          {healed && injury ? (
+            <div className="injury-healed-summary" role="status">
+              <span className="injury-badge injury-badge-healed">{COPY.healedBadge}</span>
+              <span>
+                {healedAtLabel == null
+                  ? COPY.heal.legacy
+                  : `${injury.healedSource === "manual" ? COPY.heal.manual : COPY.heal.auto} · ${healedAtLabel}`}
+              </span>
+            </div>
+          ) : null}
+
+          {injury?.healConflict && injury.healConflict.pendingMatchIds.length > 0 ? (
+            <div className="injury-alert">
+              {COPY.heal.conflict(injury.healConflict.pendingMatchIds.length)}
+            </div>
+          ) : null}
+          {injury?.healConflict && injury.healConflict.voidMatchIds.length > 0 ? (
+            <div className="injury-alert">
+              {COPY.heal.voidResidual(injury.healConflict.voidMatchIds.length)}
+            </div>
+          ) : null}
+          {injury?.windowBacklog &&
+          (backlogLive > 0 || backlogFinished > 0) ? (
+            <div className={`injury-alert${backlogLive > 0 ? "" : " injury-alert-info"}`}>
+              {COPY.backlog.window(backlogLive, backlogFinished)}
+            </div>
+          ) : null}
+          {injury?.stateReason === "awaiting_paused" || injury?.autoHealPaused ? (
+            <div className="injury-alert injury-alert-info">{COPY.heal.paused}</div>
+          ) : null}
+          {injury?.stateReason === "missing_duration" ? (
+            <div className="injury-alert">
+              {COPY.stateMissingDuration}：{COPY.drawer.daysFirst}
+            </div>
+          ) : null}
+          {injury?.stateReason === "manual_no_return" ? (
+            <div className="injury-alert injury-alert-info">{COPY.hints.manualNoReturn}</div>
+          ) : null}
+
           <div className="injury-roll-card" aria-live="polite">
             <div className="injury-roll-days">
               {reg.outDaysNum != null ? (
@@ -191,7 +250,7 @@ export function InjuryDrawer({
           </div>
 
           {!readOnly ? (
-            <>
+            <div className="injury-draw-row">
               <button
                 type="button"
                 className="injury-btn injury-draw-main"
@@ -206,7 +265,7 @@ export function InjuryDrawer({
               <button type="button" className="injury-manual-link" onClick={() => reg.switchMode("manual")}>
                 {COPY.drawer.manualEntry}
               </button>
-            </>
+            </div>
           ) : null}
 
           {reg.rollError ? (
@@ -297,7 +356,9 @@ export function InjuryDrawer({
             <div className="injury-mode-copy">
               <strong>{COPY.drawer.absentMatches}</strong>
               <span className="injury-mode-summary">
-                已选 {reg.selected.size} 场 · {selectedUpcoming} 未开打
+                已选 {reg.selected.size} 场 · {selectedByStatus.pending} 未开打
+                {selectedByStatus.live > 0 ? ` · ${selectedByStatus.live} 进行中` : ""}
+                {selectedByStatus.finished > 0 ? ` · ${selectedByStatus.finished} 已完赛` : ""}
               </span>
             </div>
             <div className="injury-seg" role="group" aria-label={COPY.drawer.absentMatches}>
@@ -408,14 +469,59 @@ export function InjuryDrawer({
             </section>
           ) : null}
 
-          {injury && !readOnly && modeOf(injury) === "auto" ? (
+          {injury ? (
+            <div className="injury-lifecycle-actions">
+              {!readOnly && !healed ? (
+                <button
+                  type="button"
+                  className="injury-btn injury-btn-ghost"
+                  onClick={reg.heal}
+                  disabled={busy}
+                >
+                  {COPY.heal.trigger}
+                </button>
+              ) : null}
+              {!readOnly && healed && !legacyHealed ? (
+                <button
+                  type="button"
+                  className="injury-btn injury-btn-ghost"
+                  onClick={reg.unheal}
+                  disabled={busy}
+                >
+                  {COPY.heal.undo}
+                </button>
+              ) : null}
+              {legacyHealed ? (
+                <button type="button" className="injury-btn injury-btn-ghost" disabled>
+                  {COPY.heal.legacy}
+                </button>
+              ) : null}
+              {!readOnly && !healed && backlogFinished > 0 && modeOf(injury) === "auto" ? (
+                <button
+                  type="button"
+                  className="injury-btn injury-btn-ghost"
+                  onClick={reg.backfill}
+                  disabled={busy}
+                >
+                  {reg.backfilling ? COPY.drawer.saving : COPY.backfill.trigger}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {injury && !readOnly && !healed && modeOf(injury) === "auto" ? (
             <button
               type="button"
               className="injury-btn injury-btn-ghost injury-recalc-trigger"
               onClick={() => onRecalcRequest(injury)}
+              disabled={busy}
             >
-              {COPY.recalc.trigger}
+              {backlogLive > 0 ? COPY.recalc.urgent : COPY.recalc.trigger}
             </button>
+          ) : null}
+
+          {healed && !readOnly ? (
+            <p className="injury-hint">{COPY.heal.reopenWarn}</p>
           ) : null}
 
           {reg.saveError ? (
@@ -432,7 +538,20 @@ export function InjuryDrawer({
         </div>
 
         <footer className="injury-drawer-foot">
-          {!readOnly ? <span className="injury-foot-note">{footerSummary}</span> : <span />}
+          {!readOnly ? (
+            <span className="injury-foot-note">{footerSummary}</span>
+          ) : healed && !legacyHealed ? (
+            <button
+              type="button"
+              className="injury-btn injury-btn-ghost injury-btn-danger"
+              onClick={reg.unheal}
+              disabled={busy}
+            >
+              {COPY.heal.undo}
+            </button>
+          ) : (
+            <span />
+          )}
           <div className="injury-foot-actions">
             {readOnly ? (
               <button type="button" className="injury-btn injury-btn-primary" onClick={reg.requestClose}>
@@ -445,7 +564,7 @@ export function InjuryDrawer({
                     type="button"
                     className="injury-btn injury-btn-ghost injury-btn-danger"
                     onClick={reg.revoke}
-                    disabled={reg.saving}
+                    disabled={busy}
                   >
                     {COPY.drawer.revoke}
                   </button>
@@ -454,7 +573,7 @@ export function InjuryDrawer({
                   type="button"
                   className="injury-btn injury-btn-ghost"
                   onClick={reg.requestClose}
-                  disabled={reg.saving}
+                  disabled={busy}
                 >
                   {COPY.drawer.cancel}
                 </button>
@@ -462,7 +581,7 @@ export function InjuryDrawer({
                   type="button"
                   className="injury-btn injury-btn-primary"
                   onClick={reg.save}
-                  disabled={reg.saving || reg.poolError != null || reg.outDaysNum == null}
+                  disabled={busy || reg.poolError != null || reg.outDaysNum == null}
                 >
                   {reg.saving ? COPY.drawer.saving : COPY.drawer.save}
                 </button>

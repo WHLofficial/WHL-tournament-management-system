@@ -1,21 +1,28 @@
 // 伤停登记面板：登记必须挂在一场具体的伤病事件上（一个事件一条登记），
 // 勾选的缺阵比赛可跨赛事、含已完赛（支持补录）；出阵不拦截，登记只是记录。
 // 比赛页（挂在事件行下）建登记 / 改登记，球队页（挂在已有登记下）改登记 / 撤销。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { INJURY_CATALOG } from "../../shared/injuries";
 import type {
   InjuryCandidatesResp,
   InjuryMissCandidateDTO,
+  InjurySaveResp,
   InjurySeverity,
   InjuryStatusDTO,
 } from "../../shared/types";
+import { COPY } from "./injury/injuryCopy";
+import { isHealed } from "./injury/injuryModel";
 
 const MATCH_STATUS: Record<"pending" | "live" | "finished", string> = {
   pending: "未开打",
   live: "进行中",
   finished: "已完赛",
 };
+
+function sameSet(a: ReadonlySet<number>, ids: readonly number[]) {
+  return a.size === ids.length && ids.every((id) => a.has(id));
+}
 
 export function InjuryRegPanel({
   eventId,
@@ -43,6 +50,9 @@ export function InjuryRegPanel({
   );
   const [cand, setCand] = useState<InjuryMissCandidateDTO[] | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
+  // §10.6.1/§15.1：集合是否被用户改过，以「打开面板时」的缺阵集合为基准；
+  // 父组件保存后 reload 回来的最新 existing 不能反过来把旧勾选判成新改动。
+  const baselineRef = useRef<number[]>((existing?.misses ?? []).map((x) => x.matchId));
 
   useEffect(() => {
     let dead = false;
@@ -71,9 +81,11 @@ export function InjuryRegPanel({
   // 保存后父组件重拉仍是同一条，用户刚填的内容不会被冲掉。
   const existingId = existing?.id ?? null;
   useEffect(() => {
+    const ids = (existing?.misses ?? []).map((x) => x.matchId);
+    baselineRef.current = ids;
     setName(existing?.injuryName ?? "");
     setNote(existing?.note ?? "");
-    setPicked(new Set((existing?.misses ?? []).map((x) => x.matchId)));
+    setPicked(new Set(ids));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [existingId]);
 
@@ -89,21 +101,47 @@ export function InjuryRegPanel({
     });
   };
 
+  const collectionChanged = existing != null && !sameSet(picked, baselineRef.current);
+
   const save = () =>
     act(async () => {
       if (!existing && eventId == null) return "不知道要保存哪条登记，请关闭面板重开";
-      const body = {
+      const base = {
         injuryName: name || null,
         note: note || null,
-        missMatchIds: [...picked],
       };
-      if (existing) await api(`/api/admin/injuries/${existing.id}`, { method: "PUT", body });
-      else if (eventId != null)
-        await api("/api/admin/injuries", { method: "POST", body: { eventId, ...body } });
+      // lifecycle spec §10.6.1 / §11.1：自动登记集合没变时不要回传 missMatchIds，
+      // 否则服务端会把它当成显式覆盖；改集合必须显式落成手动模式。
+      const missPart = existing
+        ? collectionChanged
+          ? { missMatchIds: [...picked], autoExpand: false }
+          : {}
+        : { missMatchIds: [...picked] };
+      let resp: InjurySaveResp;
+      if (existing) {
+        resp = await api<InjurySaveResp>(`/api/admin/injuries/${existing.id}`, {
+          method: "PUT",
+          body: { ...base, ...missPart },
+        });
+      } else if (eventId != null) {
+        resp = await api<InjurySaveResp>("/api/admin/injuries", {
+          method: "POST",
+          body: { eventId, ...base, ...missPart },
+        });
+      } else {
+        return "不知道要保存哪条登记，请关闭面板重开";
+      }
+      // 保存成功后以服务端返回的集合为新基线：父组件 reload 前再改备注，
+      // 不能把这次已保存的改动重复当成“用户刚改了集合”。
+      const savedIds = resp.misses.map((x) => x.matchId);
+      baselineRef.current = savedIds;
+      setPicked(new Set(savedIds));
       onSaved();
-      return existing
-        ? `${playerName} 的伤停登记已更新`
-        : `${playerName} 的伤停登记已建立（缺阵 ${picked.size} 场）`;
+      if (!existing) return `${playerName} 的伤停登记已建立（缺阵 ${picked.size} 场）`;
+      const suffix: string[] = [];
+      if (resp.reopened) suffix.push(COPY.heal.reopened);
+      if (resp.ignoredMissMatchIds) suffix.push(COPY.save.ignoredMiss);
+      return `${playerName} 的伤停登记已更新${suffix.length > 0 ? `；${suffix.join(" ")}` : ""}`;
     });
 
   const revoke = () =>
@@ -178,6 +216,9 @@ export function InjuryRegPanel({
           </div>
         </div>
       ))}
+      {existing != null && isHealed(existing) && collectionChanged && (
+        <p className="injury-hint">{COPY.heal.reopenWarn}</p>
+      )}
       {existing && (
         <span className="injury-reg-progress">
           已完赛 {existing.misses.filter((x) => x.status === "finished").length}/

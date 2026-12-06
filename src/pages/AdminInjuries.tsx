@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import type {
+  AdminInjuryMissDTO,
   InjuryCandidatesResp,
   InjuryConfigResp,
   InjuryEventCandidateDTO,
@@ -8,7 +9,9 @@ import type {
   InjuryListResp,
   InjuryRecalcResp,
   InjuryStatusDTO,
+  InjuryWindowBacklog,
 } from "../../shared/types";
+import { weekOfAbsoluteDay } from "../../shared/injuryCalendar";
 import { InjuryDrawer } from "../components/injury/InjuryDrawer";
 import { InjuryEventPicker } from "../components/injury/InjuryEventPicker";
 import { InjuryKpiRow } from "../components/injury/InjuryKpiRow";
@@ -17,17 +20,12 @@ import { InjuryRecalcDialog } from "../components/injury/InjuryRecalcDialog";
 import { InjuryRecordTable } from "../components/injury/InjuryRecordTable";
 import { COPY } from "../components/injury/injuryCopy";
 import {
-  computeAutoSelection,
-  currentWeekOf,
   drawerEventFromEvent,
   drawerEventFromInjury,
   filterInjuries,
-  isActive,
   missTitle,
   modeOf,
-  opponentOf,
-  returnWeekOf,
-  roundLabel,
+  pageDayOf,
   teamOptions,
   tournamentOptions,
   type DrawerSession,
@@ -40,6 +38,17 @@ interface RecalcState {
   injury: InjuryStatusDTO;
   added: string[];
   removed: string[];
+  skippedCount: number;
+  partial: boolean;
+  backlog: { live: number; finished: number } | null;
+  done: boolean;
+}
+
+function backlogOf(backlog: InjuryWindowBacklog | null | undefined) {
+  if (!backlog) return null;
+  const live = backlog.liveMatchIds.length;
+  const finished = backlog.finishedMatchIds.length;
+  return live + finished > 0 ? { live, finished } : null;
 }
 
 function errorText(error: unknown): string {
@@ -104,12 +113,21 @@ export function AdminInjuries() {
   const tournaments = useMemo(() => tournamentOptions(list), [list]);
   const teams = useMemo(() => teamOptions(list), [list]);
 
-  const activeCount = list.filter(isActive).length;
+  // lifecycle spec §11.3：伤停中只算 state==='active'（awaiting 已到复出日，不计入）。
+  const activeCount = list.filter((injury) => injury.state === "active").length;
   const autoCount = list.filter((injury) => modeOf(injury) === "auto").length;
-  const returnWeek = currentWeekOf(list) ?? 1;
-  const returningCount = list.filter(
-    (injury) => isActive(injury) && returnWeekOf(injury) === returnWeek,
-  ).length;
+  const pageDay = pageDayOf(list);
+  const returnWeek = pageDay != null ? weekOfAbsoluteDay(pageDay) : null;
+  const returningCount =
+    pageDay == null
+      ? 0
+      : list.filter(
+          (injury) =>
+            injury.state !== "healed" &&
+            injury.returnDay != null &&
+            injury.returnDay >= pageDay &&
+            injury.returnDay <= pageDay + 6,
+        ).length;
 
   const activeId = session?.injury?.id ?? null;
 
@@ -153,61 +171,107 @@ export function AdminInjuries() {
     await load("refresh");
   }
 
-  async function requestRecalc(injury: InjuryStatusDTO) {
-    setRecalcError(null);
+  function recalcLabels(
+    injury: InjuryStatusDTO,
+    misses: readonly AdminInjuryMissDTO[] | undefined,
+    candidates: readonly AdminInjuryMissDTO[] | undefined = undefined,
+  ) {
+    const byId = new Map<number, AdminInjuryMissDTO>();
+    for (const miss of injury.misses) byId.set(miss.matchId, miss);
+    for (const miss of misses ?? []) byId.set(miss.matchId, miss);
+    // dryRun 的新增场次还没写库，misses 里没有；用 candidates 补标签，避免弹窗显示 #id。
+    for (const cand of candidates ?? []) byId.set(cand.matchId, cand);
+    return (matchId: number) => {
+      const miss = byId.get(matchId);
+      return miss ? missTitle(miss) : `#${matchId}`;
+    };
+  }
+
+  async function loadRecalcCandidates(
+    injury: InjuryStatusDTO,
+    ids: readonly number[],
+  ): Promise<AdminInjuryMissDTO[]> {
+    if (ids.length === 0) return [];
     try {
       const resp = await api<InjuryCandidatesResp>(
         `/api/admin/injuries/candidates?eventId=${injury.eventId}`,
       );
-      const injuryDay =
-        resp.candidates.find((c) => c.matchId === injury.fromMatchId)?.dayIndex ??
-        (injury.returnDay != null && injury.outDays != null
-          ? injury.returnDay - injury.outDays
-          : null);
-      const nextIds = computeAutoSelection({
-        candidates: resp.candidates,
-        seasonId: injury.calendarSeasonId ?? 0,
-        eventMatchId: injury.fromMatchId,
-        injuryDay,
-        outDays: injury.outDays ?? null,
-      });
-      const current = new Set(injury.misses.map((m) => m.matchId));
-      const next = new Set(nextIds);
-      const label = (matchId: number) => {
-        const candidate = resp.candidates.find((c) => c.matchId === matchId);
-        if (candidate) {
-          return `${candidate.tournamentName} · ${roundLabel(
-            candidate.stageKind,
-            candidate.round,
-          )} vs ${opponentOf(candidate, injury.teamId) ?? "—"}`;
-        }
-        const miss = injury.misses.find((m) => m.matchId === matchId);
-        return miss ? missTitle(miss) : `#${matchId}`;
-      };
+      const wanted = new Set(ids);
+      return resp.candidates.filter((c) => wanted.has(c.matchId));
+    } catch {
+      return [];
+    }
+  }
+
+  function recalcErrorText(error: unknown): string {
+    if (error instanceof ApiError) {
+      if (error.code === "not_auto") return COPY.recalc.manual;
+      if (error.code === "out_days_missing") return COPY.stateMissingDuration;
+      if (error.code === "season_mapping_missing") return COPY.hints.seasonMappingMissing;
+      if (error.code === "kickoff_missing") return COPY.hints.kickoffMissing;
+    }
+    return errorText(error);
+  }
+
+  async function requestRecalc(injury: InjuryStatusDTO) {
+    if (recalcBusy) return;
+    setRecalcError(null);
+    setRecalcBusy(true);
+    try {
+      // lifecycle spec §11.5：先服务端 dryRun，不再拉 candidates 本地算 diff。
+      const resp = await api<InjuryRecalcResp>(
+        `/api/admin/injuries/${injury.id}/recalc`,
+        { method: "POST", body: { dryRun: true } },
+      );
+      const missing = resp.added.filter(
+        (id) => !injury.misses.some((m) => m.matchId === id) && !resp.misses.some((m) => m.matchId === id),
+      );
+      const candidates = await loadRecalcCandidates(injury, missing);
+      const labelOf = recalcLabels(injury, resp.misses, candidates);
       setRecalc({
         injury,
-        added: nextIds.filter((id) => !current.has(id)).map(label),
-        removed: [...current].filter((id) => !next.has(id)).map(label),
+        added: resp.added.map(labelOf),
+        removed: resp.removed.map(labelOf),
+        skippedCount: resp.skipped?.length ?? 0,
+        partial: resp.partial === true,
+        backlog: backlogOf(resp.windowBacklog),
+        done: false,
       });
     } catch (error) {
-      setToast(errorText(error));
+      setToast(recalcErrorText(error));
+    } finally {
+      setRecalcBusy(false);
     }
   }
 
   async function confirmRecalc() {
-    if (!recalc) return;
+    if (!recalc || recalcBusy) return;
     setRecalcBusy(true);
     setRecalcError(null);
     try {
-      await api<InjuryRecalcResp>(`/api/admin/injuries/${recalc.injury.id}/recalc`, {
-        method: "POST",
-        body: {},
-      });
-      setRecalc(null);
-      await afterMutation(COPY.toast.recalculated);
+      const resp = await api<InjuryRecalcResp>(
+        `/api/admin/injuries/${recalc.injury.id}/recalc`,
+        { method: "POST", body: {} },
+      );
+      const labelOf = recalcLabels(recalc.injury, resp.misses);
+      setRecalc((prev) =>
+        prev
+          ? {
+              ...prev,
+              added: resp.added.map(labelOf),
+              removed: resp.removed.map(labelOf),
+              skippedCount: resp.skipped?.length ?? 0,
+              partial: resp.partial === true,
+              backlog: backlogOf(resp.windowBacklog),
+              done: true,
+            }
+          : prev,
+      );
+      setSession(null);
+      setToast(COPY.toast.recalculatedDiff(resp.added.length, resp.removed.length));
+      await load("refresh");
     } catch (error) {
-      const manual = error instanceof ApiError && error.code === "not_auto";
-      setRecalcError(manual ? COPY.recalc.manual : errorText(error));
+      setRecalcError(recalcErrorText(error));
     } finally {
       setRecalcBusy(false);
     }
@@ -396,6 +460,7 @@ export function AdminInjuries() {
             void afterMutation(created ? COPY.toast.created : COPY.toast.saved)
           }
           onRevoked={() => void afterMutation(COPY.toast.revoked)}
+          onLifecycle={(message) => void afterMutation(message)}
           onClose={() => setSession(null)}
           onRecalcRequest={requestRecalc}
         />
@@ -405,6 +470,10 @@ export function AdminInjuries() {
         <InjuryRecalcDialog
           added={recalc.added}
           removed={recalc.removed}
+          skippedCount={recalc.skippedCount}
+          partial={recalc.partial}
+          backlog={recalc.backlog}
+          done={recalc.done}
           busy={recalcBusy}
           error={recalcError}
           onCancel={() => {
