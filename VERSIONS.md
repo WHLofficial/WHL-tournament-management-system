@@ -91,7 +91,9 @@
 
 | 81 | v5.17.0 | 伤病生命周期 2.0：缺阵日改从次日起算（`R=D+N+1`，窗口 `[D+1,D+N]`）；新增 `active/awaiting_schedule/healed` 状态、heal/unheal 快照恢复、自动伤愈与手动保护、赛程生成/改期/删除/归档触发重算、cron 兜底、回填脚本与集中管理页重算/补录交互；迁移 `0041_injury_lifecycle.sql`。另含 CPU Tail/DO 计算层探针。测试 99 文件 / **1360 通过（7 跳过）**，typecheck/build 通过 | minor：伤病生命周期行为与数据口径升级 |
 
-**当前版本：v5.17.0**
+| 82 | v5.17.1 | 伤病生命周期 cron 闸门只等待自动登记回填（`legacy_lifecycle=1 AND auto_expand=1`），手动登记缺 `out_days` 不再阻塞全局 sweep | patch：上线后回填收敛修正 |
+
+**当前版本：v5.17.1**
 
 
 ## 落地位置

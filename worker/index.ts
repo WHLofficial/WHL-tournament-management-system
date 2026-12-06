@@ -104,10 +104,11 @@ export default Object.assign(app, {
     ctx.waitUntil(recoverScheduleJobs(env));
     ctx.waitUntil(
       (async () => {
-        // §13.6 部署闸门：存量回填逐条归零前，cron 不得先按新口径重算。
+        // §13.6 部署闸门：存量自动登记回填归零前，cron 不得先按新口径重算。
+        // 手动登记（auto_expand=0）不参与 sweep，不因缺 out_days 阻塞全局 cron。
         try {
           const legacy = await env.DB.prepare(
-            "SELECT 1 AS x FROM injury WHERE legacy_lifecycle = 1 LIMIT 1",
+            "SELECT 1 AS x FROM injury WHERE legacy_lifecycle = 1 AND auto_expand = 1 LIMIT 1",
           ).first<{ x: number }>();
           if (legacy) {
             console.warn("injury_sweep_skipped_legacy_backfill_pending");
