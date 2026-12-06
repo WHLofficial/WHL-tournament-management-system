@@ -364,10 +364,9 @@ describe("积分榜重建：排序链", () => {
     expect(seen[0]).toContain("tid=8");
   });
 
-  it("DO 读模型缺失时回退现算并触发后台重建", async () => {
+  it("DO 读模型缺失时由 DO 重建并直接返回，不在 Worker 现算", async () => {
     const { env } = freshEnv();
     const seen: string[] = [];
-    let pending: Promise<unknown> | undefined;
     env.COMPUTE = {
       idFromName: (name: string) => name,
       get: () => ({
@@ -376,22 +375,21 @@ describe("积分榜重建：排序链", () => {
           if (url.includes("read=standings")) {
             return new Response(JSON.stringify({ error: "not_built" }), { status: 404 });
           }
-          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          return new Response(
+            JSON.stringify({ standings: [], rankZones: [], tiebreakers: ["rebuilt"] }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          );
         },
       }),
     } as never;
-    const execCtx = {
-      waitUntil: (p: Promise<unknown>) => {
-        pending = p;
-      },
-      passThroughOnException: () => {},
-    } as never;
+    const execCtx = { waitUntil: () => {}, passThroughOnException: () => {} } as never;
     const res = await app.request("/api/public/tournaments/8/standings", {}, env, execCtx);
     expect(res.status).toBe(200);
-    expect(res.headers.get("x-read-model")).toBe("live");
-    expect(Array.isArray(((await res.json()) as { standings: unknown[] }).standings)).toBe(true);
-    await pending;
-    expect(seen.some((u) => u.includes("rebuild=standings") && u.includes("tid=8"))).toBe(true);
+    expect(res.headers.get("x-read-model")).toBe("do-rebuild");
+    expect(((await res.json()) as { tiebreakers: string[] }).tiebreakers).toEqual(["rebuilt"]);
+    expect(
+      seen.some((u) => u.includes("rebuild=standings") && u.includes("tid=8") && u.includes("body=1"))
+    ).toBe(true);
   });
 
   it("只配 h2h 时，互相咬住的循环小圈回落到种子位", async () => {

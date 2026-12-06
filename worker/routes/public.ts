@@ -1406,7 +1406,8 @@ app.get("/tournaments/:id/standings", async (c) => {
   if (!Number.isFinite(id) || id <= 0) return c.json({ message: "赛事 ID 无效" }, 400);
 
   // 读模型：DO 里存的是完整响应体，这里只做一次 DO 读并原样返回。
-  // 缺失（首次/重建前）或 DO 不可用时回退现算，并在后台补建。
+  // 未命中（首次/重建前）时由 DO 现场重建并返回，Worker 不做重计算——
+  // 这样调用方 CPU 不会因为「冷读」又回到 10ms 以上。
   const compute = c.env.COMPUTE;
   if (compute) {
     try {
@@ -1422,11 +1423,37 @@ app.get("/tournaments/:id/standings", async (c) => {
           },
         });
       }
+      const built = await stub.fetch(
+        `https://compute.internal/rebuild?rebuild=standings&tid=${id}&body=1`
+      );
+      if (built.ok) {
+        return new Response(await built.text(), {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+            "x-read-model": "do-rebuild",
+          },
+        });
+      }
+      const detail = (await built.json().catch(() => null)) as { error?: string } | null;
+      if (detail?.error === "not_found") {
+        return c.json({ message: "赛事不存在或未发布" }, 404);
+      }
     } catch {
-      // DO 异常：走下面的现算回退
+      // DO 异常：返回可重试，不在 Worker 里现算
     }
+    return new Response(JSON.stringify({ message: "积分榜正在生成，请稍后重试" }), {
+      status: 503,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+        "retry-after": "1",
+      },
+    });
   }
 
+  // 无 COMPUTE（测试/本地）：回退现算
   const t = await c.env.DB.prepare(
     "SELECT id, config_json FROM tournament WHERE id = ? AND status != 'draft'"
   )
@@ -1439,17 +1466,6 @@ app.get("/tournaments/:id/standings", async (c) => {
     rankZones: parseRankZoneSettings(t.config_json),
     tiebreakers: tiebreakersFromConfigJson(t.config_json),
   });
-  if (compute) {
-    try {
-      const stub = compute.get(compute.idFromName(`standings:${id}`));
-      const p = stub
-        .fetch(`https://compute.internal/rebuild?rebuild=standings&tid=${id}`)
-        .catch(() => {});
-      c.executionCtx.waitUntil(p);
-    } catch {
-      // app.request 测试环境没有 executionCtx；补建失败不影响本次响应
-    }
-  }
   return new Response(body, {
     status: 200,
     headers: {

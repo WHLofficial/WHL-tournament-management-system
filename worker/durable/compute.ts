@@ -33,6 +33,7 @@ export class ComputeDO extends DurableObject<Bindings> {
     const build = url.searchParams.get("build");
     const rebuild = url.searchParams.get("rebuild");
     const read = url.searchParams.get("read");
+    const withBody = url.searchParams.get("body") === "1";
 
     // 公开读模型原型：把 /standings 的完整响应体构建好，存进 DO 本地 SQLite；
     // 公开路由只做「一次 DO 读 + 原样返回」，不解析/不重算。
@@ -54,6 +55,14 @@ export class ComputeDO extends DurableObject<Bindings> {
         });
         await this.ctx.storage.put(readKey("standings", tid), body);
         const wallMs = Math.round((performance.now() - started) * 10) / 10;
+        if (withBody) {
+          return new Response(body, {
+            headers: {
+              "content-type": "application/json; charset=utf-8",
+              "x-read-model": "do-rebuild",
+            },
+          });
+        }
         return Response.json({ ok: true, rebuild, tid, wallMs, jsonBytes: body.length });
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
