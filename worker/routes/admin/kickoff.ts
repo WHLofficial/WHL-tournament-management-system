@@ -8,6 +8,7 @@ import type { AppEnv } from "../../env";
 import { auditStmt } from "../../lib/audit";
 import { sha256Hex } from "../../lib/crypto";
 import { phaseForWeek, type Competition, type Stream } from "../../lib/kickoffCalendar";
+import { recalcInjuriesForMatches } from "../../lib/injuryTriggers";
 import {
   absHours,
   parseTime,
@@ -676,6 +677,10 @@ app.post("/:id/windows/:wid/schedule/commit", async (c) => {
   if ((businessResults[0]?.meta?.changes ?? 0) !== places.length) {
     return c.json({ message: "窗口内场次已被并发修改，请重新预览" }, 409);
   }
+  // 伤停触发（spec 2026-12-05 §9.1 #13）：排期落库后同请求重算这些场次的伤停窗口归属
+  await recalcInjuriesForMatches(c.env.DB, places.map((p) => p.matchId), "kickoff_commit", {
+    actorUserId: user.id,
+  });
   return c.json({ ok: true, count: places.length, conflicts, revision });
 });
 
@@ -750,6 +755,8 @@ app.delete("/:id/windows/:wid/schedule", async (c) => {
   if ((businessResults[0]?.meta?.changes ?? 0) !== ids.length) {
     return c.json({ message: "窗口内场次已被并发修改，请重新预览" }, 409);
   }
+  // 伤停触发（§9.1 #12）：清空开球时刻会让场次掉出窗口，重算受影响的自动登记
+  await recalcInjuriesForMatches(c.env.DB, ids, "kickoff_clear", { actorUserId: user.id });
   return c.json({ ok: true, cleared: ids.length, revision });
 });
 
@@ -917,6 +924,10 @@ app.post("/:id/windows/:wid/restore/:snapshotId", async (c) => {
   if ((businessResults[0]?.meta?.changes ?? 0) !== places.length) {
     return c.json({ message: "快照内场次已被并发修改，请重新回滚" }, 409);
   }
+  // 伤停触发（§9.1 #15）：回滚改写了整窗时刻，重算快照内场次的伤停窗口归属
+  await recalcInjuriesForMatches(c.env.DB, places.map((p) => p.matchId), "kickoff_restore", {
+    actorUserId: user.id,
+  });
   return c.json({ ok: true, restored: places.length, snapshotAt: snap.created_at, revision });
 });
 
@@ -1003,6 +1014,10 @@ app.patch("/:id/matches/:matchId/kickoff", async (c) => {
     } else {
       await c.env.DB.batch(clearStmts);
     }
+    // 清空开球时刻同样是窗口变化：伤停缺阵行必须同步收敛。
+    await recalcInjuriesForMatches(c.env.DB, [matchId], "kickoff_clear", {
+      actorUserId: user.id,
+    });
     return c.json({ ok: true, cleared: true, warnings: [], revision: clearedRevision });
   }
 
@@ -1110,6 +1125,8 @@ app.patch("/:id/matches/:matchId/kickoff", async (c) => {
   } else {
     await c.env.DB.batch(patchStmts);
   }
+  // 伤停触发（§9.1 #14）：单场改期可能把比赛移进/移出自动登记窗口
+  await recalcInjuriesForMatches(c.env.DB, [matchId], "kickoff_patch", { actorUserId: user.id });
   return c.json({ ok: true, warnings, revision: patchedRevision });
 });
 

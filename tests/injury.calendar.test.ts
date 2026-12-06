@@ -56,7 +56,7 @@ describe("虚拟赛历", () => {
     expect(formatReturnLabel(3, 8)).toBe("—");
   });
 
-  it("buildInjuryCalendar：R = D + N，窗口末尾次日复出", () => {
+  it("buildInjuryCalendar：R = D + N + 1，窗口末尾次日复出", () => {
     const cal = buildInjuryCalendar({
       seasonId: 9,
       seasonWeeks: 30,
@@ -69,9 +69,9 @@ describe("虚拟赛历", () => {
       injuryDay: 100,
       injuryWeek: 15,
       injuryDayOfWeek: 3,
-      returnDay: 102,
+      returnDay: 103,
       returnWeek: 15,
-      returnDayOfWeek: 5,
+      returnDayOfWeek: 6,
       seasonEndsAfterReturn: false,
     });
   });
@@ -84,9 +84,9 @@ describe("虚拟赛历", () => {
       kickoffDay: 7,
       outDays: 1,
     });
-    expect(crossWeek.returnDay).toBe(7);
+    expect(crossWeek.returnDay).toBe(8);
     expect(crossWeek.returnWeek).toBe(2);
-    expect(crossWeek.returnDayOfWeek).toBe(1);
+    expect(crossWeek.returnDayOfWeek).toBe(2);
 
     const beyond = buildInjuryCalendar({
       seasonId: 9,
@@ -95,7 +95,7 @@ describe("虚拟赛历", () => {
       kickoffDay: 7,
       outDays: 2,
     });
-    expect(beyond.returnDay).toBe(141);
+    expect(beyond.returnDay).toBe(142);
     expect(beyond.returnWeek).toBe(21);
     expect(beyond.seasonEndsAfterReturn).toBe(true);
   });
@@ -106,7 +106,7 @@ describe("虚拟赛历", () => {
       seasonWeeks: 3,
       kickoffWeek: 3,
       kickoffDay: 1,
-      outDays: 6,
+      outDays: 5,
     });
     expect(inside.returnDay).toBe(20);
     expect(inside.seasonEndsAfterReturn).toBe(false);
@@ -116,10 +116,28 @@ describe("虚拟赛历", () => {
       seasonWeeks: 3,
       kickoffWeek: 3,
       kickoffDay: 1,
-      outDays: 7,
+      outDays: 6,
     });
     expect(atEnd.returnDay).toBe(21);
     expect(atEnd.seasonEndsAfterReturn).toBe(true);
+  });
+
+  it("不变量 1：R = D + N + 1 且窗口 = [D+1, R-1]（防回退到 D+N）", () => {
+    for (const outDays of [1, 2, 7, 14, 53]) {
+      for (const kickoffDay of [1, 3, 7]) {
+        const cal = buildInjuryCalendar({
+          seasonId: 1,
+          seasonWeeks: 30,
+          kickoffWeek: 5,
+          kickoffDay,
+          outDays,
+        });
+        expect(cal.returnDay).toBe(cal.injuryDay + outDays + 1);
+        // 窗口末端 = R - 1 = D + N，D 当天永不在窗口内。
+        expect(cal.returnDay - 1).toBe(cal.injuryDay + outDays);
+        expect(cal.returnDay).toBeGreaterThan(cal.injuryDay + 1);
+      }
+    }
   });
 
   it("非法输入抛 RangeError（周 < 1、日越界、outDays < 1）", () => {
@@ -174,15 +192,43 @@ describe("selectInjuryMisses", () => {
     expect(picked.some((m) => m.status === "finished")).toBe(true);
   });
 
-  it("out_days = 1（R = D+1）不产生任何缺阵", () => {
+  it("out_days = 1：只覆盖 D+1 一场，D+2（= R）已复出", () => {
     const picked = selectInjuryMisses({
-      candidates: [candidate({ matchId: 2, kickoffWeek: 2, kickoffDay: 2 })],
+      candidates: [
+        candidate({ matchId: 2, kickoffWeek: 2, kickoffDay: 2 }), // D+1：缺阵
+        candidate({ matchId: 3, kickoffWeek: 2, kickoffDay: 3 }), // R：已复出
+      ],
       eventMatchId: 1,
       seasonId: 9,
       injuryDay: absoluteDay(2, 1),
-      returnDay: absoluteDay(2, 1) + 1,
+      returnDay: absoluteDay(2, 1) + 2,
     });
-    expect(picked).toEqual([]);
+    expect(picked.map((m) => m.matchId)).toEqual([2]);
+  });
+
+  it("窗口逐日覆盖 [D+1, D+N]，D 与 R 当日均不在窗口", () => {
+    for (const outDays of [1, 2, 5]) {
+      const injuryDay = absoluteDay(4, 2);
+      const returnDay = injuryDay + outDays + 1;
+      const rows = Array.from({ length: outDays + 3 }, (_, offset) => {
+        const day = injuryDay + offset;
+        return candidate({
+          matchId: 100 + offset,
+          kickoffWeek: weekOfAbsoluteDay(day),
+          kickoffDay: dayOfWeekOfAbsoluteDay(day),
+        });
+      });
+      const picked = selectInjuryMisses({
+        candidates: rows,
+        eventMatchId: 999,
+        seasonId: 9,
+        injuryDay,
+        returnDay,
+      });
+      expect(picked.map((m) => m.dayIndex)).toEqual(
+        Array.from({ length: outDays }, (_, i) => injuryDay + i + 1),
+      );
+    }
   });
 });
 

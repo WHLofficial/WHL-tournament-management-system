@@ -25,6 +25,7 @@ import {
   runStageRebuildGuard,
 } from "../../lib/rebuild-guard";
 import { auditStmt } from "../../lib/audit";
+import { recalcInjuriesForTournament } from "../../lib/injuryTriggers";
 import { buildStats } from "../../lib/topstats";
 import {
   getSuspensionConfig,
@@ -684,6 +685,11 @@ app.post("/:id/transition", async (c) => {
       ).bind(id, JSON.stringify(payload)),
       c.env.DB.prepare("UPDATE tournament SET status = 'archived' WHERE id = ? AND status = 'running'").bind(id),
     ]);
+    // 伤停触发（spec 2026-12-05 §9.1 #18）：赛事归档是可结案信号，重算该赛事球队的自动登记；
+    // 失败只记日志，不回滚归档（§9.4）。
+    await recalcInjuriesForTournament(c.env.DB, id, "tournament_archive", {
+      actorUserId: c.get("user")?.id ?? null,
+    });
     return c.json({ ok: true });
   }
 

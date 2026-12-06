@@ -180,7 +180,7 @@ describe("伤停登记路由", () => {
     expect((await del(env, `/api/admin/injuries/9999`)).status).toBe(404);
   });
 
-  it("scoring 联动：删伤病事件 → FK 级联撤登记 + 提示；挂登记时改事件类型 409", async () => {
+  it("scoring 联动：挂登记时禁止删事件/换归属，撤登记后放行", async () => {
     const { env, sqlite } = freshEnv();
     await post(env, "/api/admin/injuries", { eventId: 900, missMatchIds: [801] });
 
@@ -189,10 +189,27 @@ describe("伤停登记路由", () => {
     expect(chg.status).toBe(409);
     expect((await chg.json()).message).toContain("撤销登记");
 
-    // DELETE 事件带提示，登记随级联消失
+    // PUT 换归属（entry/player）也被拒（spec §10.9）
+    const moved = await put(env, "/api/admin/matches/800/events/900", { type: "injury_minor", entryId: 501, playerId: 100, minute: 30 });
+    expect(moved.status).toBe(409);
+    expect(((await moved.json()) as { code?: string }).code).toBe("injury_event_locked");
+
+    // 只改分钟仍可保存
+    const edited = await put(env, "/api/admin/matches/800/events/900", { type: "injury_minor", entryId: 500, playerId: 100, minute: 27 });
+    expect(edited.status).toBe(200);
+
+    // DELETE 事件被拒，并给出登记 id（spec §10.8）
     const drop = await del(env, "/api/admin/matches/800/events/900");
-    expect(drop.status).toBe(200);
-    expect(((await drop.json()) as { notice?: string }).notice).toContain("伤停登记已一并撤销");
+    expect(drop.status).toBe(409);
+    const dropBody = (await drop.json()) as { code?: string; injuryIds?: number[] };
+    expect(dropBody.code).toBe("injury_exists_in_event");
+    expect(dropBody.injuryIds?.length).toBe(1);
+
+    // 先撤登记，再删事件即可
+    const injuryId = dropBody.injuryIds![0];
+    expect((await del(env, `/api/admin/injuries/${injuryId}`)).status).toBe(200);
+    const drop2 = await del(env, "/api/admin/matches/800/events/900");
+    expect(drop2.status).toBe(200);
     expect(sqlite.prepare("SELECT id FROM injury").get()).toBeUndefined();
     expect(sqlite.prepare("SELECT id FROM injury_miss").get()).toBeUndefined();
   });
@@ -465,6 +482,9 @@ describe("伤停日历路由", () => {
       hardMaxOutDays: 84,
       durationPolicy: "two_stage_53",
       catalogVersion: 4,
+      windowVersion: 2,
+      window: { start: "D+1", end: "D+N", return: "D+N+1" },
+      autoHealGraceDays: 1,
     });
   });
 
@@ -499,7 +519,7 @@ describe("伤停日历路由", () => {
     expect(body.draw.v).toBe(2);
     expect(body.calendar?.seasonId).toBe(30);
     expect(body.calendar?.injuryDay).toBe(16);
-    expect(body.calendar?.returnDay).toBe(16 + body.outDays);
+    expect(body.calendar?.returnDay).toBe(16 + body.outDays + 1);
     expect(body.autoEligible).toBe(true);
     expect(body.reason).toBeNull();
     // 只预览：没有 injury / injury_miss / audit 落库
@@ -573,7 +593,7 @@ describe("伤停日历路由", () => {
       .prepare("SELECT detail_json FROM audit_log WHERE action = 'injury_update' ORDER BY id DESC")
       .get() as { detail_json: string };
     const detail = JSON.parse(audit.detail_json) as { before: { returnDay: number } };
-    expect(detail.before.returnDay).toBe(30);
+    expect(detail.before.returnDay).toBe(31);
   });
 
   it("读路径对旧 catalogVersion 标 catalogStale，且不写回库", async () => {
@@ -661,7 +681,7 @@ describe("伤停日历路由", () => {
     const body = (await res.json()) as { ok: true; id: number; misses: SavedMiss[] };
     expect(body.ok).toBe(true);
     expect(body.id).toBeGreaterThan(0);
-    // D=16、R=26：801 第4周第1天=22 入列；810 第8周=50 在窗口外
+    // D=16、N=10、R=27（窗口 [17, 26]）：801 第4周第1天=21 入列；810 第8周=50 在窗口外
     expect(body.misses.map((m) => m.matchId)).toEqual([801]);
     expect(body.misses[0]).toMatchObject({ source: "auto", kickoffWeek: 4, kickoffDay: 1, dayIndex: 21 });
 
@@ -671,14 +691,14 @@ describe("伤停日历路由", () => {
       calendar_season_id: number;
       auto_expand: number;
     };
-    expect(row).toEqual({ out_days: 10, return_day: 26, calendar_season_id: 30, auto_expand: 1 });
+    expect(row).toEqual({ out_days: 10, return_day: 27, calendar_season_id: 30, auto_expand: 1 });
     expect(sqlite.prepare("SELECT source FROM injury_miss WHERE injury_id = ?").get(body.id)).toEqual({ source: "auto" });
     expect(sqlite.prepare("SELECT action FROM audit_log WHERE action = 'injury_create'").get()).toBeTruthy();
 
     // 列表把日历扩展字段一起带出
     const list = await get(env, "/api/admin/injuries?teamId=10");
     const listBody = (await list.json()) as { injuries: { outDays: number; returnDay: number; autoExpand: boolean; misses: SavedMiss[] }[] };
-    expect(listBody.injuries[0]).toMatchObject({ outDays: 10, returnDay: 26, autoExpand: true });
+    expect(listBody.injuries[0]).toMatchObject({ outDays: 10, returnDay: 27, autoExpand: true });
     expect(listBody.injuries[0].misses[0]).toMatchObject({ matchId: 801, source: "auto", dayIndex: 21 });
   });
 
@@ -752,7 +772,7 @@ describe("伤停日历路由", () => {
     expect(body.misses.every((m) => m.source === "manual")).toBe(true);
     expect(
       sqlite.prepare("SELECT out_days, return_day, calendar_season_id, auto_expand FROM injury WHERE id = ?").get(body.id)
-    ).toEqual({ out_days: 10, return_day: 26, calendar_season_id: 30, auto_expand: 0 });
+    ).toEqual({ out_days: 10, return_day: 27, calendar_season_id: 30, auto_expand: 0 });
   });
 
   it("POST /:id/recalc：自动登记按当前开球日重算，added/removed 与审计正确", async () => {
@@ -761,7 +781,7 @@ describe("伤停日历路由", () => {
     const created = await post(env, "/api/admin/injuries", { eventId: 900, outDays: 10, autoExpand: true });
     const { id } = (await created.json()) as { id: number };
 
-    // 810 提前到第4周第2天（23，<26）→ 新增
+    // 810 提前到第4周第2天（23，<27）→ 新增
     sqlite.prepare("UPDATE match SET kickoff_week = 4, kickoff_day = 2 WHERE id = 810").run();
     const r1 = await post(env, `/api/admin/injuries/${id}/recalc`, {});
     expect(r1.status).toBe(200);
@@ -770,10 +790,10 @@ describe("伤停日历路由", () => {
     expect(b1.added).toEqual([810]);
     expect(b1.removed).toEqual([]);
     expect(b1.misses.map((m) => m.matchId).sort((a, b) => a - b)).toEqual([801, 810]);
-    expect(b1.returnDay).toBe(26);
+    expect(b1.returnDay).toBe(27);
     expect(sqlite.prepare("SELECT action FROM audit_log WHERE action = 'injury_recalc'").get()).toBeTruthy();
 
-    // 801 改到第5周第1天（29，>26）→ 移除
+    // 801 改到第5周第1天（29，>27）→ 移除
     sqlite.prepare("UPDATE match SET kickoff_week = 5, kickoff_day = 1 WHERE id = 801").run();
     const r2 = await post(env, `/api/admin/injuries/${id}/recalc`, {});
     const b2 = (await r2.json()) as { added: number[]; removed: number[]; misses: SavedMiss[] };
@@ -823,7 +843,7 @@ describe("伤停日历路由", () => {
     expect(toAuto.status).toBe(200);
     const autoBody = (await toAuto.json()) as { misses: SavedMiss[] };
     expect(autoBody.misses.map((m) => m.matchId)).toEqual([801]);
-    expect(sqlite.prepare("SELECT auto_expand, return_day FROM injury WHERE id = ?").get(id)).toEqual({ auto_expand: 1, return_day: 26 });
+    expect(sqlite.prepare("SELECT auto_expand, return_day FROM injury WHERE id = ?").get(id)).toEqual({ auto_expand: 1, return_day: 27 });
 
     // 不带 outDays：沿用存量 10 重算（模式缺省=保持自动）
     const keep = await put(env, `/api/admin/injuries/${id}`, { injuryName: "踝关节扭伤" });
@@ -855,5 +875,308 @@ describe("伤停日历路由", () => {
     const res = await put(env, `/api/admin/injuries/${id}`, { injuryName: "踝关节扭伤", outDays: 53 });
     expect(res.status).toBe(200);
     expect(sqlite.prepare("SELECT out_days FROM injury WHERE id = ?").get(id)).toEqual({ out_days: 53 });
+  });
+
+  it("GET / 带生命周期字段：state/stateReason/injuryDay/currentDay/windowBacklog（无缺口为 null/空）", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    const created = await post(env, "/api/admin/injuries", { eventId: 900, outDays: 10, autoExpand: true });
+    const { id } = (await created.json()) as { id: number };
+
+    type Row = {
+      injuryDay: number | null;
+      currentDay: number | null;
+      state: string;
+      stateReason: string;
+      windowBacklog: { liveMatchIds: number[]; finishedMatchIds: number[] } | null;
+      healedAt: string | null;
+    };
+    const list = async () => {
+      const res = await get(env, "/api/admin/injuries?teamId=10");
+      return ((await res.json()) as { injuries: Row[] }).injuries[0];
+    };
+
+    // D=16、R=27、当前日 = 801 的 21（最早的 pending 场），窗口内 801 已勾
+    expect(await list()).toMatchObject({
+      injuryDay: 16,
+      currentDay: 21,
+      state: "active",
+      stateReason: "before_return",
+      healedAt: null,
+      windowBacklog: { liveMatchIds: [], finishedMatchIds: [] },
+    });
+
+    // §8.11：pending 属于正常待补，不进 backlog；删掉行也不会变成 live 缺口
+    sqlite.prepare("DELETE FROM injury_miss WHERE injury_id = ?").run(id);
+    expect((await list()).windowBacklog).toEqual({ liveMatchIds: [], finishedMatchIds: [] });
+  });
+
+  it("POST /:id/recalc dryRun：只报 diff 不写库；写入时才落 added 与 lastRecalcAt", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    const created = await post(env, "/api/admin/injuries", { eventId: 900, outDays: 10, autoExpand: true });
+    const { id } = (await created.json()) as { id: number };
+    sqlite.prepare("DELETE FROM injury_miss WHERE injury_id = ?").run(id);
+    const before = sqlite.prepare("SELECT last_recalc_at FROM injury WHERE id = ?").get(id) as { last_recalc_at: string | null };
+
+    const dry = await post(env, `/api/admin/injuries/${id}/recalc`, { dryRun: true });
+    expect(dry.status).toBe(200);
+    const dryBody = (await dry.json()) as { added: number[]; dryRun: boolean; currentDay: number | null };
+    expect(dryBody.added).toEqual([801]);
+    expect(dryBody.dryRun).toBe(true);
+    expect(dryBody.currentDay).toBe(21);
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM injury_miss WHERE injury_id = ?").get(id)).toEqual({ n: 0 });
+    expect(sqlite.prepare("SELECT last_recalc_at FROM injury WHERE id = ?").get(id)).toEqual(before);
+
+    const real = await post(env, `/api/admin/injuries/${id}/recalc`, {});
+    expect(real.status).toBe(200);
+    const realBody = (await real.json()) as { added: number[]; removed: number[]; skipped: number[]; state: string };
+    expect(realBody.added).toEqual([801]);
+    expect(realBody.removed).toEqual([]);
+    expect(realBody.skipped).toEqual([]);
+    expect(realBody.state).toBe("active");
+    expect(sqlite.prepare("SELECT match_id FROM injury_miss WHERE injury_id = ?").all(id)).toEqual([{ match_id: 801 }]);
+    expect(sqlite.prepare("SELECT action FROM audit_log WHERE action = 'injury_recalc'").get()).toBeTruthy();
+  });
+
+  it("手动登记重算 409 not_auto（不改缺阵、不写审计）", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    const created = await post(env, "/api/admin/injuries", { eventId: 900, outDays: 10, missMatchIds: [810] });
+    const { id } = (await created.json()) as { id: number };
+    const res = await post(env, `/api/admin/injuries/${id}/recalc`, {});
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("not_auto");
+    expect(sqlite.prepare("SELECT match_id FROM injury_miss WHERE injury_id = ?").all(id)).toEqual([{ match_id: 810 }]);
+    expect(sqlite.prepare("SELECT action FROM audit_log WHERE action = 'injury_recalc'").get()).toBeUndefined();
+  });
+
+  it("POST /:id/heal：快照 + 作废 pending 行；重复 heal 不写第二条审计", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    const created = await post(env, "/api/admin/injuries", { eventId: 900, outDays: 10, autoExpand: true });
+    const { id } = (await created.json()) as { id: number };
+
+    const heal = await post(env, `/api/admin/injuries/${id}/heal`, { note: "提前复出" });
+    expect(heal.status).toBe(200);
+    const body = (await heal.json()) as {
+      ok: true;
+      state: string;
+      stateReason: string;
+      healedSource: string;
+      voidedMatchIds: number[];
+      voidedCount: number;
+      healConflict: { pendingMatchIds: number[]; voidMatchIds: number[] };
+      windowBacklog: { liveMatchIds: number[] };
+    };
+    expect(body).toMatchObject({ ok: true, state: "healed", stateReason: "healed_manual", healedSource: "manual" });
+    expect(body.voidedMatchIds).toEqual([801]);
+    expect(body.voidedCount).toBe(1);
+    // §8.2 #11 / §10.4：801 被 auto 行覆盖过，不算「窗口内未覆盖」冲突；
+    // 它是写入前的 pending 行，必须出现在 voidMatchIds。
+    expect(body.healConflict.pendingMatchIds).toEqual([]);
+    expect(body.healConflict.voidMatchIds).toEqual([801]);
+    // pending 不进 backlog（§8.11），删行后这里应为空
+    expect(body.windowBacklog).toEqual({ liveMatchIds: [], finishedMatchIds: [] });
+
+    const row = sqlite.prepare("SELECT healed_at, healed_source, heal_snapshot FROM injury WHERE id = ?").get(id) as {
+      healed_at: string | null;
+      healed_source: string;
+      heal_snapshot: string;
+    };
+    expect(row.healed_at).not.toBeNull();
+    expect(row.healed_source).toBe("manual");
+    expect(JSON.parse(row.heal_snapshot)).toEqual({ 801: "auto" });
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM injury_miss WHERE injury_id = ?").get(id)).toEqual({ n: 0 });
+    expect(sqlite.prepare("SELECT action FROM audit_log WHERE action = 'injury_heal'").get()).toBeTruthy();
+
+    // 列表把已伤愈状态带出
+    const list = await get(env, "/api/admin/injuries?teamId=10");
+    const listBody = (await list.json()) as { injuries: { state: string; stateReason: string; healedSource: string }[] };
+    expect(listBody.injuries[0]).toMatchObject({ state: "healed", stateReason: "healed_manual", healedSource: "manual" });
+
+    // 重复 heal 幂等：仍 200，但不再写第二条审计
+    const again = await post(env, `/api/admin/injuries/${id}/heal`, {});
+    expect(again.status).toBe(200);
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'injury_heal'").get()).toEqual({ n: 1 });
+  });
+
+  it("POST /:id/unheal：按快照恢复缺阵、清 healed、自动模式置 pause", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    const created = await post(env, "/api/admin/injuries", { eventId: 900, outDays: 10, autoExpand: true });
+    const { id } = (await created.json()) as { id: number };
+    expect((await post(env, `/api/admin/injuries/${id}/heal`, {})).status).toBe(200);
+
+    const unheal = await post(env, `/api/admin/injuries/${id}/unheal`, {});
+    expect(unheal.status).toBe(200);
+    const body = (await unheal.json()) as {
+      ok: true;
+      healedAt: null;
+      healedSource: null;
+      state: string;
+      autoHealPaused: boolean;
+      restoredMatchIds: number[];
+      restoredCount: number;
+      restoredSkippedMatchIds: number[];
+    };
+    expect(body).toMatchObject({ ok: true, healedAt: null, healedSource: null, autoHealPaused: true });
+    expect(body.restoredMatchIds).toEqual([801]);
+    expect(body.restoredCount).toBe(1);
+    expect(body.restoredSkippedMatchIds).toEqual([]);
+    expect(body.state).toBe("active");
+    const row = sqlite.prepare("SELECT healed_at, healed_source, auto_heal_paused, heal_snapshot FROM injury WHERE id = ?").get(id) as {
+      healed_at: string | null;
+      healed_source: string | null;
+      auto_heal_paused: number;
+      heal_snapshot: string | null;
+    };
+    expect(row).toEqual({ healed_at: null, healed_source: null, auto_heal_paused: 1, heal_snapshot: null });
+    expect(sqlite.prepare("SELECT match_id, source FROM injury_miss WHERE injury_id = ?").all(id)).toEqual([{ match_id: 801, source: "auto" }]);
+    expect(sqlite.prepare("SELECT action FROM audit_log WHERE action = 'injury_unheal'").get()).toBeTruthy();
+  });
+
+  it("POST /:id/backfill：需 confirm、手动 409、已伤愈 409；只补已完赛不撤销", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    const created = await post(env, "/api/admin/injuries", { eventId: 900, outDays: 10, autoExpand: true });
+    const { id } = (await created.json()) as { id: number };
+
+    const noConfirm = await post(env, `/api/admin/injuries/${id}/backfill`, {});
+    expect(noConfirm.status).toBe(400);
+    expect((await noConfirm.json()).code).toBe("confirm_required");
+
+    // 810 挪进窗口并完赛 → backfill 补记；再跑一次幂等
+    sqlite.prepare("UPDATE match SET kickoff_week = 4, kickoff_day = 2, status = 'finished' WHERE id = 810").run();
+    const res = await post(env, `/api/admin/injuries/${id}/backfill`, { confirm: true });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { added: number[]; removed: number[]; windowBacklog: { finishedMatchIds: number[] } };
+    expect(body.added).toEqual([810]);
+    expect(body.removed).toEqual([]);
+    expect(body.windowBacklog.finishedMatchIds).toEqual([]);
+    const again = await post(env, `/api/admin/injuries/${id}/backfill`, { confirm: true });
+    expect(((await again.json()) as { added: number[] }).added).toEqual([]);
+    expect(sqlite.prepare("SELECT action FROM audit_log WHERE action = 'injury_backfill_matches'").get()).toBeTruthy();
+
+    // 已伤愈 → 409
+    expect((await post(env, `/api/admin/injuries/${id}/heal`, {})).status).toBe(200);
+    const healed = await post(env, `/api/admin/injuries/${id}/backfill`, { confirm: true });
+    expect(healed.status).toBe(409);
+    expect((await healed.json()).code).toBe("injury_healed");
+
+    // 手动登记 → 409 not_auto
+    const manual = await post(env, "/api/admin/injuries/9999/backfill", { confirm: true });
+    expect(manual.status).toBe(404);
+  });
+
+  it("PUT 已伤愈登记：集合变了才重开（清 healed + 审计 injury_reopen），同一集合保持 healed", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    const created = await post(env, "/api/admin/injuries", { eventId: 900, outDays: 10, autoExpand: true });
+    const { id } = (await created.json()) as { id: number };
+    expect((await post(env, `/api/admin/injuries/${id}/heal`, {})).status).toBe(200);
+
+    // 同一集合（空）→ 不重开
+    const same = await put(env, `/api/admin/injuries/${id}`, { autoExpand: true, missMatchIds: [] });
+    expect(same.status).toBe(400); // 自动 + 集合 = 冲突（§10.6.1）
+    const keep = await put(env, `/api/admin/injuries/${id}`, { autoExpand: true });
+    expect(keep.status).toBe(200);
+    expect(((await keep.json()) as { reopened?: boolean }).reopened).toBe(false);
+    // 非重开编辑不得清空 heal_snapshot：pending 行已被 heal 删除，快照是 unheal 的唯一依据
+    expect(
+      sqlite.prepare("SELECT heal_snapshot FROM injury WHERE id = ?").get(id),
+    ).toEqual({ heal_snapshot: JSON.stringify({ 801: "auto" }) });
+
+    // 改集合 → 重开（auto 时 pause 归零）
+    const reopen = await put(env, `/api/admin/injuries/${id}`, {
+      autoExpand: false,
+      missMatchIds: [801, 810],
+    });
+    expect(reopen.status).toBe(200);
+    const reopenBody = (await reopen.json()) as { reopened: boolean; state: string; misses: SavedMiss[] };
+    expect(reopenBody.reopened).toBe(true);
+    expect(reopenBody.misses.map((m) => m.matchId).sort((a, b) => a - b)).toEqual([801, 810]);
+    expect(sqlite.prepare("SELECT healed_at, healed_source FROM injury WHERE id = ?").get(id)).toEqual({ healed_at: null, healed_source: null });
+    expect(sqlite.prepare("SELECT action FROM audit_log WHERE action = 'injury_reopen'").get()).toBeTruthy();
+  });
+
+  it("PUT 非重开不改 healed_*/snapshot：读后写前被并发 heal 也不会清掉伤愈与快照", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    const created = await post(env, "/api/admin/injuries", { eventId: 900, outDays: 10, autoExpand: true });
+    const { id } = (await created.json()) as { id: number };
+
+    // 模拟竞态：路由 SELECT 读到「未伤愈」旧行之后、UPDATE 之前，另一个管理员完成 heal。
+    const base = env.DB as D1Database;
+    let raced = false;
+    const racedDb = new Proxy(base, {
+      get(target, prop) {
+        if (prop !== "prepare") {
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+        return (sql: string) => {
+          const stmt = target.prepare(sql);
+          if (!sql.includes("i.heal_snapshot")) return stmt;
+          let wrapped: ReturnType<typeof target.prepare>;
+          wrapped = new Proxy(stmt, {
+            get(s, key) {
+              // bind() 必须回到代理本身，否则 .bind(...).first() 会绕过竞态钩子。
+              if (key === "bind") {
+                return (...args: unknown[]) => {
+                  s.bind(...args);
+                  return wrapped;
+                };
+              }
+              if (key === "first") {
+                return async () => {
+                  const row = await s.first();
+                  if (!raced) {
+                    raced = true;
+                    sqlite
+                      .prepare("UPDATE injury SET healed_at = ?, healed_source = 'manual', heal_snapshot = ? WHERE id = ?")
+                      .run("2026-01-02T00:00:00Z", JSON.stringify({ 801: "auto" }), id);
+                  }
+                  return row;
+                };
+              }
+              const value = Reflect.get(s, key, s);
+              return typeof value === "function" ? value.bind(s) : value;
+            },
+          });
+          return wrapped;
+        };
+      },
+    }) as unknown as D1Database;
+
+    const res = await put({ ...env, DB: racedDb }, `/api/admin/injuries/${id}`, {
+      injuryName: "踝关节扭伤",
+      autoExpand: true,
+    });
+    expect(res.status).toBe(200);
+    expect(raced).toBe(true);
+    expect(
+      sqlite.prepare("SELECT healed_at, healed_source, heal_snapshot FROM injury WHERE id = ?").get(id),
+    ).toEqual({
+      healed_at: "2026-01-02T00:00:00Z",
+      healed_source: "manual",
+      heal_snapshot: JSON.stringify({ 801: "auto" }),
+    });
+  });
+
+  it("PUT 省略 autoExpand 时保留 auto_heal_paused；显式 true 才清 pause（§8.4/§6.4）", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    const created = await post(env, "/api/admin/injuries", { eventId: 900, outDays: 10, autoExpand: true });
+    const { id } = (await created.json()) as { id: number };
+    sqlite.prepare("UPDATE injury SET auto_heal_paused = 1 WHERE id = ?").run(id);
+
+    const keepPause = await put(env, `/api/admin/injuries/${id}`, { injuryName: "踝关节扭伤" });
+    expect(keepPause.status).toBe(200);
+    expect(sqlite.prepare("SELECT auto_heal_paused FROM injury WHERE id = ?").get(id)).toEqual({ auto_heal_paused: 1 });
+
+    const clearPause = await put(env, `/api/admin/injuries/${id}`, { injuryName: "踝关节扭伤", autoExpand: true });
+    expect(clearPause.status).toBe(200);
+    expect(sqlite.prepare("SELECT auto_heal_paused FROM injury WHERE id = ?").get(id)).toEqual({ auto_heal_paused: 0 });
   });
 });

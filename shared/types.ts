@@ -209,11 +209,23 @@ export interface InjuryStatusDTO {
   recoverPercent: number; // 伤愈进度 = 已打完的缺阵场 / 总勾选缺阵场
   // 以下为伤停日历扩展字段（spec §7.5）：管理端新接口返回；旧接口/旧记录可缺省，读取按 ?? null 处理。
   outDays?: number | null; // 伤停天数；null = 未登记天数（手动模式）
-  returnDay?: number | null; // 复出日 absoluteDay（当天可出场）
+  returnDay?: number | null; // 复出日 absoluteDay = D + out_days + 1（当天可出场）
+  injuryDay?: number | null; // 受伤日 absoluteDay D；旧接口缺省，客户端按 returnDay/outDays 反推
   calendarSeasonId?: number | null; // 解析伤停窗口时用的赛季（防止跨赛季复用）
   autoExpand?: boolean; // true = 缺阵比赛按日历自动展开
   randomSource?: InjuryRandomSource | null; // 本次抽选实际使用的随机源
   draw?: InjuryDrawV2 | null; // 抽名/抽时长审计元数据；不含 secret
+  // 生命周期（spec 2026-12-05 §7.3）：阶段 4 起由管理端接口填充；旧接口缺省，读取按 ?? null 容错。
+  state?: InjuryLifecycleState;
+  stateReason?: InjuryStateReason;
+  healedAt?: string | null;
+  healedSource?: "auto" | "manual" | null;
+  autoHealPaused?: boolean;
+  lastRecalcAt?: string | null;
+  lastRecalcDiff?: InjuryRecalcDiff | null;
+  currentDay?: number | null; // 该队该赛季的当前日（spec §4）
+  healConflict?: InjuryHealConflict | null; // 仅 healed_source='manual'
+  windowBacklog?: InjuryWindowBacklog | null; // 窗口内未记录的 live/finished；无 R/无赛季为 null
 }
 
 export interface InjuryListResp {
@@ -232,7 +244,7 @@ export interface InjuryCandidatesResp {
   candidates: InjuryMissCandidateDTO[];
 }
 
-// 伤停日历：absoluteDay = (week-1)*7 + (day-1)，1 基；复出日 returnDay 当天可出场。
+// 伤停日历：absoluteDay = (week-1)*7 + (day-1)，1 基；窗口 [D+1, D+N]，复出日 returnDay = D+N+1 当天可出场。
 export interface InjuryCalendarDTO {
   seasonId: number;
   injuryDay: number;
@@ -270,6 +282,18 @@ export interface InjuryConfigResp {
   hardMaxOutDays: 84;
   durationPolicy: InjuryDurationPolicy;
   catalogVersion: number;
+  /** 窗口口径版本：2 = [D+1, D+N]、R = D+N+1；旧服务端缺省按 1（旧口径）。 */
+  windowVersion?: 1 | 2;
+  /** 窗口口径文案（spec §10.1）：版本 2 起给出，供前端展示与自检。 */
+  window?: InjuryWindowConfig;
+  /** 自动伤愈宽限天数（spec §6.5）：currentDay == R 仍等待，> R 才结案。 */
+  autoHealGraceDays?: number;
+}
+
+export interface InjuryWindowConfig {
+  start: "D+1";
+  end: "D+N";
+  return: "D+N+1";
 }
 
 // POST /api/admin/injuries、PUT /api/admin/injuries/:id 的响应
@@ -277,15 +301,315 @@ export interface InjurySaveResp {
   ok: true;
   id: number;
   misses: AdminInjuryMissDTO[];
+  /** 保存后的派生状态（spec §7.3/§10.6.1）。 */
+  state?: InjuryLifecycleState;
+  stateReason?: InjuryStateReason;
+  /** 本次保存是否清掉了 healed_at / healed_source（管理员改了缺阵集合）。 */
+  reopened?: boolean;
+  /** auto 记录省略 autoExpand 却带了 missMatchIds：集合被忽略。 */
+  ignoredMissMatchIds?: boolean;
+  /** 保存后重查的窗口缺口；无 R/无赛季为 null。 */
+  windowBacklog?: InjuryWindowBacklog | null;
 }
 
-// POST /api/admin/injuries/:id/recalc 的响应
+// POST /api/admin/injuries/:id/recalc 的响应（spec §10.3）
 export interface InjuryRecalcResp {
   ok: true;
+  injuryId?: number;
+  state?: InjuryLifecycleState;
+  stateReason?: InjuryStateReason;
+  injuryDay?: number | null;
+  /** 该队该赛季的当前日（spec §4）。 */
+  currentDay?: number | null;
   added: number[];
   removed: number[];
+  skipped?: number[];
+  unhealed?: boolean;
+  healed?: boolean;
+  partial?: boolean;
+  healConflict?: InjuryHealConflict | null;
+  windowBacklog?: InjuryWindowBacklog | null;
+  dryRun?: boolean;
+  lastRecalcAt?: string | null;
   misses: AdminInjuryMissDTO[];
   returnDay: number | null;
+}
+
+export interface InjuryRecalcReq {
+  dryRun?: boolean;
+}
+
+export interface InjuryBackfillReq {
+  confirm?: boolean;
+}
+
+// POST /api/admin/injuries/:id/heal 的响应（spec §10.4）
+export interface InjuryHealResp {
+  ok: true;
+  id: number;
+  state: InjuryLifecycleState;
+  stateReason: InjuryStateReason;
+  healedAt: string;
+  healedSource: "manual";
+  healConflict: InjuryHealConflict;
+  voidedMatchIds: number[];
+  voidedCount: number;
+  windowBacklog: InjuryWindowBacklog | null;
+  currentDay: number | null;
+}
+
+export interface InjuryHealReq {
+  /** 只进审计 payload，不改登记备注。 */
+  note?: string;
+}
+
+// POST /api/admin/injuries/:id/unheal 的响应（spec §10.5）
+export interface InjuryUnhealResp {
+  ok: true;
+  id: number;
+  state: InjuryLifecycleState;
+  stateReason: InjuryStateReason;
+  healedAt: null;
+  healedSource: null;
+  autoHealPaused: boolean;
+  restoredMatchIds: number[];
+  restoredCount: number;
+  restoredSkippedMatchIds: number[];
+  windowBacklog: InjuryWindowBacklog | null;
+  currentDay: number | null;
+}
+
+// ───────────────────────── 伤停生命周期（spec 2026-12-05 §6/§7.3/§8） ─────────────────────────
+
+export type InjuryLifecycleState = "active" | "awaiting_schedule" | "healed";
+
+export type InjuryStateReason =
+  | "before_return" // active，未到 R
+  | "manual_no_return" // 新写入的手动/无时长登记，R 为空；不显示「存量」
+  | "missing_duration" // 自动模式却缺 out_days/return_day，数据异常
+  | "legacy_no_return" // 存量（legacy_lifecycle=1）无 R
+  | "legacy_finished" // 存量回退：有缺阵行且全部完赛
+  | "legacy_zero_closed" // 存量回退：0 缺阵且赛季已关
+  | "awaiting_auto" // 到 R，自动模式，等 sweep
+  | "awaiting_manual" // 到 R，手动模式，永不自动结案
+  | "awaiting_paused" // 到 R，自动模式但 auto_heal_paused=1
+  | "awaiting_live" // 到 R，窗口内有进行中且无缺阵行的比赛，先补行
+  | "healed_auto"
+  | "healed_manual";
+
+export interface InjuryHealConflict {
+  /** 窗口内已排期、仍未开打/进行中、且当前没有对应缺阵行的比赛（desired − 已有行）。 */
+  pendingMatchIds: number[];
+  /** 该登记下当前 status='pending' 的缺阵行：heal 会把这些行同批作废（保留 live/finished）。 */
+  voidMatchIds: number[];
+}
+
+export interface InjuryWindowBacklog {
+  /** 窗口内 status='live' 且完全没有 injury_miss 行；非空则禁止自动结案。 */
+  liveMatchIds: number[];
+  /** 窗口内 status='finished' 且完全没有 injury_miss 行；不阻止结案，但必须提示。 */
+  finishedMatchIds: number[];
+}
+
+export type InjuryRecalcDiffReason =
+  | "recalc"
+  | "auto_heal"
+  | "season_closed"
+  | "backfill"
+  | "backfill_matches"
+  | "mode_change"
+  | "legacy_finished"
+  | "legacy_zero_closed"
+  | "stage_delete"
+  | "tournament_archive";
+
+export interface InjuryRecalcDiff {
+  added: number[];
+  removed: number[];
+  skipped?: number[];
+  unhealed?: boolean;
+  healed?: boolean;
+  partial?: boolean;
+  windowBacklog?: InjuryWindowBacklog;
+  healConflict?: InjuryHealConflict;
+  reason?: InjuryRecalcDiffReason;
+  trigger: string;
+  at: string;
+}
+
+export type InjuryTrigger =
+  | "manual"
+  | "create"
+  | "update"
+  | "schedule_generate"
+  | "schedule_add"
+  | "schedule_bulk"
+  | "schedule_delete"
+  | "schedule_clear"
+  | "stage_delete"
+  | "bracket_change"
+  | "group_move"
+  | "complete_double"
+  | "kickoff_commit"
+  | "kickoff_clear"
+  | "kickoff_patch"
+  | "kickoff_restore"
+  | "season_commit"
+  | "restore"
+  | "tournament_archive"
+  | "backfill_matches"
+  | "backfill"
+  | "cron";
+
+export type InjuryLifecycleError =
+  | "injury_not_found"
+  | "not_auto"
+  | "injury_healed"
+  | "out_days_missing"
+  | "out_days_invalid"
+  | "season_mapping_missing"
+  | "kickoff_missing";
+
+/** 重算选项（spec §8.1）。actorUserId 为审计 actor 的实现期补充：cron/回填传 null（§10.7）。 */
+export interface RecalcOptions {
+  /** 显式补录：把窗口内 finished 的缺失行也写进来；默认 false（默认含 pending + live）。 */
+  includeFinished?: boolean;
+  /** 只插不改：忽略 removed / 撤销 / 自动伤愈 / return_day 更新；仅 backfill_matches 使用。 */
+  insertOnly?: boolean;
+  /** 预演：只读规划并返回 added/removed/skipped/windowBacklog，不写任何表（§10.3）。 */
+  dryRun?: boolean;
+  /** 是否允许 planner 计算 §8.4 第 6 步的自动伤愈；回填用 false。 */
+  autoHeal?: boolean;
+  /** 仅管理员显式「重算」或保存自动模式时传 true。 */
+  clearPause?: boolean;
+  /** 请求内预算；默认 1500ms。cron/backfill 传 Infinity。 */
+  budgetMs?: number;
+  /** 审计 actor；不传按 null（cron / 脚本）。 */
+  actorUserId?: number | null;
+}
+
+/** 重算结果（spec §8.1）。healed 为附加字段：告诉 cron/调用方本轮是否写了自动结案。 */
+export interface RecalcResult {
+  ok: true;
+  injuryId: number;
+  state: InjuryLifecycleState;
+  stateReason: InjuryStateReason;
+  injuryDay: number | null;
+  returnDay: number | null;
+  currentDay: number | null;
+  added: number[];
+  removed: number[];
+  skipped: number[];
+  unhealed: boolean;
+  healed: boolean;
+  partial: boolean;
+  healConflict: InjuryHealConflict | null;
+  windowBacklog: InjuryWindowBacklog;
+  dryRun: boolean;
+  lastRecalcAt: string | null;
+}
+
+/** 纯规划输入（spec §8.1）；trigger 为实现期补充：审计 payload 需要它。 */
+export interface LifecyclePlanInput {
+  injury: {
+    id: number;
+    teamId: number;
+    eventMatchId: number | null;
+    outDays: number | null;
+    returnDay: number | null;
+    autoExpand: boolean;
+    healedAt: string | null;
+    healedSource: "auto" | "manual" | null;
+    autoHealPaused: boolean;
+    legacyLifecycle: boolean;
+  };
+  season: {
+    seasonId: number;
+    seasonWeeks: number | null;
+    kickoffWeek: number;
+    kickoffDay: number;
+  } | null;
+  candidates: Array<{
+    matchId: number;
+    dayIndex: number;
+    status: "pending" | "live" | "finished";
+    kickoffTime: string | null;
+  }>;
+  existing: Array<{
+    matchId: number;
+    source: "auto" | "manual";
+    status: "pending" | "live" | "finished";
+  }>;
+  currentDay: number | null;
+  seasonClosed: boolean;
+  /** has_open=0 且赛事仍未 archived：后续比赛可能还没生成，不能按 currentDay>R 结案。 */
+  hasUnscheduled: boolean;
+  now: string;
+  trigger: InjuryTrigger;
+  opts: RecalcOptions;
+}
+
+/**
+ * 规划语句（spec §8.1）：只描述意图，不携带 D1PreparedStatement。
+ * Worker 适配器转 prepared statement；回填脚本转 SQL 文本。
+ */
+export type PlannedStatement =
+  | { kind: "clear_pause"; injuryId: number }
+  | { kind: "unheal"; injuryId: number }
+  | {
+      kind: "update_injury";
+      injuryId: number;
+      returnDay: number | null;
+      seasonId: number | null;
+      lastRecalcAt: string;
+      insertOnly: boolean;
+    }
+  | { kind: "delete"; injuryId: number; matchId: number }
+  | {
+      kind: "insert";
+      injuryId: number;
+      matchId: number;
+      injuryDay: number;
+      returnDay: number;
+      eventMatchId: number | null;
+      includeFinished: boolean;
+      insertOnly: boolean;
+    }
+  | { kind: "heal"; injuryId: number; healedAt: string; guard: AutoHealGuard }
+  | {
+      kind: "audit";
+      action: string;
+      targetId: number;
+      actorUserId: number | null;
+      detail: Record<string, unknown>;
+    };
+
+/** §8.8 自动伤愈 SQL 的绑定参数（唯一口径在 SQL 里，planner 只负责条件判定）。 */
+export interface AutoHealGuard {
+  seasonClosed: boolean;
+  currentDay: number | null;
+  /** 本轮候选 matchId（含 live）：窗口内还有 live 就不结案。 */
+  candidateMatchIds: number[];
+  hasUnscheduled: boolean;
+}
+
+export interface LifecyclePlan {
+  injuryDay: number | null;
+  returnDay: number | null;
+  added: number[];
+  removed: number[];
+  skipped: number[];
+  desired: number[];
+  unhealed: boolean;
+  healed: boolean;
+  partial: boolean;
+  healConflict: InjuryHealConflict | null;
+  windowBacklog: InjuryWindowBacklog;
+  statements: PlannedStatement[];
+  /** true = 预演，statements 为空。 */
+  dryRun: boolean;
+  /** healed_source='manual'：只读早退，不生成任何写语句（§8.2 #12）。 */
+  manualHealed: boolean;
 }
 
 // 集中登记页的「待登记」清单：已记 injury_minor/major、但还没建伤停登记的事件

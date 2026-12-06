@@ -7,10 +7,12 @@ import type {
   InjuryEventCandidateDTO,
   InjuryMissCandidateDTO,
   InjuryMissDTO,
+  InjuryRecalcDiff,
   InjurySeverity,
   InjuryStatusDTO,
   InjuryWatchDTO,
   InjuryWatchGroupDTO,
+  InjuryWindowBacklog,
   MatchEventType,
   PublicAbsenceDTO,
 } from "../../shared/types";
@@ -20,6 +22,14 @@ import {
   type InjuryDrawV2,
 } from "../../shared/injuries";
 import { absoluteDay } from "./injuryCalendar";
+import {
+  deriveInjuryState,
+  listInjuryWindowBacklog,
+  loadTeamSeasonClocks,
+  computeInjuryHealConflict,
+  type BacklogTarget,
+  type TeamSeasonClock,
+} from "./injuryLifecycle";
 import { positionGroupOf, POSITION_GROUP_LABEL } from "../../shared/roster";
 import type { PlayerMeta } from "../../shared/types";
 import { mediaUrl } from "./media";
@@ -38,6 +48,16 @@ interface InjuryRow {
   auto_expand: number;
   random_source: "crypto" | "random.org" | null;
   draw_json: string | null;
+  // 生命周期列（migration 0041，spec §7.1）：旧测试夹具可缺省。
+  healed_at?: string | null;
+  healed_source?: "auto" | "manual" | null;
+  auto_heal_paused?: number;
+  last_recalc_at?: string | null;
+  last_recalc_diff?: string | null;
+  legacy_lifecycle?: number;
+  // 事件场当前开球日（spec §7.3：injuryDay 不落库，由事件场算）
+  kickoff_week?: number | null;
+  kickoff_day?: number | null;
   event_type: "injury_minor" | "injury_major";
   event_minute: number | null;
   player_name: string;
@@ -122,6 +142,9 @@ export async function listTeamInjuries(
       .prepare(
         `SELECT i.id, i.team_id, i.player_id, i.event_id, i.injury_name, i.note, i.created_at, i.out_days, i.return_day, i.calendar_season_id,
                 i.auto_expand, i.random_source, i.draw_json,
+                i.healed_at, i.healed_source, i.auto_heal_paused,
+                i.last_recalc_at, i.last_recalc_diff, i.legacy_lifecycle,
+                fm.kickoff_week, fm.kickoff_day,
                 me.type AS event_type, me.minute AS event_minute,
                 p.name AS player_name, pm.attrs AS player_attrs,
                 fm.id AS from_match_id, ft.id AS from_tournament_id, ft.name AS from_tournament_name,
@@ -145,7 +168,7 @@ export async function listTeamInjuries(
       .all<InjuryRow>(),
     missesForTeams(db, [teamId]),
   ]);
-  return assemble(injuries.results ?? [], misses.results ?? [], (r) => `${r.from_tournament_name} · 第${r.from_round}轮`);
+  return assemble(db, injuries.results ?? [], misses.results ?? [], (r) => `${r.from_tournament_name} · 第${r.from_round}轮`);
 }
 
 // 赛事作用域：全部参赛队的登记，按 team_id 分组（v5.0.3）。
@@ -153,6 +176,9 @@ export async function listTeamInjuries(
 // SQL 与 listTeamInjuries 同形，只把「单队等值」换成「参赛队子查询」，DTO 形状保持一致。
 export const TOURNAMENT_TEAM_INJURIES_SQL = `SELECT i.id, i.team_id, i.player_id, i.event_id, i.injury_name, i.note, i.created_at, i.out_days, i.return_day, i.calendar_season_id,
                 i.auto_expand, i.random_source, i.draw_json,
+                i.healed_at, i.healed_source, i.auto_heal_paused,
+                i.last_recalc_at, i.last_recalc_diff, i.legacy_lifecycle,
+                fm.kickoff_week, fm.kickoff_day,
                 me.type AS event_type, me.minute AS event_minute,
                 p.name AS player_name, pm.attrs AS player_attrs,
                 fm.id AS from_match_id, ft.id AS from_tournament_id, ft.name AS from_tournament_name,
@@ -170,6 +196,7 @@ export const TOURNAMENT_TEAM_INJURIES_SQL = `SELECT i.id, i.team_id, i.player_id
          JOIN stage fs ON fs.id = fm.stage_id
          JOIN tournament ft ON ft.id = fs.tournament_id
          WHERE i.team_id IN (SELECT team_id FROM entry WHERE tournament_id = ?)
+           AND i.healed_at IS NULL
          ORDER BY i.created_at DESC, i.id DESC`;
 
 export async function listTournamentTeamInjuries(
@@ -181,7 +208,8 @@ export async function listTournamentTeamInjuries(
     missesForTournament(db, tournamentId),
   ]);
   const byTeam = new Map<number, InjuryStatusDTO[]>();
-  for (const inj of assemble(injuries.results ?? [], misses.results ?? [], (r) => `${r.from_tournament_name} · 第${r.from_round}轮`)) {
+  const dtos = await assemble(db, injuries.results ?? [], misses.results ?? [], (r) => `${r.from_tournament_name} · 第${r.from_round}轮`);
+  for (const inj of dtos) {
     const list = byTeam.get(inj.teamId);
     if (list) list.push(inj);
     else byTeam.set(inj.teamId, [inj]);
@@ -200,6 +228,9 @@ export async function listAllInjuries(db: D1Database): Promise<InjuryStatusDTO[]
       .prepare(
         `SELECT i.id, i.team_id, i.player_id, i.event_id, i.injury_name, i.note, i.created_at, i.out_days, i.return_day, i.calendar_season_id,
                 i.auto_expand, i.random_source, i.draw_json,
+                i.healed_at, i.healed_source, i.auto_heal_paused,
+                i.last_recalc_at, i.last_recalc_diff, i.legacy_lifecycle,
+                fm.kickoff_week, fm.kickoff_day,
                 me.type AS event_type, me.minute AS event_minute,
                 p.name AS player_name, pm.attrs AS player_attrs, tm.name AS team_name,
                 fm.id AS from_match_id, ft.id AS from_tournament_id, ft.name AS from_tournament_name,
@@ -222,7 +253,7 @@ export async function listAllInjuries(db: D1Database): Promise<InjuryStatusDTO[]
       .all<InjuryRow & { team_name: string }>(),
     missesAll(db),
   ]);
-  return assemble(injuries.results ?? [], misses.results ?? [], () => "", (r) => r.team_name ?? "");
+  return assemble(db, injuries.results ?? [], misses.results ?? [], () => "", (r) => r.team_name ?? "");
 }
 
 // 管理端集中页：已记伤病事件、但还没建伤停登记的事件（「待登记」清单）
@@ -297,19 +328,25 @@ export type {
 } from "../../shared/types";
 
 // 两队伤停，按队分组返回（home/away 各一列）
+// matchStatus（spec 2026-12-05 §12）：非 finished 时过滤已伤愈登记；finished 保留历史缺阵。
 export async function listMatchAbsences(
   db: D1Database,
   matchId: number,
   homeTeamId: number | null,
-  awayTeamId: number | null
+  awayTeamId: number | null,
+  matchStatus?: "pending" | "live" | "finished" | null
 ): Promise<{ home: PublicAbsenceDTO[]; away: PublicAbsenceDTO[] }> {
   const teamIds = [homeTeamId, awayTeamId].filter((x) => x != null);
   if (teamIds.length === 0) return { home: [], away: [] };
+  const healedFilter = matchStatus === "finished" ? "" : " AND i.healed_at IS NULL";
   const [injuries, misses] = await Promise.all([
     db
       .prepare(
         `SELECT i.id, i.team_id, i.player_id, i.event_id, i.injury_name, i.note, i.created_at, i.out_days, i.return_day, i.calendar_season_id,
                 i.auto_expand, i.random_source, i.draw_json,
+                i.healed_at, i.healed_source, i.auto_heal_paused,
+                i.last_recalc_at, i.last_recalc_diff, i.legacy_lifecycle,
+                fm.kickoff_week, fm.kickoff_day,
                 me.type AS event_type, me.minute AS event_minute,
                 p.name AS player_name, pm.attrs AS player_attrs,
                 fm.id AS from_match_id, ft.id AS from_tournament_id, ft.name AS from_tournament_name,
@@ -326,7 +363,7 @@ export async function listMatchAbsences(
          LEFT JOIN team fa_team ON fa_team.id = fa.team_id
          JOIN stage fs ON fs.id = fm.stage_id
          JOIN tournament ft ON ft.id = fs.tournament_id
-         WHERE i.team_id IN (${teamIds.map(() => "?").join(",")})`
+         WHERE i.team_id IN (${teamIds.map(() => "?").join(",")})${healedFilter}`
       )
       .bind(...teamIds)
       .all<InjuryRow>(),
@@ -379,7 +416,8 @@ export async function listActiveInjuries(
          LEFT JOIN team fa_team ON fa_team.id = fa.team_id
        JOIN stage fs ON fs.id = fm.stage_id
        JOIN tournament ft ON ft.id = fs.tournament_id
-       WHERE ${teamId != null ? "ct.id = ?" : "ct.id IS NOT NULL"}`
+       WHERE ${teamId != null ? "ct.id = ?" : "ct.id IS NOT NULL"}
+         AND i.healed_at IS NULL`
     )
     .bind(...(teamId != null ? [teamId] : []))
     .all<InjuryRow & { team_name: string }>();
@@ -422,7 +460,8 @@ export async function listActiveInjuries(
 // 「伤停中」= 缺阵场次里存在 status != 'finished' 的。
 export const ACTIVE_INJURY_PLAYER_IDS_SQL = `SELECT DISTINCT i.player_id
        FROM injury i
-       WHERE EXISTS (
+       WHERE i.healed_at IS NULL
+         AND EXISTS (
          SELECT 1 FROM injury_miss im
          JOIN match m ON m.id = im.match_id
          WHERE im.injury_id = i.id AND m.status != 'finished'
@@ -494,7 +533,8 @@ const INJURY_FACT_SELECT = `
          s.tournament_id, tt.name AS tournament_name,
          (SELECT COUNT(*) FROM injury_miss im
             JOIN match m2 ON m2.id = im.match_id
-           WHERE im.injury_id = i.id AND m2.status != 'finished') AS out_matches
+           WHERE im.injury_id = i.id AND m2.status != 'finished'
+             AND i.healed_at IS NULL) AS out_matches
   FROM match_event me
   JOIN match m ON m.id = me.match_id
   JOIN stage s ON s.id = m.stage_id
@@ -834,14 +874,136 @@ interface AssembledInjury {
   draw: InjuryDrawV2 | null;
 }
 
-function assemble(
+const EMPTY_CLOCK: TeamSeasonClock = {
+  currentDay: null,
+  seasonClosed: false,
+  hasUnscheduled: false,
+};
+
+function parseDiffJson(raw: string | null): InjuryRecalcDiff | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return v && typeof v === "object" ? (v as InjuryRecalcDiff) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 列表装饰（spec §10.2）：state 服务端派生、windowBacklog 一次批量查、healConflict 只给手动伤愈。
+ * 不对每条登记单独 resolveEventSeason：injuryDay 直接取事件场的 kickoff_week/day。
+ */
+async function decorateLifecycle(
+  db: D1Database,
+  dtos: InjuryStatusDTO[],
+  rows: Map<number, InjuryRow & { team_name?: string }>,
+): Promise<void> {
+  const pairs: Array<{ teamId: number; seasonId: number }> = [];
+  const seenPairs = new Set<string>();
+  for (const dto of dtos) {
+    const r = rows.get(dto.id);
+    if (!r) continue;
+    dto.healedAt = r.healed_at ?? null;
+    dto.healedSource = r.healed_source ?? null;
+    dto.autoHealPaused = r.auto_heal_paused === 1;
+    dto.lastRecalcAt = r.last_recalc_at ?? null;
+    dto.lastRecalcDiff = parseDiffJson(r.last_recalc_diff ?? null);
+    dto.injuryDay =
+      r.kickoff_week != null && r.kickoff_day != null
+        ? absoluteDay(r.kickoff_week, r.kickoff_day)
+        : null;
+    if (dto.calendarSeasonId != null) {
+      const key = `${dto.teamId}:${dto.calendarSeasonId}`;
+      if (!seenPairs.has(key)) {
+        seenPairs.add(key);
+        pairs.push({ teamId: dto.teamId, seasonId: dto.calendarSeasonId });
+      }
+    }
+  }
+
+  const clocks = await loadTeamSeasonClocks(db, pairs);
+
+  const targets: BacklogTarget[] = [];
+  for (const dto of dtos) {
+    if (
+      dto.calendarSeasonId == null ||
+      dto.injuryDay == null ||
+      dto.returnDay == null ||
+      dto.outDays == null
+    ) {
+      continue;
+    }
+    targets.push({
+      injuryId: dto.id,
+      teamId: dto.teamId,
+      seasonId: dto.calendarSeasonId,
+      eventMatchId: dto.fromMatchId,
+      injuryDay: dto.injuryDay,
+      returnDay: dto.returnDay,
+    });
+  }
+  const targetIds = new Set(targets.map((t) => t.injuryId));
+  let backlogs = new Map<number, InjuryWindowBacklog>();
+  if (targets.length > 0) {
+    try {
+      backlogs = await listInjuryWindowBacklog(db, targets);
+    } catch (err) {
+      console.warn("injury_list_backlog_failed", err);
+    }
+  }
+
+  for (const dto of dtos) {
+    const r = rows.get(dto.id);
+    const clock =
+      dto.calendarSeasonId != null
+        ? clocks.get(`${dto.teamId}:${dto.calendarSeasonId}`) ?? EMPTY_CLOCK
+        : EMPTY_CLOCK;
+    const backlog = targetIds.has(dto.id)
+      ? backlogs.get(dto.id) ?? { liveMatchIds: [], finishedMatchIds: [] }
+      : null;
+    dto.currentDay = clock.currentDay;
+    dto.windowBacklog = backlog;
+    const derived = deriveInjuryState(
+      {
+        healedAt: dto.healedAt ?? null,
+        healedSource: dto.healedSource ?? null,
+        injuryDay: dto.injuryDay ?? null,
+        outDays: dto.outDays ?? null,
+        returnDay: dto.returnDay ?? null,
+        autoExpand: dto.autoExpand === true,
+        autoHealPaused: dto.autoHealPaused === true,
+        legacyLifecycle: r?.legacy_lifecycle === 1,
+        misses: dto.misses.map((m) => ({ status: m.status })),
+      },
+      clock,
+      backlog,
+    );
+    dto.state = derived.state;
+    dto.stateReason = derived.reason;
+    if (dto.healedSource === "manual") {
+      dto.healConflict = await computeInjuryHealConflict(db, {
+        id: dto.id,
+        teamId: dto.teamId,
+        eventMatchId: dto.fromMatchId,
+        outDays: dto.outDays ?? null,
+        returnDay: dto.returnDay ?? null,
+      });
+    } else {
+      dto.healConflict = null;
+    }
+  }
+}
+
+async function assemble(
+  db: D1Database,
   rows: (InjuryRow & { team_name?: string })[],
   misses: MissRow[],
   fromLabelOf: (r: InjuryRow) => string,
   teamNameOf?: (r: InjuryRow & { team_name?: string }) => string,
-): InjuryStatusDTO[] {
+): Promise<InjuryStatusDTO[]> {
   const byId = new Map(rows.map((r) => [r.id, r]));
-  return [...assembleRaw(rows, misses, teamNameOf).values()].map((inj) => ({
+  const dtos = [...assembleRaw(rows, misses, teamNameOf).values()].map((inj) => ({
     id: inj.id,
     teamId: inj.teamId,
     teamName: inj.teamName,
@@ -866,6 +1028,8 @@ function assemble(
     randomSource: inj.randomSource,
     draw: inj.draw,
   }));
+  await decorateLifecycle(db, dtos, byId);
+  return dtos;
 }
 
 function toPublic(inj: AssembledInjury): PublicAbsenceDTO {

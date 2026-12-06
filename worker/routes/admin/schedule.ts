@@ -34,6 +34,11 @@ import {
 import { resolveQualifiers } from "../../lib/qualifiers";
 import { stageWindowMappingSql } from "../../lib/kickoffCalendar";
 import {
+  recalcInjuriesForMatches,
+  recalcInjuriesForStage,
+  snapshotStageEntities,
+} from "../../lib/injuryTriggers";
+import {
   MAX_FIRST_ROUND,
   rebuildStmts,
   round1Placements,
@@ -292,7 +297,12 @@ app.delete("/:id/stages/:stageId", async (c) => {
     if (started > 0) {
       return fail(c, 409, "该阶段已有开打或完赛的场次，不能删除");
     }
+    // 伤停触发（§9.1 #8b）：阶段删除会连带删掉比赛，先快照实体再删
+    const injurySnapshot = await snapshotStageEntities(c.env.DB, stage.id);
     await c.env.DB.prepare("DELETE FROM stage WHERE id = ?").bind(stage.id).run();
+    await recalcInjuriesForStage(c.env.DB, stage.id, "stage_delete", injurySnapshot, {
+      actorUserId: c.get("user")!.id,
+    });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
     throw e;
@@ -614,14 +624,24 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
     if (created === 0) {
       return fail(c, 400, "先抽签分组（且每组至少 2 队）才能生成小组赛程");
     }
+    // 伤停触发（spec 2026-12-05 §9.1 #3）：删除前快照实体，提交后同请求重算；
+    // 快照/重算失败只记日志，不回滚赛程（§9.4）。
+    const injurySnapshot = await snapshotStageEntities(env.DB, stageId);
     await writeAndRebuild(env.DB, tid, stageId, "generate", stmts);
+    await recalcInjuriesForStage(env.DB, stageId, "schedule_generate", injurySnapshot, {
+      actorUserId: c.get("user")!.id,
+    });
     // loops=2 响应增加 balanced/warnings（spec §7.3）；loops=1 响应保持现状不新增字段
     return loops === 2
       ? c.json({ created, rounds, skippedGroups: skipped, balanced: groupsBalanced, warnings: groupWarnings })
       : c.json({ created, rounds, skippedGroups: skipped });
   }
 
+  const injurySnapshot = await snapshotStageEntities(env.DB, stageId);
   await writeAndRebuild(env.DB, tid, stageId, "generate", stmts);
+  await recalcInjuriesForStage(env.DB, stageId, "schedule_generate", injurySnapshot, {
+    actorUserId: c.get("user")!.id,
+  });
   return c.json({ created, rounds, balanced });
 });
 
@@ -935,16 +955,22 @@ async function applyBracketChange(
   cfg: ManualCfg,
   desired: Round1Slot[],
   rows: ManualRow[],
-  head: D1PreparedStatement[] = []
+  head: D1PreparedStatement[] = [],
+  actorUserId: number | null = null
 ) {
   // 两个 batch 分开提交：晋级器语句必须基于「结构变动后」的场次重新读出来算，不能并进同一批
   // （D1 batch 内语句顺序执行但互相看不到结果）。三个调用点都要求后续轮全 pending
   // （POST/DELETE 要 started === 0，PUT 要 laterRoundStarted === 0），晋级器不会抛
   // AdvancerError，因此不存在「结构已提交、晋级失败」的中途态。
+  //
+  // 伤停触发（§9.1 #10）：四个 slot 入口都收敛到这里——变更前快照阶段实体，
+  // 结构/晋级两批提交后同请求重算自动登记（首轮改配对会影响窗口覆盖）。
+  const injurySnapshot = await snapshotStageEntities(db, stageId);
   const stmts = [...head, ...rebuildStmts(db, stageId, n, cfg, desired, rows)];
   if (stmts.length > 0) await db.batch(stmts);
   const adv = await buildAdvanceStmts(db, stageId);
   if (adv.length > 0) await db.batch(adv);
+  await recalcInjuriesForStage(db, stageId, "bracket_change", injurySnapshot, { actorUserId });
 }
 
 // 追加首轮空场次（上限 16 场 = 32 支队），序号接在末尾
@@ -960,7 +986,7 @@ app.post("/:id/stages/:stageId/slots", async (c) => {
     }
     const nextSlot = Math.max(0, ...placements.map((p) => p.slot)) + 1;
     const desired: Round1Slot[] = [...placements, { slot: nextSlot, home: null, away: null }];
-    await applyBracketChange(c.env.DB, stage.id, placements.length + 1, cfg, desired, rows);
+    await applyBracketChange(c.env.DB, stage.id, placements.length + 1, cfg, desired, rows, [], c.get("user")!.id);
     return c.json({ ok: true, slot: nextSlot, count: placements.length + 1 });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1013,7 +1039,7 @@ app.put("/:id/stages/:stageId/slots/:slot", async (c) => {
       if (want.some((id) => occupied.has(id))) return fail(c, 409, "该队在本轮已有其它场次");
     }
     const desired: Round1Slot[] = placements.map((p) => (p.slot === slot ? { slot, home, away } : p));
-    await applyBracketChange(c.env.DB, stage.id, placements.length, cfg, desired, rows);
+    await applyBracketChange(c.env.DB, stage.id, placements.length, cfg, desired, rows, [], c.get("user")!.id);
     return c.json({ ok: true, slot, home, away });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1053,7 +1079,7 @@ app.delete("/:id/stages/:stageId/slots/:slot", async (c) => {
         ).bind(stage.id, slot)
       );
     }
-    await applyBracketChange(c.env.DB, stage.id, placements.length - 1, cfg, desired, virtual, head);
+    await applyBracketChange(c.env.DB, stage.id, placements.length - 1, cfg, desired, virtual, head, c.get("user")!.id);
     return c.json({ ok: true, count: placements.length - 1 });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1133,7 +1159,7 @@ app.put("/:id/stages/:stageId/slots", async (c) => {
       const have = new Set((erows.results ?? []).map((r) => r.id));
       if (ids.some((id) => !have.has(id))) return fail(c, 400, "参赛队伍不存在");
     }
-    await applyBracketChange(c.env.DB, stage.id, slots.length, cfg, slots, rows);
+    await applyBracketChange(c.env.DB, stage.id, slots.length, cfg, slots, rows, [], c.get("user")!.id);
     return c.json({ ok: true, count: slots.length });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1290,11 +1316,16 @@ app.patch("/:id/stages/:stageId/entries/:entryId/group", async (c) => {
   }
 
   // 挪组后原组内对阵不再成立：清掉该队在本阶段的未开打场次（与重新抽签语义一致）
+  // 伤停触发（§9.1 #11）：删除前快照阶段实体（含被删掉的对阵所属球队）
+  const injurySnapshot = await snapshotStageEntities(c.env.DB, stageId);
   await c.env.DB.prepare(
     "DELETE FROM match WHERE stage_id = ? AND status = 'pending' AND (home_entry_id = ? OR away_entry_id = ?)"
   )
     .bind(stageId, entryId, entryId)
     .run();
+  await recalcInjuriesForStage(c.env.DB, stageId, "group_move", injurySnapshot, {
+    actorUserId: c.get("user")!.id,
+  });
   return c.json({ ok: true, groupId, groupName });
 });
 
@@ -1408,6 +1439,10 @@ app.post("/:id/stages/:stageId/matches", async (c) => {
   )
     .bind(stageId, round, stageId, round, homeEntryId, awayEntryId)
     .run();
+  // 伤停触发（§9.1 #4）：新增场次可能落进自动登记窗口
+  await recalcInjuriesForMatches(c.env.DB, [Number(r.meta.last_row_id)], "schedule_add", {
+    actorUserId: c.get("user")!.id,
+  });
   return c.json({ id: r.meta.last_row_id }, 201);
 });
 
@@ -1477,6 +1512,10 @@ app.post("/:id/stages/:stageId/matches/bulk", async (c) => {
     ).bind(stageId, round, slot++, p.home, p.away)
   );
   await c.env.DB.batch(stmts);
+  // 伤停触发（§9.1 #5）：整批新增后同请求收敛该阶段自动登记的窗口覆盖
+  await recalcInjuriesForStage(c.env.DB, stageId, "schedule_bulk", [], {
+    actorUserId: c.get("user")!.id,
+  });
   return c.json({ ok: true, created: clean.length, round });
 });
 
@@ -1605,7 +1644,12 @@ app.put("/:id/stages/:stageId/matches/batch", async (c) => {
       ).bind(stageId, a.round, slot, a.home, a.away)
     );
   }
+  // 伤停触发（§9.1 #6）：待删行会在同批消失，删除前先快照阶段实体
+  const injurySnapshot = await snapshotStageEntities(c.env.DB, stageId);
   await c.env.DB.batch(stmts);
+  await recalcInjuriesForStage(c.env.DB, stageId, "schedule_bulk", injurySnapshot, {
+    actorUserId: c.get("user")!.id,
+  });
   return c.json({ ok: true, created: adds.length, deleted: deleteIds.length });
 });
 
@@ -1733,9 +1777,15 @@ app.delete("/:id/matches/:matchId", async (c) => {
   if (m.status !== "pending") {
     return fail(c, 409, "只有未开打的比赛可以删除");
   }
+  // 伤停触发（§9.1 #7）：删除前快照该队/该赛季，提交后同请求重算（删掉的场次可能还在窗口里）。
+  // 按阶段 + 快照重算：单场删掉后 matchId 已解析不出球队，必须靠删除前快照。
+  const injurySnapshot = await snapshotStageEntities(c.env.DB, m.stage_id);
   await writeAndRebuild(c.env.DB, tid, m.stage_id, "delete_match", [
     c.env.DB.prepare("DELETE FROM match WHERE id = ?").bind(matchId),
   ]);
+  await recalcInjuriesForStage(c.env.DB, m.stage_id, "schedule_delete", injurySnapshot, {
+    actorUserId: c.get("user")!.id,
+  });
   return c.json({ ok: true });
 });
 
@@ -1940,9 +1990,14 @@ app.delete("/:id/stages/:stageId/matches", async (c) => {
       .bind(stage.id)
       .first<{ n: number }>();
     if ((n?.n ?? 0) === 0) return c.json({ ok: true, deleted: 0 });
+    // 伤停触发（§9.1 #8）：清空阶段前快照实体，提交后同请求重算
+    const injurySnapshot = await snapshotStageEntities(c.env.DB, stage.id);
     await writeAndRebuild(c.env.DB, tid, stage.id, "delete_stage", [
       c.env.DB.prepare("DELETE FROM match WHERE stage_id = ?").bind(stage.id),
     ]);
+    await recalcInjuriesForStage(c.env.DB, stage.id, "schedule_clear", injurySnapshot, {
+      actorUserId: c.get("user")!.id,
+    });
     return c.json({ ok: true });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -2079,7 +2134,12 @@ app.post("/:id/stages/:stageId/complete-double", async (c) => {
         )
       );
     }
+    // 伤停触发（§9.1 #9）：删除第二循环前快照实体，提交后同请求重算
+    const injurySnapshot = await snapshotStageEntities(c.env.DB, stage.id);
     if (stmts.length > 0) await c.env.DB.batch(stmts);
+    await recalcInjuriesForStage(c.env.DB, stage.id, "complete_double", injurySnapshot, {
+      actorUserId: c.get("user")!.id,
+    });
     return c.json({
       ok: true,
       created: first.length,

@@ -1,8 +1,8 @@
 // 伤停登记路由：登记必须挂一次伤病事件（injury_minor / injury_major），
 // 勾选缺阵比赛（可跨赛事、不限于未开赛——支持补录）。出阵不拦截，登记只是记录。
-// 删伤病事件 → 登记随 FK 级联消失（误录语义，见 scoring.ts 的删事件提示）。
-// 伤停日历（spec 2026-12-01）——登记可带 out_days/return_day，缺阵两模式：
-//   auto   = 服务端按「同赛季 + 开球日落在 (D, D+out_days)」展开；
+// 删伤病事件前必须先撤登记（spec 2026-12-05 §10.8，scoring.ts 会 409 injury_exists_in_event）。
+// 伤停日历（spec 2026-12-05 §5）——登记可带 out_days/return_day，缺阵两模式：
+//   auto   = 服务端按「同赛季 + 开球日落在 [D+1, D+N]（D < day < R，R=D+N+1）」展开；
 //   manual = 手勾（跨赛事/补录），不自动增删。
 import { Hono } from "hono";
 import type { AppEnv } from "../../env";
@@ -20,6 +20,12 @@ import {
   resolveEventSeason,
 } from "../../lib/injuryCalendar";
 import { durationPolicyOf } from "../../lib/injuryDraw";
+import {
+  healInjury,
+  loadInjuryLifecycleSnapshot,
+  recalcInjuryLifecycle,
+  unhealInjury,
+} from "../../lib/injuryLifecycle";
 import {
   RandomSourceUnavailableError,
   drawInjuryWithRandomSource,
@@ -87,7 +93,7 @@ async function manualCalendar(
   if (!res) return { returnDay: null, seasonId: null };
   const returnDay =
     outDays != null && res.kickoffWeek != null && res.kickoffDay != null
-      ? absoluteDay(res.kickoffWeek, res.kickoffDay) + outDays
+      ? absoluteDay(res.kickoffWeek, res.kickoffDay) + outDays + 1
       : null;
   return { returnDay, seasonId: res.seasonId };
 }
@@ -242,12 +248,16 @@ app.get("/candidates", async (c) => {
 });
 
 // GET /injuries/config：抽选上限/时长策略/名库版本（客户端不得硬编码 53/84）
+// windowVersion=2 表示服务端返回的 return_day 已是 R = D + out_days + 1（spec §10.1）。
 app.get("/config", (c) => {
   return c.json({
     maxOutDays: INJURY_MAX_OUT_DAYS,
     hardMaxOutDays: INJURY_HARD_MAX_OUT_DAYS,
     durationPolicy: durationPolicyOf(INJURY_MAX_OUT_DAYS),
     catalogVersion: INJURY_CATALOG_VERSION,
+    windowVersion: 2,
+    window: { start: "D+1", end: "D+N", return: "D+N+1" },
+    autoHealGraceDays: 1,
   } satisfies InjuryConfigResp);
 });
 
@@ -386,10 +396,10 @@ app.post("/", async (c) => {
     if (bad.length) return c.json({ message: `比赛 ${bad.join(", ")} 不是该队的比赛` }, 400);
   }
 
-  // 展开模式：自动由服务端重算；手动保留手勾（可跨赛事/补录）
+  // 展开模式：自动由服务端重算（spec §9.1 #1：窗口内 pending/live/finished 全量快照）；
+  // 手动保留手勾（可跨赛事/补录）
   let returnDay: number | null = null;
   let calendarSeasonId: number | null = null;
-  let autoMissIds: number[] = [];
   if (autoExpand) {
     if (missIds.length)
       return c.json(
@@ -401,15 +411,11 @@ app.post("/", async (c) => {
         { message: "自动展开需要提供伤停天数 outDays", code: "out_days_missing" },
         400
       );
-    const plan = await planAutoExpansion(c.env.DB, {
-      eventMatchId: ev.match_id,
-      teamId: ev.team_id,
-      outDays,
-    });
-    if (!plan.ok) return c.json(reasonBody(plan.reason), 422);
-    returnDay = plan.calendar.returnDay;
-    calendarSeasonId = plan.calendar.seasonId;
-    autoMissIds = plan.misses.map((m) => m.matchId);
+    const res = await resolveEventSeason(c.env.DB, ev.match_id);
+    if (!res || res.reason || res.seasonId == null || res.kickoffWeek == null || res.kickoffDay == null)
+      return c.json(reasonBody(res?.reason ?? "season_mapping_missing"), 422);
+    returnDay = absoluteDay(res.kickoffWeek, res.kickoffDay) + outDays + 1;
+    calendarSeasonId = res.seasonId;
   } else {
     const cal = await manualCalendar(c.env.DB, ev.match_id, outDays);
     returnDay = cal.returnDay;
@@ -437,23 +443,24 @@ app.post("/", async (c) => {
         randomSource,
         draw ? JSON.stringify(draw) : null
       ),
+  ];
+  const createAudit = (autoMissMatchIds: number[]) =>
     auditStmt(c.env.DB, c.get("user")!.id, "injury_create", ev.match_id, {
       eventId: ev.id,
       playerId,
       teamId: ev.team_id,
       injuryName: name,
-      missMatchIds: autoExpand ? autoMissIds : missIds,
+      missMatchIds: autoExpand ? autoMissMatchIds : missIds,
       outDays,
       autoExpand,
       randomSource,
       ...(draw ? { draw } : {}),
-    }),
-  ];
-  const missRows = autoExpand
-    ? autoMissIds.map((mid) => ({ mid, source: "auto" as const }))
-    : missIds.map((mid) => ({ mid, source: "manual" as const }));
-  for (const m of missRows) {
-    batch.push(missInsertByEventStmt(c.env.DB, ev.id, m.mid, m.source));
+    });
+  if (!autoExpand) {
+    batch.push(createAudit(missIds));
+    for (const mid of missIds) {
+      batch.push(missInsertByEventStmt(c.env.DB, ev.id, mid, "manual"));
+    }
   }
   try {
     await c.env.DB.batch(batch);
@@ -467,8 +474,43 @@ app.post("/", async (c) => {
     .bind(ev.id)
     .first<{ id: number }>();
   const id = created?.id ?? 0;
+  let reopened = false;
+  if (id && autoExpand) {
+    // 首轮快照：窗口内 pending/live/finished 全插（§9.1 #1）。重算异常只告警，
+    // 不能让登记创建 500，更不能丢掉 injury_create 审计；缺阵行交给 sweep 收敛。
+    let outcome: Awaited<ReturnType<typeof recalcInjuryLifecycle>> | null = null;
+    try {
+      outcome = await recalcInjuryLifecycle(
+        c.env.DB,
+        id,
+        "create",
+        new Date().toISOString(),
+        { includeFinished: true, clearPause: true, actorUserId: c.get("user")!.id }
+      );
+    } catch (err) {
+      console.warn("injury_create_snapshot_threw", id, err);
+    }
+    if (outcome && !outcome.ok)
+      console.warn("injury_create_snapshot_failed", id, outcome.code);
+    else if (outcome) reopened = outcome.unhealed === true;
+    // 自动模式的缺阵集合要等重算才知道，审计放在重算之后写（带实际 added）
+    await c.env.DB.batch([createAudit(outcome?.ok ? outcome.added : [])]);
+  }
   const misses = id ? await listInjuryMissesById(c.env.DB, id) : [];
-  return c.json({ ok: true, id, misses } satisfies InjurySaveResp);
+  const snapshot = id ? await loadInjuryLifecycleSnapshot(c.env.DB, id) : null;
+  return c.json({
+    ok: true,
+    id,
+    misses,
+    ...(reopened ? { reopened: true } : {}),
+    ...(snapshot
+      ? {
+          state: snapshot.state,
+          stateReason: snapshot.stateReason,
+          windowBacklog: snapshot.windowBacklog,
+        }
+      : {}),
+  } satisfies InjurySaveResp);
 });
 
 // PUT /injuries/:id：编辑登记（换伤病名/备注/重勾缺阵；事件挂靠不可改——误挂就删掉重建）
@@ -496,6 +538,8 @@ app.put("/:id", async (c) => {
   if ("status" in outDaysParsed) return c.json(outDaysParsed, outDaysParsed.status);
   const autoParsed = parseAutoExpand(body.autoExpand);
   if ("status" in autoParsed) return c.json(autoParsed, autoParsed.status);
+  // §8.4/§6.4：只有管理员显式保存「自动模式」才清暂停；省略 autoExpand 的普通编辑不清。
+  const explicitAuto = autoParsed.value === true;
   const sourceParsed = parseRandomSource(body.randomSource);
   if ("status" in sourceParsed) return c.json(sourceParsed, sourceParsed.status);
   const drawParsed = parseDraw(body.draw);
@@ -503,7 +547,8 @@ app.put("/:id", async (c) => {
 
   const row = await c.env.DB.prepare(
     `SELECT i.id, i.team_id, i.event_id, i.injury_name, i.out_days, i.return_day, i.auto_expand,
-            i.random_source, i.draw_json, me.type AS event_type, me.match_id
+            i.random_source, i.draw_json, i.healed_at, i.healed_source, i.auto_heal_paused,
+            i.heal_snapshot, me.type AS event_type, me.match_id
      FROM injury i
      JOIN match_event me ON me.id = i.event_id
      WHERE i.id = ?`
@@ -519,6 +564,10 @@ app.put("/:id", async (c) => {
       auto_expand: number;
       random_source: string | null;
       draw_json: string | null;
+      healed_at: string | null;
+      healed_source: string | null;
+      auto_heal_paused: number;
+      heal_snapshot: string | null;
       event_type: string;
       match_id: number;
     }>();
@@ -527,7 +576,25 @@ app.put("/:id", async (c) => {
   const name = typeof body.injuryName === "string" ? body.injuryName.trim() || null : null;
   // 未改名的旧记录允许 legacy 名（spec §7.2）
   const isLegacyName = name != null && name === row.injury_name;
-  const autoExpand = autoParsed.value ?? row.auto_expand === 1;
+  const missProvided = Array.isArray(body.missMatchIds);
+  // 模式判定（spec §10.6.1）
+  let autoExpand: boolean;
+  let ignoredMissMatchIds = false;
+  if (autoParsed.value === true) {
+    if (missProvided)
+      return c.json(
+        { message: "自动展开不能同时手选缺阵比赛", code: "auto_manual_conflict" },
+        400
+      );
+    autoExpand = true;
+  } else if (autoParsed.value === false) {
+    autoExpand = false;
+  } else if (row.auto_expand === 1) {
+    autoExpand = true;
+    ignoredMissMatchIds = missProvided;
+  } else {
+    autoExpand = false;
+  }
   const outDays = outDaysParsed.value ?? row.out_days;
   const randomSource = sourceParsed.value ?? (row.random_source as InjuryRandomSource | null);
   let storedDraw: InjuryDrawV2 | null = null;
@@ -560,42 +627,150 @@ app.put("/:id", async (c) => {
     if (bad.length) return c.json({ message: `比赛 ${bad.join(", ")} 不是该队的比赛` }, 400);
   }
 
+  const existingRows = await c.env.DB.prepare(
+    "SELECT match_id, source FROM injury_miss WHERE injury_id = ?"
+  )
+    .bind(id)
+    .all<{ match_id: number; source: string }>();
+  const existing = existingRows.results ?? [];
+  const existingIds = existing.map((r) => r.match_id).sort((a, b) => a - b);
+  const sortedMissIds = [...missIds].sort((a, b) => a - b);
+  // 已伤愈登记：提交的缺阵集合真的变了才重开（spec §10.6.1）
+  const sameSet =
+    !missProvided ||
+    (existingIds.length === sortedMissIds.length &&
+      existingIds.every((v, i) => v === sortedMissIds[i]));
+  const reopen = row.healed_at != null && missProvided && !ignoredMissMatchIds && !sameSet;
+  const reopenSets = reopen
+    ? {
+        healedAt: null,
+        healedSource: null,
+        paused: autoExpand ? 0 : row.auto_heal_paused,
+        snapshot: null,
+      }
+    : null;
+
+  // §10.6.1：非重开路径完全不碰 healed_at/healed_source/auto_heal_paused/heal_snapshot。
+  // 读后写前若被并发 heal，写回旧值会清掉伤愈与快照（§3.2 不变量 11）。
+  const reopenSet = reopenSets
+      ? ", healed_at = ?, healed_source = ?, auto_heal_paused = ?, heal_snapshot = ?"
+      : "";
+  const reopenBinds = reopenSets
+    ? [reopenSets.healedAt, reopenSets.healedSource, reopenSets.paused, reopenSets.snapshot]
+    : [];
   let returnDay: number | null = null;
   let calendarSeasonId: number | null = null;
-  let nextMisses: { mid: number; source: "auto" | "manual" }[] = [];
   if (autoExpand) {
-    if (missIds.length)
-      return c.json(
-        { message: "自动展开不能同时手选缺阵比赛", code: "auto_manual_conflict" },
-        400
-      );
     if (outDays == null)
       return c.json(
         { message: "自动展开需要提供伤停天数 outDays", code: "out_days_missing" },
         400
       );
-    const plan = await planAutoExpansion(c.env.DB, {
-      eventMatchId: row.match_id,
-      teamId: row.team_id,
-      outDays,
-    });
-    if (!plan.ok) return c.json(reasonBody(plan.reason), 422);
-    returnDay = plan.calendar.returnDay;
-    calendarSeasonId = plan.calendar.seasonId;
-    nextMisses = plan.misses.map((m) => ({ mid: m.matchId, source: "auto" as const }));
-  } else {
-    const cal = await manualCalendar(c.env.DB, row.match_id, outDays);
-    returnDay = cal.returnDay;
-    calendarSeasonId = cal.seasonId;
-    nextMisses = missIds.map((mid) => ({ mid, source: "manual" as const }));
+    const res = await resolveEventSeason(c.env.DB, row.match_id);
+    if (!res || res.reason || res.seasonId == null || res.kickoffWeek == null || res.kickoffDay == null)
+      return c.json(reasonBody(res?.reason ?? "season_mapping_missing"), 422);
+    returnDay = absoluteDay(res.kickoffWeek, res.kickoffDay) + outDays + 1;
+    calendarSeasonId = res.seasonId;
+    // §8.10 手动 → 自动：先提交清理 batch（失败则 500 且不切 auto_expand）
+    if (row.auto_expand === 0) {
+      const dayExpr = "((m.kickoff_week - 1) * 7 + (m.kickoff_day - 1))";
+      const inWindow = `m.status = 'pending' AND m.kickoff_week IS NOT NULL AND m.kickoff_day IS NOT NULL AND ${dayExpr} > ? AND ${dayExpr} < ?`;
+      const outside = `m.status = 'pending' AND (m.kickoff_week IS NULL OR m.kickoff_day IS NULL OR NOT (${dayExpr} > ? AND ${dayExpr} < ?))`;
+      const injuryDay = returnDay - outDays - 1;
+      const adopted = await c.env.DB
+        .prepare(
+          `UPDATE injury_miss SET source = 'auto'
+            WHERE injury_id = ? AND source = 'manual'
+              AND match_id IN (SELECT m.id FROM match m WHERE ${inWindow})`
+        )
+        .bind(id, injuryDay, returnDay)
+        .run();
+      const deleted = await c.env.DB
+        .prepare(
+          `DELETE FROM injury_miss
+            WHERE injury_id = ? AND source = 'manual'
+              AND match_id IN (SELECT m.id FROM match m WHERE ${outside})`
+        )
+        .bind(id, injuryDay, returnDay)
+        .run();
+      const keptRows = await c.env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM injury_miss WHERE injury_id = ? AND source = 'manual'`
+      )
+        .bind(id)
+        .first<{ n: number }>();
+      await c.env.DB.batch([
+        auditStmt(c.env.DB, c.get("user")!.id, "injury_mode_change", row.match_id, {
+          injuryId: id,
+          from: "manual",
+          to: "auto",
+          manualAdopted: adopted.meta.changes ?? 0,
+          manualDeleted: deleted.meta.changes ?? 0,
+          manualKept: keptRows?.n ?? 0,
+        }),
+      ]);
+    }
+
+    await c.env.DB.batch([
+      c.env.DB
+        .prepare(
+          `UPDATE injury
+              SET injury_name = ?, note = ?, out_days = ?, return_day = ?, calendar_season_id = ?,
+                  auto_expand = 1, random_source = ?, draw_json = ?${reopenSet}
+            WHERE id = ?`
+        )
+        .bind(
+          name,
+          note,
+          outDays,
+          returnDay,
+          calendarSeasonId,
+          randomSource,
+          draw ? JSON.stringify(draw) : null,
+          ...reopenBinds,
+          id
+        ),
+      auditStmt(c.env.DB, c.get("user")!.id, "injury_update", row.match_id, {
+        injuryId: id,
+        before: { injuryName: row.injury_name, outDays: row.out_days, autoExpand: row.auto_expand === 1, returnDay: row.return_day },
+        after: { injuryName: name, note, outDays, autoExpand: true, returnDay, ignoredMissMatchIds },
+      }),
+    ]);
+    const outcome = await recalcInjuryLifecycle(
+      c.env.DB,
+      id,
+      "update",
+      new Date().toISOString(),
+      { clearPause: explicitAuto, actorUserId: c.get("user")!.id }
+    );
+    if (!outcome.ok) console.warn("injury_update_recalc_failed", id, outcome.code);
+    const misses = await listInjuryMissesById(c.env.DB, id);
+    const snapshot = await loadInjuryLifecycleSnapshot(c.env.DB, id);
+    return c.json({
+      ok: true,
+      id,
+      misses,
+      reopened: reopen,
+      ...(ignoredMissMatchIds ? { ignoredMissMatchIds: true } : {}),
+      ...(snapshot
+        ? {
+            state: snapshot.state,
+            stateReason: snapshot.stateReason,
+            windowBacklog: snapshot.windowBacklog,
+          }
+        : {}),
+    } satisfies InjurySaveResp);
   }
+
+  const cal = await manualCalendar(c.env.DB, row.match_id, outDays);
+  returnDay = cal.returnDay;
+  calendarSeasonId = cal.seasonId;
 
   const batch: D1PreparedStatement[] = [
     c.env.DB
       .prepare(
         `UPDATE injury
             SET injury_name = ?, note = ?, out_days = ?, return_day = ?, calendar_season_id = ?,
-                auto_expand = ?, random_source = ?, draw_json = ?
+                auto_expand = 0, random_source = ?, draw_json = ?${reopenSet}
           WHERE id = ?`
       )
       .bind(
@@ -604,103 +779,229 @@ app.put("/:id", async (c) => {
         outDays,
         returnDay,
         calendarSeasonId,
-        autoExpand ? 1 : 0,
         randomSource,
         draw ? JSON.stringify(draw) : null,
+        ...reopenBinds,
         id
       ),
-    c.env.DB.prepare("DELETE FROM injury_miss WHERE injury_id = ?").bind(id),
+  ];
+  if (missProvided) {
+    batch.push(c.env.DB.prepare("DELETE FROM injury_miss WHERE injury_id = ?").bind(id));
+    for (const mid of missIds) {
+      batch.push(
+        c.env.DB
+          .prepare("INSERT INTO injury_miss (injury_id, match_id, source) VALUES (?, ?, 'manual')")
+          .bind(id, mid)
+      );
+    }
+  } else {
+    batch.push(
+      c.env.DB.prepare("UPDATE injury_miss SET source = 'manual' WHERE injury_id = ?").bind(id)
+    );
+  }
+  batch.push(
     auditStmt(c.env.DB, c.get("user")!.id, "injury_update", row.match_id, {
       injuryId: id,
       before: { injuryName: row.injury_name, outDays: row.out_days, autoExpand: row.auto_expand === 1, returnDay: row.return_day },
       after: {
         injuryName: name,
         note,
-        missMatchIds: nextMisses.map((m) => m.mid),
+        missMatchIds: missProvided ? missIds : existingIds,
         outDays,
-        autoExpand,
+        autoExpand: false,
         returnDay,
+        ignoredMissMatchIds,
       },
-    }),
-  ];
-  for (const m of nextMisses) {
+    })
+  );
+  if (reopen) {
     batch.push(
-      c.env.DB
-        .prepare("INSERT INTO injury_miss (injury_id, match_id, source) VALUES (?, ?, ?)")
-        .bind(id, m.mid, m.source)
+      auditStmt(c.env.DB, c.get("user")!.id, "injury_reopen", row.match_id, {
+        injuryId: id,
+        previousHealedAt: row.healed_at,
+        previousHealedSource: row.healed_source,
+        missMatchIds: missIds,
+      })
     );
   }
   await c.env.DB.batch(batch);
   const misses = await listInjuryMissesById(c.env.DB, id);
-  return c.json({ ok: true, id, misses } satisfies InjurySaveResp);
+  const snapshot = await loadInjuryLifecycleSnapshot(c.env.DB, id);
+  return c.json({
+    ok: true,
+    id,
+    misses,
+    reopened: reopen,
+    ...(snapshot
+      ? {
+          state: snapshot.state,
+          stateReason: snapshot.stateReason,
+          windowBacklog: snapshot.windowBacklog,
+        }
+      : {}),
+  } satisfies InjurySaveResp);
 });
 
-// POST /injuries/:id/recalc：按事件当前开球日 + 存量 out_days 重算自动展开（spec §7.4）
+// POST /injuries/:id/recalc：按事件当前开球日 + 存量 out_days 重算自动展开（spec §10.3）
+// body { dryRun?: boolean }；服务负责增删/守卫/伤愈，路由只做参数与错误码映射。
 app.post("/:id/recalc", async (c) => {
   const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id <= 0) return c.json({ message: "登记 ID 不合法" }, 400);
+  const body = (await c.req.json().catch(() => null)) as { dryRun?: unknown } | null;
+  if (body != null && body.dryRun != null && typeof body.dryRun !== "boolean")
+    return c.json({ message: "dryRun 必须是布尔值" }, 400);
+  const dryRun = body?.dryRun === true;
+
+  const outcome = await recalcInjuryLifecycle(
+    c.env.DB,
+    id,
+    "manual",
+    new Date().toISOString(),
+    { dryRun, clearPause: !dryRun, actorUserId: c.get("user")!.id }
+  );
+  if (!outcome.ok) {
+    const status =
+      outcome.code === "injury_not_found"
+        ? 404
+        : outcome.code === "not_auto" || outcome.code === "injury_healed"
+          ? 409
+          : outcome.code === "out_days_missing"
+            ? 400
+            : 422;
+    return c.json(
+      {
+        message: outcome.message,
+        code: outcome.code,
+        ...(outcome.state ? { state: outcome.state, stateReason: outcome.stateReason } : {}),
+        ...(outcome.healConflict ? { healConflict: outcome.healConflict } : {}),
+        ...(outcome.windowBacklog ? { windowBacklog: outcome.windowBacklog } : {}),
+      },
+      status
+    );
+  }
+  const misses = await listInjuryMissesById(c.env.DB, id);
+  return c.json({
+    ok: true,
+    injuryId: id,
+    added: outcome.added,
+    removed: outcome.removed,
+    misses,
+    returnDay: outcome.returnDay,
+    state: outcome.state,
+    stateReason: outcome.stateReason,
+    injuryDay: outcome.injuryDay,
+    currentDay: outcome.currentDay,
+    skipped: outcome.skipped,
+    unhealed: outcome.unhealed,
+    healed: outcome.healed,
+    partial: outcome.partial,
+    healConflict: outcome.healConflict,
+    windowBacklog: outcome.windowBacklog,
+    dryRun,
+    lastRecalcAt: outcome.lastRecalcAt,
+  } satisfies InjuryRecalcResp);
+});
+
+// POST /injuries/:id/backfill：把窗口内已完赛比赛补记为缺阵（spec §10.3.1，只增不删）
+app.post("/:id/backfill", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id <= 0) return c.json({ message: "登记 ID 不合法" }, 400);
+  const body = (await c.req.json().catch(() => null)) as { confirm?: unknown } | null;
+  if (body?.confirm !== true)
+    return c.json(
+      { message: "补记已完赛比赛需要确认", code: "confirm_required" },
+      400
+    );
   const row = await c.env.DB.prepare(
-    `SELECT i.id, i.team_id, i.event_id, i.out_days, i.auto_expand, me.match_id
+    `SELECT i.id, i.auto_expand, i.healed_at, me.match_id
      FROM injury i JOIN match_event me ON me.id = i.event_id WHERE i.id = ?`
   )
     .bind(id)
-    .first<{
-      id: number;
-      team_id: number;
-      event_id: number;
-      out_days: number | null;
-      auto_expand: number;
-      match_id: number;
-    }>();
-  if (!row) return c.json({ message: "登记不存在" }, 404);
+    .first<{ id: number; auto_expand: number; healed_at: string | null; match_id: number }>();
+  if (!row) return c.json({ message: "登记不存在", code: "injury_not_found" }, 404);
   if (row.auto_expand !== 1)
-    return c.json({ message: "该登记不是自动展开模式，无法重算", code: "not_auto" }, 409);
-  if (row.out_days == null)
+    return c.json({ message: "该登记不是自动展开模式，无法补记缺阵", code: "not_auto" }, 409);
+  if (row.healed_at != null)
+    return c.json({ message: "登记已伤愈，请先撤销伤愈再补记", code: "injury_healed" }, 409);
+
+  const outcome = await recalcInjuryLifecycle(
+    c.env.DB,
+    id,
+    "backfill_matches",
+    new Date().toISOString(),
+    { includeFinished: true, insertOnly: true, actorUserId: c.get("user")!.id }
+  );
+  if (!outcome.ok) {
+    const status =
+      outcome.code === "injury_not_found"
+        ? 404
+        : outcome.code === "not_auto" || outcome.code === "injury_healed"
+          ? 409
+          : outcome.code === "out_days_missing"
+            ? 400
+            : 422;
     return c.json(
-      { message: "该登记缺少伤停天数，请先补全", code: "out_days_missing" },
-      400
-    );
-
-  const plan = await planAutoExpansion(c.env.DB, {
-    eventMatchId: row.match_id,
-    teamId: row.team_id,
-    outDays: row.out_days,
-  });
-  if (!plan.ok) return c.json(reasonBody(plan.reason), 422);
-
-  const oldRows = await c.env.DB.prepare(
-    "SELECT match_id FROM injury_miss WHERE injury_id = ?"
-  )
-    .bind(id)
-    .all<{ match_id: number }>();
-  const before = new Set((oldRows.results ?? []).map((r) => r.match_id));
-  const after = new Set(plan.misses.map((m) => m.matchId));
-  const added = [...after].filter((x) => !before.has(x));
-  const removed = [...before].filter((x) => !after.has(x));
-  const returnDay = plan.calendar.returnDay;
-
-  const batch: D1PreparedStatement[] = [
-    c.env.DB.prepare("UPDATE injury SET return_day = ?, calendar_season_id = ? WHERE id = ?")
-      .bind(returnDay, plan.calendar.seasonId, id),
-    c.env.DB.prepare("DELETE FROM injury_miss WHERE injury_id = ? AND source = 'auto'").bind(id),
-    auditStmt(c.env.DB, c.get("user")!.id, "injury_recalc", row.match_id, {
-      injuryId: id,
-      before: [...before],
-      after: [...after],
-      added,
-      removed,
-      returnDay,
-    }),
-  ];
-  for (const m of plan.misses) {
-    batch.push(
-      c.env.DB
-        .prepare("INSERT INTO injury_miss (injury_id, match_id, source) VALUES (?, ?, 'auto')")
-        .bind(id, m.matchId)
+      {
+        message: outcome.message,
+        code: outcome.code,
+        ...(outcome.state ? { state: outcome.state, stateReason: outcome.stateReason } : {}),
+        ...(outcome.healConflict ? { healConflict: outcome.healConflict } : {}),
+        ...(outcome.windowBacklog ? { windowBacklog: outcome.windowBacklog } : {}),
+      },
+      status
     );
   }
-  await c.env.DB.batch(batch);
   const misses = await listInjuryMissesById(c.env.DB, id);
-  return c.json({ ok: true, added, removed, misses, returnDay } satisfies InjuryRecalcResp);
+  return c.json({
+    ok: true,
+    injuryId: id,
+    added: outcome.added,
+    removed: [],
+    misses,
+    returnDay: outcome.returnDay,
+    state: outcome.state,
+    stateReason: outcome.stateReason,
+    injuryDay: outcome.injuryDay,
+    currentDay: outcome.currentDay,
+    skipped: outcome.skipped,
+    unhealed: false,
+    healed: false,
+    partial: outcome.partial,
+    healConflict: outcome.healConflict,
+    windowBacklog: outcome.windowBacklog,
+    dryRun: false,
+    lastRecalcAt: outcome.lastRecalcAt,
+  } satisfies InjuryRecalcResp);
+});
+
+// POST /injuries/:id/heal：手动伤愈（spec §10.4）。任意模式可 heal；快照作废 pending 行。
+app.post("/:id/heal", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id <= 0) return c.json({ message: "登记 ID 不合法" }, 400);
+  const body = (await c.req.json().catch(() => null)) as { note?: unknown } | null;
+  const note = typeof body?.note === "string" ? body.note.trim() || undefined : undefined;
+  if (note && note.length > 200) return c.json({ message: "备注最多 200 字" }, 400);
+
+  const outcome = await healInjury(c.env.DB, id, new Date().toISOString(), {
+    note,
+    actorUserId: c.get("user")!.id,
+  });
+  if (!outcome.ok)
+    return c.json({ message: outcome.message, code: outcome.code }, outcome.code === "injury_not_found" ? 404 : 409);
+  return c.json(outcome, 200);
+});
+
+// POST /injuries/:id/unheal：撤销伤愈（spec §10.5），恢复快照内的缺阵行
+app.post("/:id/unheal", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id <= 0) return c.json({ message: "登记 ID 不合法" }, 400);
+
+  const outcome = await unhealInjury(c.env.DB, id, new Date().toISOString(), {
+    actorUserId: c.get("user")!.id,
+  });
+  if (!outcome.ok)
+    return c.json({ message: outcome.message, code: outcome.code }, outcome.code === "injury_not_found" ? 404 : 409);
+  return c.json(outcome, 200);
 });
 
 // DELETE /injuries/:id：撤销登记（误登即撤；缺阵勾选与登记一起消失）

@@ -1,5 +1,5 @@
 // DB 侧伤停日历：事件赛季解析、自动展开候选查询与计划；纯函数在 shared/injuryCalendar.ts。
-// 口径见 docs/superpowers/specs/2026-12-01-injury-schedule-integration-design.md §3 / §5。
+// 口径见 docs/superpowers/specs/2026-12-05-auto-injury-lifecycle-design.md §5。
 import type { D1Database } from "@cloudflare/workers-types";
 import type {
   AdminInjuryMissDTO,

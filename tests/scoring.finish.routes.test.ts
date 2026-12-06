@@ -737,7 +737,7 @@ describe("scoring 事件录入（events）", () => {
     expect((await postEvent(env, 800, { type: "yellow", entryId: 500, playerId: 1 })).status).toBe(400);
   });
 
-  it("伤病事件挂着伤停登记时不许改类型（409）；删除时提示登记连带撤销且确实级联删除", async () => {
+  it("伤病事件挂着伤停登记时不许改类型（409），删事件也要先撤登记（409 injury_exists_in_event）", async () => {
     const { env, sqlite } = freshEnv();
     addPlayers(sqlite);
     await start(env, 800);
@@ -753,17 +753,23 @@ describe("scoring 事件录入（events）", () => {
     expect(res.status).toBe(409);
     expect((await res.json()).message).toBe("该事件挂着伤停登记，请先在伤停管理里撤销登记再改类型");
 
+    // spec 2026-12-05 §10.8：登记还在时删事件直接 409，不再靠 FK 级联静默撤销登记
     const del = await delEvent(env, 800, eventId);
-    expect(del.status).toBe(200);
+    expect(del.status).toBe(409);
     expect(await del.json()).toEqual({
-      ok: true,
-      scoreHome: 0,
-      scoreAway: 0,
-      notice: "该伤病事件挂着的伤停登记已一并撤销",
+      message: "该伤病事件已建伤停登记，请先在伤停管理里撤销登记再删除事件",
+      code: "injury_exists_in_event",
+      injuryIds: [901],
     });
-    // injury.event_id 是 ON DELETE CASCADE，且测试库 PRAGMA foreign_keys=ON（tests/d1.ts:66）
-    expect(sqlGet(sqlite, "SELECT id FROM injury WHERE id = 901")).toBeUndefined();
-    expect(eventsOf(sqlite, 800)).toHaveLength(0); // 事件行本身也确实删掉了
+    expect(eventsOf(sqlite, 800)).toHaveLength(1); // 事件行没被删掉
+    expect(sqlGet(sqlite, "SELECT id FROM injury WHERE id = 901")).toBeDefined();
+
+    // 撤掉登记后才放行
+    sqlite.prepare("DELETE FROM injury WHERE id = 901").run();
+    const retry = await delEvent(env, 800, eventId);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({ ok: true, scoreHome: 0, scoreAway: 0 });
+    expect(eventsOf(sqlite, 800)).toHaveLength(0);
   });
 
   it("GET 事件列表：按 id 升序并返回完整字段", async () => {

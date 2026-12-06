@@ -36,6 +36,7 @@ import {
   type SeasonPlacement,
   type SeasonViolation,
 } from "../../lib/kickoffSeason";
+import { recalcInjuriesForMatches } from "../../lib/injuryTriggers";
 
 const app = new Hono<AppEnv>();
 
@@ -470,6 +471,15 @@ app.post("/:id/schedule/commit", async (c) => {
     if (updateStmt && (businessResults[0]?.meta?.changes ?? 0) !== candidate.assignments.length) {
       return c.json({ message: "排期写入被并发改动，请重新预览" }, 409);
     }
+    // 伤停触发（spec 2026-12-05 §9.1 #16）：整季排期提交后同请求重算受影响场次
+    if (updateStmt) {
+      await recalcInjuriesForMatches(
+        c.env.DB,
+        candidate.assignments.map((a) => a.matchId),
+        "season_commit",
+        { actorUserId: user.id },
+      );
+    }
     return c.json({
       ok: true,
       revision: revisionSummary,
@@ -620,6 +630,13 @@ app.post("/:id/schedule/restore/:rid", async (c) => {
       createdBy: user.name,
       actorUserId: user.id,
     });
+    // 伤停触发（§9.1 #17）：回滚改写的场次（含清空时刻的）都要重算窗口归属
+    await recalcInjuriesForMatches(
+      c.env.DB,
+      [...result.restoredMatchIds, ...result.clearedMatchIds],
+      "restore",
+      { actorUserId: user.id },
+    );
     return c.json({
       ok: true,
       revision: result.revision,

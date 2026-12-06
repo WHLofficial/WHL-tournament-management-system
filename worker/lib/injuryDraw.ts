@@ -31,7 +31,7 @@ export interface DrawInjuryResult {
   draw: InjuryDrawV2;
 }
 
-/** 轻伤：1–18 天（含 1 天，1 天伤不产生缺阵，由日历层处理）。 */
+/** 轻伤：1–18 天（含 1 天；1 天伤覆盖受伤次日的比赛，窗口由日历层展开）。 */
 export const MINOR_MIN_OUT_DAYS = 1;
 export const MINOR_MAX_OUT_DAYS = 18;
 

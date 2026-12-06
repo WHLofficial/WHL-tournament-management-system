@@ -680,7 +680,7 @@ app.get("/tournaments/:id/matches/:mid", pubCache(60), async (c) => {
       .first<{ n: number }>(),
     // 因伤缺阵：登记里勾了这一场的人。赛前也返回——赛前情报要看对手伤停，
     // 与「阵容赛前不亮牌」不冲突（伤停是公开事实，不是战术底牌）
-    listMatchAbsences(c.env.DB, row.id, row.home_team_id, row.away_team_id),
+    listMatchAbsences(c.env.DB, row.id, row.home_team_id, row.away_team_id, row.status),
   ]);
   const live = liveScores.get(row.id);
   const match: MatchDTO = {
