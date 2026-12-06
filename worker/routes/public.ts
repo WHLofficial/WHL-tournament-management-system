@@ -1401,8 +1401,32 @@ app.get("/recent", pubCache(60), async (c) => {
   return c.json({ recent });
 });
 
-app.get("/tournaments/:id/standings", pubCache(300), async (c) => {
+app.get("/tournaments/:id/standings", async (c) => {
   const id = Number(c.req.param("id"));
+  if (!Number.isFinite(id) || id <= 0) return c.json({ message: "赛事 ID 无效" }, 400);
+
+  // 读模型：DO 里存的是完整响应体，这里只做一次 DO 读并原样返回。
+  // 缺失（首次/重建前）或 DO 不可用时回退现算，并在后台补建。
+  const compute = c.env.COMPUTE;
+  if (compute) {
+    try {
+      const stub = compute.get(compute.idFromName(`standings:${id}`));
+      const res = await stub.fetch(`https://compute.internal/read?read=standings&tid=${id}`);
+      if (res.ok) {
+        return new Response(await res.text(), {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+            "x-read-model": "do-storage",
+          },
+        });
+      }
+    } catch {
+      // DO 异常：走下面的现算回退
+    }
+  }
+
   const t = await c.env.DB.prepare(
     "SELECT id, config_json FROM tournament WHERE id = ? AND status != 'draft'"
   )
@@ -1410,10 +1434,29 @@ app.get("/tournaments/:id/standings", pubCache(300), async (c) => {
     .first<{ id: number; config_json: string | null }>();
   if (!t) return c.json({ message: "赛事不存在或未发布" }, 404);
   const standings = await readStageStandings(c.env.DB, id);
-  return c.json({
+  const body = JSON.stringify({
     standings,
     rankZones: parseRankZoneSettings(t.config_json),
     tiebreakers: tiebreakersFromConfigJson(t.config_json),
+  });
+  if (compute) {
+    try {
+      const stub = compute.get(compute.idFromName(`standings:${id}`));
+      const p = stub
+        .fetch(`https://compute.internal/rebuild?rebuild=standings&tid=${id}`)
+        .catch(() => {});
+      c.executionCtx.waitUntil(p);
+    } catch {
+      // app.request 测试环境没有 executionCtx；补建失败不影响本次响应
+    }
+  }
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-read-model": "live",
+    },
   });
 });
 

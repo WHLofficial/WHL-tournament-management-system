@@ -211,6 +211,40 @@ describe("scoring 报分（finish）", () => {
     }
   });
 
+  it("终场成功后触发 standings 读模型重建（有 COMPUTE 时）", async () => {
+    const { env } = freshEnv();
+    const seen: string[] = [];
+    let pending: Promise<unknown> | undefined;
+    env.COMPUTE = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (url: string) => {
+          seen.push(url);
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        },
+      }),
+    } as never;
+    const execCtx = {
+      waitUntil: (p: Promise<unknown>) => {
+        pending = p;
+      },
+      passThroughOnException: () => {},
+    } as never;
+    const res = await app.request(
+      "/api/admin/matches/800/finish",
+      {
+        method: "POST",
+        headers: { Cookie: "whl_session=tok-admin", "Content-Type": "application/json" },
+        body: JSON.stringify({ scoreHome: 2, scoreAway: 1 }),
+      },
+      env,
+      execCtx,
+    );
+    expect(res.status).toBe(200);
+    await pending;
+    expect(seen.some((u) => u.includes("rebuild=standings") && u.includes("tid=7"))).toBe(true);
+  });
+
   it("live 场不传比分 → 取事件累计，乌龙球记对方", async () => {
     const { env, sqlite } = freshEnv();
     await start(env, 800);

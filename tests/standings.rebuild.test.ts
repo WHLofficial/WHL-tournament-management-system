@@ -333,14 +333,65 @@ describe("积分榜重建：排序链", () => {
     // 哨兵「不启用」→ 空数组；公开端与管理端口径一致
     await patch(env, "/api/admin/tournaments/8", { tiebreakers: ["none"] });
     expect(await adminTb()).toEqual([]);
-    // 公开端 pubCache 需要 caches.default + executionCtx，测试环境补最小桩（同 assign.test）
-    (globalThis as unknown as { caches: unknown }).caches ??= {
-      default: { match: async () => undefined, put: async () => {} },
-    };
+    // 公开端读模型：测试 env 无 COMPUTE 时回退现算
     const execCtx = { waitUntil: () => {}, passThroughOnException: () => {} } as never;
     const pub = await app.request("/api/public/tournaments/8/standings", {}, env, execCtx);
     expect(pub.status).toBe(200);
     expect(((await pub.json()) as { tiebreakers: string[] }).tiebreakers).toEqual([]);
+  });
+
+  it("公开积分榜优先读 DO 读模型", async () => {
+    const { env } = freshEnv();
+    const seen: string[] = [];
+    env.COMPUTE = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (url: string) => {
+          seen.push(url);
+          return new Response(
+            JSON.stringify({ standings: [], rankZones: [], tiebreakers: ["sentinel"] }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          );
+        },
+      }),
+    } as never;
+    const execCtx = { waitUntil: () => {}, passThroughOnException: () => {} } as never;
+    const res = await app.request("/api/public/tournaments/8/standings", {}, env, execCtx);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-read-model")).toBe("do-storage");
+    expect(((await res.json()) as { tiebreakers: string[] }).tiebreakers).toEqual(["sentinel"]);
+    expect(seen[0]).toContain("read=standings");
+    expect(seen[0]).toContain("tid=8");
+  });
+
+  it("DO 读模型缺失时回退现算并触发后台重建", async () => {
+    const { env } = freshEnv();
+    const seen: string[] = [];
+    let pending: Promise<unknown> | undefined;
+    env.COMPUTE = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (url: string) => {
+          seen.push(url);
+          if (url.includes("read=standings")) {
+            return new Response(JSON.stringify({ error: "not_built" }), { status: 404 });
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        },
+      }),
+    } as never;
+    const execCtx = {
+      waitUntil: (p: Promise<unknown>) => {
+        pending = p;
+      },
+      passThroughOnException: () => {},
+    } as never;
+    const res = await app.request("/api/public/tournaments/8/standings", {}, env, execCtx);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-read-model")).toBe("live");
+    expect(Array.isArray(((await res.json()) as { standings: unknown[] }).standings)).toBe(true);
+    await pending;
+    expect(seen.some((u) => u.includes("rebuild=standings") && u.includes("tid=8"))).toBe(true);
   });
 
   it("只配 h2h 时，互相咬住的循环小圈回落到种子位", async () => {

@@ -372,6 +372,23 @@ app.post("/:id/finish", async (c) => {
       } catch {
         // app.request 测试环境没有 executionCtx；purge 是 best-effort，不影响报分
       }
+      // 读模型补建：与 purge 一样放后台，下一次读就能拿到新榜；
+      // 失败不影响报分，公开读会回退现算（见 /standings）。
+      if (c.env.COMPUTE) {
+        try {
+          const stub = c.env.COMPUTE.get(
+            c.env.COMPUTE.idFromName(`standings:${ctx.tournamentId}`)
+          );
+          const rebuild = stub
+            .fetch(
+              `https://compute.internal/rebuild?rebuild=standings&tid=${ctx.tournamentId}`
+            )
+            .catch(() => {});
+          c.executionCtx.waitUntil(rebuild);
+        } catch {
+          // 测试环境无 executionCtx
+        }
+      }
     }
     return c.json(
       guard.followUpOk
