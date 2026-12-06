@@ -1405,43 +1405,42 @@ app.get("/tournaments/:id/standings", async (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isFinite(id) || id <= 0) return c.json({ message: "赛事 ID 无效" }, 400);
 
-  // 读模型：DO 里存的是完整响应体，这里只做一次 DO 读并原样返回。
-  // 未命中（首次/重建前）时由 DO 现场重建并返回，Worker 不做重计算——
-  // 这样调用方 CPU 不会因为「冷读」又回到 10ms 以上。
+  // 读模型：DO 把完整响应体物化到 D1 的一行；这里只做一次主键读。
+  // 未命中时不在 Worker 现算：后台触发 DO 重建，返回 503 让客户端重试。
+  // 这样调用方 CPU 不会因为冷读又回到 10ms 以上。
   const compute = c.env.COMPUTE;
   if (compute) {
+    const row = await c.env.DB.prepare(
+      "SELECT body FROM public_read_model WHERE kind = 'standings' AND model_key = ?"
+    )
+      .bind(String(id))
+      .first<{ body: string }>();
+    if (row) {
+      return new Response(row.body, {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+          "x-read-model": "d1",
+        },
+      });
+    }
+
+    const t = await c.env.DB.prepare(
+      "SELECT id FROM tournament WHERE id = ? AND status != 'draft'"
+    )
+      .bind(id)
+      .first<{ id: number }>();
+    if (!t) return c.json({ message: "赛事不存在或未发布" }, 404);
+
     try {
       const stub = compute.get(compute.idFromName(`standings:${id}`));
-      const res = await stub.fetch(`https://compute.internal/read?read=standings&tid=${id}`);
-      if (res.ok) {
-        return new Response(await res.text(), {
-          status: 200,
-          headers: {
-            "content-type": "application/json; charset=utf-8",
-            "cache-control": "no-store",
-            "x-read-model": "do-storage",
-          },
-        });
-      }
-      const built = await stub.fetch(
-        `https://compute.internal/rebuild?rebuild=standings&tid=${id}&body=1`
-      );
-      if (built.ok) {
-        return new Response(await built.text(), {
-          status: 200,
-          headers: {
-            "content-type": "application/json; charset=utf-8",
-            "cache-control": "no-store",
-            "x-read-model": "do-rebuild",
-          },
-        });
-      }
-      const detail = (await built.json().catch(() => null)) as { error?: string } | null;
-      if (detail?.error === "not_found") {
-        return c.json({ message: "赛事不存在或未发布" }, 404);
-      }
+      const p = stub
+        .fetch(`https://compute.internal/rebuild?rebuild=standings&tid=${id}`)
+        .catch(() => {});
+      c.executionCtx.waitUntil(p);
     } catch {
-      // DO 异常：返回可重试，不在 Worker 里现算
+      // 无 executionCtx（测试/本地）：不阻塞
     }
     return new Response(JSON.stringify({ message: "积分榜正在生成，请稍后重试" }), {
       status: 503,

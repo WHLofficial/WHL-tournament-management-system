@@ -340,56 +340,56 @@ describe("积分榜重建：排序链", () => {
     expect(((await pub.json()) as { tiebreakers: string[] }).tiebreakers).toEqual([]);
   });
 
-  it("公开积分榜优先读 DO 读模型", async () => {
-    const { env } = freshEnv();
-    const seen: string[] = [];
+  it("公开积分榜优先读 D1 读模型", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare("INSERT INTO public_read_model (kind, model_key, body) VALUES ('standings', ?, ?)")
+      .run(
+        "8",
+        JSON.stringify({ standings: [], rankZones: [], tiebreakers: ["sentinel"] })
+      );
     env.COMPUTE = {
       idFromName: (name: string) => name,
       get: () => ({
-        fetch: async (url: string) => {
-          seen.push(url);
-          return new Response(
-            JSON.stringify({ standings: [], rankZones: [], tiebreakers: ["sentinel"] }),
-            { status: 200, headers: { "content-type": "application/json" } }
-          );
+        fetch: async () => {
+          throw new Error("D1 命中时不应调用 DO");
         },
       }),
     } as never;
     const execCtx = { waitUntil: () => {}, passThroughOnException: () => {} } as never;
     const res = await app.request("/api/public/tournaments/8/standings", {}, env, execCtx);
     expect(res.status).toBe(200);
-    expect(res.headers.get("x-read-model")).toBe("do-storage");
+    expect(res.headers.get("x-read-model")).toBe("d1");
     expect(((await res.json()) as { tiebreakers: string[] }).tiebreakers).toEqual(["sentinel"]);
-    expect(seen[0]).toContain("read=standings");
-    expect(seen[0]).toContain("tid=8");
   });
 
-  it("DO 读模型缺失时由 DO 重建并直接返回，不在 Worker 现算", async () => {
+  it("D1 读模型缺失时 503 并后台触发 DO 重建，不在 Worker 现算", async () => {
     const { env } = freshEnv();
     const seen: string[] = [];
+    let waited: Promise<unknown> | null = null;
     env.COMPUTE = {
       idFromName: (name: string) => name,
       get: () => ({
         fetch: async (url: string) => {
           seen.push(url);
-          if (url.includes("read=standings")) {
-            return new Response(JSON.stringify({ error: "not_built" }), { status: 404 });
-          }
-          return new Response(
-            JSON.stringify({ standings: [], rankZones: [], tiebreakers: ["rebuilt"] }),
-            { status: 200, headers: { "content-type": "application/json" } }
-          );
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
         },
       }),
     } as never;
-    const execCtx = { waitUntil: () => {}, passThroughOnException: () => {} } as never;
+    const execCtx = {
+      waitUntil: (p: Promise<unknown>) => {
+        waited = p;
+      },
+      passThroughOnException: () => {},
+    } as never;
     const res = await app.request("/api/public/tournaments/8/standings", {}, env, execCtx);
-    expect(res.status).toBe(200);
-    expect(res.headers.get("x-read-model")).toBe("do-rebuild");
-    expect(((await res.json()) as { tiebreakers: string[] }).tiebreakers).toEqual(["rebuilt"]);
+    expect(res.status).toBe(503);
+    expect(res.headers.get("retry-after")).toBe("1");
     expect(
-      seen.some((u) => u.includes("rebuild=standings") && u.includes("tid=8") && u.includes("body=1"))
+      seen.some((u) => u.includes("rebuild=standings") && u.includes("tid=8"))
     ).toBe(true);
+    expect(seen.some((u) => u.includes("body=1"))).toBe(false);
+    if (waited) await waited;
   });
 
   it("只配 h2h 时，互相咬住的循环小圈回落到种子位", async () => {

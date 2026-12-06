@@ -54,6 +54,15 @@ export class ComputeDO extends DurableObject<Bindings> {
           tiebreakers: tiebreakersFromConfigJson(t.config_json),
         });
         await this.ctx.storage.put(readKey("standings", tid), body);
+        // D1 单行读模型：公开路由只做一次主键读，不再走 DO RPC。
+        // DO 仍保留 storage 写入，便于本地/调试时直接读。
+        await this.env.DB.prepare(
+          `INSERT INTO public_read_model (kind, model_key, body, updated_at)
+           VALUES ('standings', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+           ON CONFLICT(kind, model_key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`,
+        )
+          .bind(String(tid), body)
+          .run();
         const wallMs = Math.round((performance.now() - started) * 10) / 10;
         if (withBody) {
           return new Response(body, {
