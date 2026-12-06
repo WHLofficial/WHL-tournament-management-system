@@ -21,6 +21,7 @@ import teamsRoutes from "./admin/teams";
 import tournamentsRoutes from "./admin/tournaments";
 import scheduleRoutes from "./admin/schedule";
 import scoringRoutes from "./admin/scoring";
+import computeRoutes from "./admin/compute";
 import accountsRoutes from "./admin/accounts";
 import auditRoutes from "./admin/audit";
 import announcementsRoutes from "./admin/announcements";
@@ -46,6 +47,7 @@ app.route("/tournaments", kickoffRoutes);
 // 赛季级排期（S1）：总览 / 版本列表 / 基线归档；旧窗口接口仍挂在 /tournaments 下
 app.route("/seasons", kickoffSeasonRoutes);
 app.route("/matches", scoringRoutes);
+app.route("/compute", computeRoutes);
 app.route("/accounts", accountsRoutes);
 app.route("/audit", auditRoutes);
 app.route("/announcements", announcementsRoutes);

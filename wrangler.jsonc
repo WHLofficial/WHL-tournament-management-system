@@ -33,6 +33,12 @@
       "id": "87e2d78308bc47e9b36dc6de53be0458"
     }
   ],
+  // 2026-12：DO 计算层 spike。Free 的 HTTP invocation 是 10ms CPU，但 SQLite-backed
+  // Durable Object 的 request/alarm 默认 30s CPU；把重计算放进来，HTTP 只转发。
+  "durable_objects": {
+    "bindings": [{ "name": "COMPUTE", "class_name": "ComputeDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ComputeDO"] }],
   // 队徽/封面图存储；本地 dev 自动模拟，部署前需在 CF dash 创建同名桶 whl-media
   "r2_buckets": [
     {
@@ -62,6 +68,12 @@
   "observability": {
     "enabled": true
   },
+  // CPU 监控（2026-12）：把本 Worker 的 invocation 事件发给 whl-cpu-tail，
+  // 由它归一化后写 Analytics Engine。Tail Workers 仅 Paid/Enterprise 可用；
+  // 降 Free 前删掉本段并重新部署。tail worker 见 monitoring/cpu-tail/。
+  "tail_consumers": [
+    { "service": "whl-cpu-tail" }
+  ],
   // 同主域子系统共享登录态（竞猜系统 guess.whleague.win）：设为主域根
   // 注意：vars 会被 wrangler deploy 覆盖，用 secret 更稳：npx wrangler secret put COOKIE_DOMAIN  ->  ".whleague.win"
   // "vars": { "COOKIE_DOMAIN": ".whleague.win" },

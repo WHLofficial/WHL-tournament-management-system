@@ -1,0 +1,22 @@
+{
+  // CPU 监控专用 Tail Worker（2026-12）。只做一件事：把 tour / whl-club 的调用事件
+  // 归一化后写进 Analytics Engine 数据集 whl_cpu。
+  // 部署：npx wrangler deploy -c monitoring/cpu-tail/wrangler.jsonc
+  // 注意：Tail Workers 仅 Workers Paid/Enterprise 可用；降 Free 前先摘掉生产 Worker 的 tail_consumers。
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "whl-cpu-tail",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  // Tail Worker 需要一个部署目标才能被 tail_consumers 引用；
+  // workers.dev 端点本身不会被使用（没有 fetch handler）。
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  },
+  "analytics_engine_datasets": [
+    {
+      "binding": "CPU",
+      "dataset": "whl_cpu"
+    }
+  ]
+}
