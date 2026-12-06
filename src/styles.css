@@ -7626,6 +7626,8 @@ button.injury-kpi-action:hover {
 
 .injury-drawer-body {
   flex: 1;
+  /* flex 子项默认 min-height:auto，会被内容撑开；清零后 overflow 才能接管抽屉内滚动。 */
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;

@@ -62,6 +62,8 @@ interface InjuryRow {
   event_minute: number | null;
   player_name: string;
   player_attrs: string | null;
+  team_name?: string;
+  team_logo_key?: string | null;
   from_match_id: number;
   from_tournament_id: number;
   from_tournament_name: string;
@@ -146,7 +148,7 @@ export async function listTeamInjuries(
                 i.last_recalc_at, i.last_recalc_diff, i.legacy_lifecycle,
                 fm.kickoff_week, fm.kickoff_day,
                 me.type AS event_type, me.minute AS event_minute,
-                p.name AS player_name, pm.attrs AS player_attrs,
+                p.name AS player_name, pm.attrs AS player_attrs, tm.name AS team_name, tm.logo_key AS team_logo_key,
                 fm.id AS from_match_id, ft.id AS from_tournament_id, ft.name AS from_tournament_name,
                 fm.round AS from_round, fs.kind AS from_stage_kind,
                 CASE WHEN fh.team_id = i.team_id THEN fa_team.name ELSE fh_team.name END AS from_opponent_name
@@ -154,6 +156,7 @@ export async function listTeamInjuries(
          JOIN match_event me ON me.id = i.event_id
          JOIN player p ON p.id = i.player_id
          LEFT JOIN player_meta pm ON pm.fc_id = p.id
+         JOIN team tm ON tm.id = i.team_id
          JOIN match fm ON fm.id = me.match_id
          LEFT JOIN entry fh ON fh.id = fm.home_entry_id
          LEFT JOIN entry fa ON fa.id = fm.away_entry_id
@@ -168,7 +171,7 @@ export async function listTeamInjuries(
       .all<InjuryRow>(),
     missesForTeams(db, [teamId]),
   ]);
-  return assemble(db, injuries.results ?? [], misses.results ?? [], (r) => `${r.from_tournament_name} · 第${r.from_round}轮`);
+  return assemble(db, injuries.results ?? [], misses.results ?? [], (r) => `${r.from_tournament_name} · 第${r.from_round}轮`, (r) => r.team_name ?? "");
 }
 
 // 赛事作用域：全部参赛队的登记，按 team_id 分组（v5.0.3）。
@@ -180,7 +183,7 @@ export const TOURNAMENT_TEAM_INJURIES_SQL = `SELECT i.id, i.team_id, i.player_id
                 i.last_recalc_at, i.last_recalc_diff, i.legacy_lifecycle,
                 fm.kickoff_week, fm.kickoff_day,
                 me.type AS event_type, me.minute AS event_minute,
-                p.name AS player_name, pm.attrs AS player_attrs,
+                p.name AS player_name, pm.attrs AS player_attrs, tm.name AS team_name, tm.logo_key AS team_logo_key,
                 fm.id AS from_match_id, ft.id AS from_tournament_id, ft.name AS from_tournament_name,
                 fm.round AS from_round, fs.kind AS from_stage_kind,
                 CASE WHEN fh.team_id = i.team_id THEN fa_team.name ELSE fh_team.name END AS from_opponent_name
@@ -188,6 +191,7 @@ export const TOURNAMENT_TEAM_INJURIES_SQL = `SELECT i.id, i.team_id, i.player_id
          JOIN match_event me ON me.id = i.event_id
          JOIN player p ON p.id = i.player_id
          LEFT JOIN player_meta pm ON pm.fc_id = p.id
+         JOIN team tm ON tm.id = i.team_id
          JOIN match fm ON fm.id = me.match_id
          LEFT JOIN entry fh ON fh.id = fm.home_entry_id
          LEFT JOIN entry fa ON fa.id = fm.away_entry_id
@@ -208,7 +212,7 @@ export async function listTournamentTeamInjuries(
     missesForTournament(db, tournamentId),
   ]);
   const byTeam = new Map<number, InjuryStatusDTO[]>();
-  const dtos = await assemble(db, injuries.results ?? [], misses.results ?? [], (r) => `${r.from_tournament_name} · 第${r.from_round}轮`);
+  const dtos = await assemble(db, injuries.results ?? [], misses.results ?? [], (r) => `${r.from_tournament_name} · 第${r.from_round}轮`, (r) => r.team_name ?? "");
   for (const inj of dtos) {
     const list = byTeam.get(inj.teamId);
     if (list) list.push(inj);
@@ -232,7 +236,7 @@ export async function listAllInjuries(db: D1Database): Promise<InjuryStatusDTO[]
                 i.last_recalc_at, i.last_recalc_diff, i.legacy_lifecycle,
                 fm.kickoff_week, fm.kickoff_day,
                 me.type AS event_type, me.minute AS event_minute,
-                p.name AS player_name, pm.attrs AS player_attrs, tm.name AS team_name,
+                p.name AS player_name, pm.attrs AS player_attrs, tm.name AS team_name, tm.logo_key AS team_logo_key,
                 fm.id AS from_match_id, ft.id AS from_tournament_id, ft.name AS from_tournament_name,
                 fm.round AS from_round, fs.kind AS from_stage_kind,
                 CASE WHEN fh.team_id = i.team_id THEN fa_team.name ELSE fh_team.name END AS from_opponent_name
@@ -813,6 +817,7 @@ export function assembleRaw(
       id: r.id,
       teamId: r.team_id,
       teamName: teamNameOf ? teamNameOf(r) : "",
+      teamLogoUrl: mediaUrl(r.team_logo_key ?? null),
       playerId: r.player_id,
       playerName: r.player_name,
       position: positionLabel(r.player_attrs),
@@ -852,6 +857,7 @@ interface AssembledInjury {
   id: number;
   teamId: number;
   teamName: string;
+  teamLogoUrl: string | null;
   playerId: number;
   playerName: string;
   position: string | null;
@@ -1007,6 +1013,7 @@ async function assemble(
     id: inj.id,
     teamId: inj.teamId,
     teamName: inj.teamName,
+    teamLogoUrl: inj.teamLogoUrl,
     playerId: inj.playerId,
     playerName: inj.playerName,
     position: inj.position,

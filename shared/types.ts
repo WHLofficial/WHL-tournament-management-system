@@ -193,6 +193,7 @@ export interface InjuryStatusDTO {
   id: number;
   teamId: number;
   teamName: string;
+  teamLogoUrl?: string | null;
   playerId: number;
   playerName: string;
   position: string | null;

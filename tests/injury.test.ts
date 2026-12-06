@@ -70,9 +70,14 @@ describe("assembleRaw", () => {
     expect(inj.misses.map((m) => m.tournamentName)).toEqual(["联赛", "冠军杯"]);
   });
 
-  it("teamNameOf 注入队名；misses 归属错乱（foreign injury_id）被忽略", () => {
-    const map = assembleRaw([{ ...baseRow, team_name: "红队" }], [miss({ injury_id: 999 })], (r) => r.team_name!);
+  it("teamNameOf 注入队名，team_logo_key 注入队徽；misses 归属错乱（foreign injury_id）被忽略", () => {
+    const map = assembleRaw(
+      [{ ...baseRow, team_name: "红队", team_logo_key: "team/1.png" }],
+      [miss({ injury_id: 999 })],
+      (r) => r.team_name!,
+    );
     expect(map.get(1)!.teamName).toBe("红队");
+    expect(map.get(1)!.teamLogoUrl).toBe("/api/media/team/1.png");
     expect(map.get(1)!.misses).toEqual([]);
   });
 

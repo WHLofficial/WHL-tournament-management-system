@@ -198,6 +198,7 @@ function injury(over: Partial<InjuryStatusDTO> & { id: number }): InjuryStatusDT
   return {
     teamId: 10,
     teamName: "东城联",
+    teamLogoUrl: "/api/media/team/10.png",
     playerId: 100,
     playerName: "林晓",
     position: "前锋",
@@ -427,6 +428,7 @@ describe("管理端伤停页", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain("林晓");
     expect(rows[0].textContent).toContain("东城联");
+    expect(rows[0].querySelector("img.team-logo")?.getAttribute("src")).toBe("/api/media/team/10.png");
     expect(rows[0].textContent).toContain("脚踝扭伤");
     expect(rows[0].textContent).toContain("轻伤");
     expect(rows[0].textContent).toContain("城市联赛 · 第 3 轮");

@@ -18,8 +18,8 @@ function freshEnv() {
     .run(1, "管理员", "", userHash, "admin", 0, 0);
   // 两队 + 球员（organization id=1 迁移已建）
   const iso = "2026-01-01T00:00:00Z";
-  sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (10, 1, '红队', ?)").run(iso);
-  sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (11, 1, '蓝队', ?)").run(iso);
+  sqlite.prepare("INSERT INTO team (id, org_id, name, logo_key, created_at) VALUES (10, 1, '红队', 'team/10.png', ?)").run(iso);
+  sqlite.prepare("INSERT INTO team (id, org_id, name, logo_key, created_at) VALUES (11, 1, '蓝队', 'team/11.png', ?)").run(iso);
   insertPlayer(sqlite, { id: 100, teamId: 10, name: "张三" });
   insertPlayer(sqlite, { id: 101, teamId: 11, name: "李四" });
   // 两届赛事：A（受伤地）与 B（跨赛事缺阵地）
@@ -99,9 +99,10 @@ describe("伤停登记路由", () => {
 
     const list = await get(env, "/api/admin/injuries?teamId=10");
     expect(list.status).toBe(200);
-    const body = (await list.json()) as { injuries: { fromLabel: string; misses: { tournamentName: string; status: string }[]; recoverPercent: number; severity: string }[] };
+    const body = (await list.json()) as { injuries: { fromLabel: string; teamLogoUrl: string | null; misses: { tournamentName: string; status: string }[]; recoverPercent: number; severity: string }[] };
     expect(body.injuries.length).toBe(1);
     expect(body.injuries[0].fromLabel).toBe("联赛 · 第1轮");
+    expect(body.injuries[0].teamLogoUrl).toBe("/api/media/team/10.png");
     expect(body.injuries[0].severity).toBe("minor");
     expect(body.injuries[0].recoverPercent).toBe(0); // 全 pending
     // 两届赛事的勾选都齐（跨赛事）；跨赛事排序不保证先后（都按各赛事轮次排）
