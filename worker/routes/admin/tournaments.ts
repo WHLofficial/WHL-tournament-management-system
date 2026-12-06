@@ -11,6 +11,7 @@ import { defaultCrossTemplate } from "../../lib/seeding";
 import { TOURNAMENT_SQUAD_PLAYERS_SQL } from "../../lib/squad";
 import { pushError, pushTeamToClub } from "../../lib/clubSync";
 import { BULK_MAX, parseBulkLine } from "../../lib/teamBulk";
+import { rebuildStandingsReadModel } from "../../lib/read-model";
 import {
   getTiebreakers,
   normalizeTiebreakers,
@@ -696,6 +697,19 @@ app.post("/:id/transition", async (c) => {
   await c.env.DB.prepare("UPDATE tournament SET status = ? WHERE id = ?")
     .bind(to, id)
     .run();
+  // 发布即预热积分榜读模型：registering/running 都是公开可见状态，
+  // 先让 DO 把 D1 行写出来，避免新赛事第一次公开访问吃 503。
+  // 后台执行、失败不影响状态切换；前端仍有 503 重试兜底。
+  if (to === "registering" || to === "running") {
+    const prewarm = rebuildStandingsReadModel(c.env, id);
+    if (prewarm) {
+      try {
+        c.executionCtx.waitUntil(prewarm.catch(() => {}));
+      } catch {
+        // 测试环境无 executionCtx
+      }
+    }
+  }
   return c.json({ ok: true });
 });
 

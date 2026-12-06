@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { POLL_MS } from "../lib/polling";
 import { FORMAT_LABEL, STATUS_LABEL } from "../labels";
@@ -568,17 +568,38 @@ function PublicStandings({
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
-    api<{
-      standings: StageStandingDTO[];
-      rankZones: RankZoneSettings | null;
-      tiebreakers?: TiebreakerKey[];
-    }>(`/api/public/tournaments/${tid}/standings`)
-      .then((b) => {
+    let cancelled = false;
+    setErr(null);
+    setStandings(null);
+
+    const load = async (attempt: number): Promise<void> => {
+      try {
+        const b = await api<{
+          standings: StageStandingDTO[];
+          rankZones: RankZoneSettings | null;
+          tiebreakers?: TiebreakerKey[];
+        }>(`/api/public/tournaments/${tid}/standings`);
+        if (cancelled) return;
         setStandings(b.standings);
         setRankZones(b.rankZones ?? null);
         setTiebreakers(b.tiebreakers ?? null);
-      })
-      .catch((e: unknown) => setErr(e instanceof Error ? e.message : "加载积分榜失败"));
+      } catch (e: unknown) {
+        if (cancelled) return;
+        // 新赛事/新部署第一次读可能命中读模型缺失：服务端返回 503 + Retry-After: 1。
+        // 后台 DO 重建通常几十毫秒，等 1 秒重试两次即可，不把 503 直接甩给用户。
+        if (e instanceof ApiError && e.status === 503 && attempt < 2) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1000));
+          if (!cancelled) await load(attempt + 1);
+          return;
+        }
+        setErr(e instanceof Error ? e.message : "加载积分榜失败");
+      }
+    };
+
+    void load(0);
+    return () => {
+      cancelled = true;
+    };
   }, [tid]);
 
   if (err) return <p className="error-msg">{err}</p>;

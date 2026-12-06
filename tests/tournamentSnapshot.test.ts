@@ -186,4 +186,38 @@ describe("归档前置检查与事务", () => {
     expect(lists.assists.find((r) => r.playerId === 102)).toMatchObject({ teamName: "红队" });
     expect(sqlAll(sqlite, "SELECT COUNT(*) AS n FROM tournament_snapshot")).toEqual([{ n: 0 }]);
   });
+
+  it("发布到公开状态时预热积分榜读模型", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (8, 1, '新赛事', 'round_robin', 'draft', 1, '2026-01-01T00:00:00Z')"
+      )
+      .run();
+    const calls: string[] = [];
+    env.COMPUTE = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (url: string) => {
+          calls.push(url);
+          return new Response("{}");
+        },
+      }),
+    } as never;
+    const execCtx = { waitUntil: () => {}, passThroughOnException: () => {} } as never;
+
+    const res = await app.request(
+      "/api/admin/tournaments/8/transition",
+      {
+        method: "POST",
+        headers: { Cookie: "whl_session=tok-admin", "content-type": "application/json" },
+        body: JSON.stringify({ to: "registering" }),
+      },
+      env,
+      execCtx
+    );
+
+    expect(res.status).toBe(200);
+    expect(calls).toEqual(["https://compute.internal/rebuild?rebuild=standings&tid=8"]);
+  });
 });
