@@ -100,6 +100,15 @@ describe("buildAutoFillPlan：结构化原因", () => {
     expect(plan.filled.map((f) => f.stageId)).toEqual([92]);
   });
 
+  it("来源存在但不是本次刚收官的阶段：not_trigger 给出另一条文案", async () => {
+    // 92 的来源是 90（存在且更早），但本次触发来自 prev=91
+    const { env } = s9Env();
+    const plan = await buildAutoFillPlan(env as { DB: D1Database }, 9, 91);
+    const skip = plan.skipped.find((s) => s.stageId === 92);
+    expect(skip?.reason).toBe("not_trigger");
+    expect(skip?.message).toBe("取人来源不是本次刚收官的阶段");
+  });
+
   it("目标是淘汰赛：跳过并给出 target_elim，不写 91 的场次", async () => {
     const { env, sqlite } = s9Env();
     sqlite.prepare("UPDATE stage SET kind = 'elim' WHERE id = 91").run();

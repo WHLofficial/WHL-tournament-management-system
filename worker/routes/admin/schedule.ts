@@ -1958,8 +1958,12 @@ export async function buildAutoFillPlan(
           (s) => s.id === cfg.source!.fromStage && s.sort_order < next.sort_order
         ) ?? null
       : immediatePrevOf(next.sort_order);
-    if (!srcStage || srcStage.id !== prev.id) {
+    if (!srcStage) {
       skip(next.id, "not_trigger", "取人来源阶段不存在或不在本阶段之前");
+      continue;
+    }
+    if (srcStage.id !== prev.id) {
+      skip(next.id, "not_trigger", "取人来源不是本次刚收官的阶段");
       continue;
     }
     // 淘汰赛无名次可取；手动生成按钮会给明确报错
