@@ -187,6 +187,62 @@ async function guardRejudge(env: Env) {
   );
 }
 
+// 把 903 vs 904 的胜者改成 904（away），名次 4/5 互换，两个下游名册都变
+function flipBoundary(sqlite: DatabaseSync) {
+  const flip = sqlite.prepare(
+    "SELECT id FROM match WHERE stage_id = 90 AND home_entry_id = 903 AND away_entry_id = 904"
+  ).get() as { id: number };
+  sqlite.prepare("UPDATE match SET winner_entry_id = 904, score_home = 0, score_away = 1 WHERE id = ?")
+    .run(flip.id);
+}
+
+describe("runStageRebuildGuard：replacedStageIds", () => {
+  it("两个下游都按新名次重建 → [91, 92]", async () => {
+    const { env, sqlite } = s9Env();
+    await guardRejudge(env);
+    flipBoundary(sqlite);
+    const guard = await runStageRebuildGuard(
+      env.DB as D1Database,
+      { stageId: 90, tournamentId: 9, source: "scoring" },
+      [],
+      { autoFill: buildAutoFillPlan }
+    );
+    expect(guard.followUpOk).toBe(true);
+    expect(guard.replacedStageIds).toEqual([91, 92]);
+  });
+
+  it("一个下游已排期不碰、另一个重建 → [92]", async () => {
+    const { env, sqlite } = s9Env();
+    await guardRejudge(env);
+    sqlite
+      .prepare("UPDATE match SET kickoff_week = 3 WHERE stage_id = 91 AND id = (SELECT MIN(id) FROM match WHERE stage_id = 91)")
+      .run();
+    flipBoundary(sqlite);
+    const guard = await runStageRebuildGuard(
+      env.DB as D1Database,
+      { stageId: 90, tournamentId: 9, source: "scoring" },
+      [],
+      { autoFill: buildAutoFillPlan }
+    );
+    expect(guard.replacedStageIds).toEqual([92]);
+  });
+
+  it("首次生成与 already_current 都不算重建 → 无重建阶段", async () => {
+    const { env } = s9Env();
+    const mark = { stageId: 90, tournamentId: 9, source: "scoring" as const };
+    const first = await runStageRebuildGuard(env.DB as D1Database, mark, [], {
+      autoFill: buildAutoFillPlan,
+    });
+    // 字段只在真正重建过下游时出现；首次生成保持原结果形状
+    expect(first.replacedStageIds).toBeUndefined();
+    const again = await runStageRebuildGuard(env.DB as D1Database, mark, [], {
+      autoFill: buildAutoFillPlan,
+    });
+    expect(again.followUpOk).toBe(true);
+    expect(again.replacedStageIds).toBeUndefined();
+  });
+});
+
 describe("buildAutoFillPlan：改判重建", () => {
   it("下游未排期：改判末轮后按新名次重建，旧场次被清掉", async () => {
     const { env, sqlite } = s9Env();

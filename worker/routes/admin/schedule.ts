@@ -2137,10 +2137,10 @@ export async function describeAutofill(
 }
 
 // ---------- 收官自动晋级 ----------
-// 某阶段全部完赛时，扫描其后所有尚未生成场次的阶段：凡"生效取人来源"正是刚完赛
-// 这一阶段的（fromStage 指定，或默认取紧邻上一阶段），就按其规则自动生成赛程。
-// 这样并列阶段（如第 1-4 名进 B、第 5-8 名进 C，都取自 A）会在 A 收官时同时生成。
-// cross 模板沿用旧语义：只由紧邻上一阶段收官触发（来源组在 buildCrossStagePlan 内解析）。
+// 某阶段全部完赛时，扫描其后所有阶段：凡"生效取人来源"正是刚完赛这一阶段的
+// （fromStage 指定，或默认取紧邻上一阶段），就按其名次区间规则生成首轮赛程。
+// 并列下游（如第 1-4 名进 B、第 5-8 名进 C，都取自 A）会在 A 收官时同时处理；
+// 已有 pending 未排期场次的下游按新名册清空重建。cross 模板不走名次取人，不在此路径。
 // 返回计划：stmts 是待执行的 INSERT（调用方并入自己的 batch），filled/skipped 描述每个
 // 下游阶段的处理结果。构建过程只读不写；取人失败的守卫原样记进 skipped.message。
 export async function buildAutoFillPlan(
@@ -2192,7 +2192,7 @@ export async function buildAutoFillPlan(
 
     const cfg = parseStageConfigJson(next.config_json) as {
       loops?: number;
-      source?: { take?: number; from?: number; to?: number; fromStage?: number };
+      source?: { take?: number; from?: number; to?: number; fromStage?: number; cross?: string[] };
     };
     const slotOf = new Map<number, number>(); // RR 计划无 slot，按轮内自增
     const pushPlan = (
@@ -2216,7 +2216,11 @@ export async function buildAutoFillPlan(
     const take = cfg.source?.take;
     const hasRange = cfg.source?.from != null;
     if (!take && !hasRange) {
-      skip(next.id, "no_source", "未配置取人规则");
+      skip(
+        next.id,
+        "no_source",
+        cfg.source?.cross ? "该阶段使用 cross 模板，不走名次取人" : "未配置取人规则"
+      );
       continue;
     }
     // 来源阶段：fromStage 指定，或默认紧邻上一阶段；必须是刚完赛的 prev 才由本次触发
@@ -2252,8 +2256,12 @@ export async function buildAutoFillPlan(
     try {
       pool = await takeRangePool(env, tid, next.id, cfg.source!);
     } catch (e) {
-      // 捕获面是 takeRangePool 的全部抛错：区间越界、缺积分榜、以及基础设施错误都归
-      // source_error，原因原样带进计划；Task 2 可再收窄为只捕获 HttpError
+      // 捕获面是 takeRangePool 的全部抛错：区间越界、缺积分榜归 source_error，
+      // 一个候选失败不能挡住同批其他下游；非 HttpError（D1/TypeError 等基础设施错误）
+      // 同时打日志，否则只留在计划里、缺账时无迹可查
+      if (!(e instanceof HttpError)) {
+        console.error("buildAutoFillPlan: takeRangePool failed", next.id, e);
+      }
       skip(next.id, "source_error", e instanceof Error ? e.message : String(e));
       continue;
     }

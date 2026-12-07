@@ -108,6 +108,14 @@ describe("建阶段：取人区间校验", () => {
     expect(Array.isArray(((await res.json()) as { warnings?: string[] }).warnings)).toBe(true);
   });
 
+  it("已有阶段隐式来源（UI 默认）重叠 → 400", async () => {
+    const { env, sqlite } = env10();
+    sqlite.prepare("UPDATE stage SET config_json = ? WHERE id = 101")
+      .run(JSON.stringify({ source: { from: 1, to: 4 } }));
+    const res = await addStage(env, { kind: "round_robin", source: { from: 3, to: 6, fromStage: 100 } });
+    expect(res.status).toBe(400);
+  });
+
   it("新阶段省略 fromStage：隐式来源是紧邻上一阶段，与更早阶段同区间不算重叠", async () => {
     const { env } = env10();
     const res = await addStage(env, { kind: "round_robin", source: { from: 1, to: 4 } });

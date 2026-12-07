@@ -568,6 +568,58 @@ describe("scoring 报分（finish）", () => {
     expect(created.length).toBe(1);
     expect([created[0].home_entry_id, created[0].away_entry_id].sort((a, b) => a! - b!)).toEqual([500, 501]);
   });
+
+  it("收官生成后改判改变名次：返回 rebuiltStageIds 并写 stage_autofill_rebuild 审计", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite.prepare("DELETE FROM match WHERE stage_id IN (70, 72)").run();
+    sqlite
+      .prepare("UPDATE stage SET kind = 'round_robin', config_json = ? WHERE id = 72")
+      .run('{"loops":1,"source":{"take":2}}');
+    const m = sqlite.prepare(
+      `INSERT INTO match (id, stage_id, round, slot, leg, home_entry_id, away_entry_id, status, winner_entry_id, note, walkover_side)
+       VALUES (?, 70, ?, ?, NULL, ?, ?, 'pending', NULL, NULL, '')`
+    );
+    m.run(800, 1, 1, 500, 501);
+    m.run(801, 1, 2, 500, 503);
+    m.run(802, 2, 1, 502, 501);
+    m.run(803, 2, 2, 502, 503);
+
+    await finish(env, 800, { scoreHome: 1, scoreAway: 0 });
+    await finish(env, 801, { scoreHome: 1, scoreAway: 0 });
+    await finish(env, 802, { scoreHome: 0, scoreAway: 1 }); // 501 胜
+    // 803 收官 → 第 2 名是 503，自动生成 72 的首轮
+    const generated = await finish(env, 803, { scoreHome: 0, scoreAway: 3 });
+    const generatedBody = (await generated.json()) as { regenerated?: boolean; rebuiltStageIds?: number[] };
+    expect(generatedBody.regenerated).toBe(true);
+    // 首次生成不是重建：字段缺席，现有精确 body 断言不受影响
+    expect(generatedBody.rebuiltStageIds).toBeUndefined();
+
+    // 改判 801：503 两球胜 500 → 名次变成 503 / 501 / 500 / 502，
+    // 下游 72 只有 pending 且未排期的场次 → 按新名册清空重建
+    const res = await finish(env, 801, { scoreHome: 0, scoreAway: 2 });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      ok: true,
+      winner: 503,
+      regenerated: true,
+      rebuiltStageIds: [72],
+    });
+    const created = sqlAll<{ home_entry_id: number | null; away_entry_id: number | null }>(
+      sqlite,
+      "SELECT home_entry_id, away_entry_id FROM match WHERE stage_id = 72"
+    );
+    expect(created.length).toBe(1);
+    expect([created[0].home_entry_id, created[0].away_entry_id].sort((a, b) => a! - b!)).toEqual([501, 503]);
+
+    // 审计与 DELETE + INSERT 同批提交：target 是触发重建的终场场次，detail 带阶段 id
+    const audits = sqlAll<{ action: string; target_id: number; detail_json: string }>(
+      sqlite,
+      "SELECT action, target_id, detail_json FROM audit_log WHERE action = 'stage_autofill_rebuild'"
+    );
+    expect(audits).toHaveLength(1);
+    expect(audits[0].target_id).toBe(801);
+    expect(JSON.parse(audits[0].detail_json)).toEqual({ stageIds: [72] });
+  });
 });
 
 // ---------------------------------------------------------------------------
