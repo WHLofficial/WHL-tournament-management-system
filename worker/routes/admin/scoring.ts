@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import type { AppEnv } from "../../env";
+import type { AppEnv, Bindings } from "../../env";
 import { requirePermission } from "../../middleware/auth";
 import { AdvancerError } from "../../lib/standings";
 import {
@@ -10,7 +10,7 @@ import {
 } from "../../lib/rebuild-guard";
 import { firstRoundSizeError, type ManualRow } from "../../lib/manualBracket";
 import { publicTournamentUrls, purgePublicUrls } from "../../lib/public-cache";
-import { rebuildStandingsReadModel } from "../../lib/read-model";
+import { enqueueReadModelRebuild } from "../../lib/read-model";
 import { buildAutoFillPlan } from "./schedule";
 import { getSuspensionConfig } from "../../lib/suspension";
 import { fetchMatchLineup, LineupError } from "../../lib/lineup";
@@ -105,6 +105,21 @@ async function assertBracketReady(db: D1Database, ctx: MatchCtx) {
     ).results ?? [];
   const err = firstRoundSizeError(rows);
   if (err) throw new HttpError(409, err);
+}
+
+/**
+ * 已完赛场的事件补录/修正会改变射手榜、纪律与战报，入队重建 toplists/stats/report。
+ * live/pending 不调用：只有完赛数据进这三类读模型。
+ *
+ * best-effort：入队失败只记日志——事件/比分已经落库，读模型是派生数据，
+ * 不能因为 D1 入队出错把成功的写入变成 500。
+ */
+async function enqueueEventReadModels(env: Bindings, tid: number, mid: number): Promise<void> {
+  try {
+    await enqueueReadModelRebuild(env, `rebuild=toplists,stats,report&tid=${tid}&mid=${mid}`);
+  } catch (e) {
+    console.error("read-model enqueue failed:", e instanceof Error ? e.message : e);
+  }
 }
 
 const LIVE_SCORE_SQL = `SELECT entry_id,
@@ -385,15 +400,13 @@ app.post("/:id/finish", async (c) => {
       } catch {
         // app.request 测试环境没有 executionCtx；purge 是 best-effort，不影响报分
       }
-      // 读模型补建：与 purge 一样放后台，下一次读就能拿到新榜；
-      // 失败不影响报分，公开读会回退现算（见 /standings）。
-      const rebuild = rebuildStandingsReadModel(c.env, ctx.tournamentId);
-      if (rebuild) {
-        try {
-          c.executionCtx.waitUntil(rebuild.catch(() => {}));
-        } catch {
-          // 测试环境无 executionCtx
-        }
+      // 读模型重建：只写一行 pending job，由 JobRunnerDO 消费——请求路径不调用 DO，
+      // 也不为读模型挂 waitUntil（Free 的请求 CPU 预算很小）。失败不影响报分：
+      // 读模型是派生数据，公开读会回退现算 / 503 让客户端重试。
+      try {
+        await enqueueReadModelRebuild(c.env, `rebuild=all&tid=${ctx.tournamentId}&mid=${id}`);
+      } catch (e) {
+        console.error("read-model enqueue failed:", e instanceof Error ? e.message : e);
       }
     }
     const rebuiltStageIds = guard.replacedStageIds ?? [];
@@ -558,6 +571,7 @@ app.post("/:id/events", async (c) => {
     const batchRes = await c.env.DB.batch(batch);
     const extras: Record<string, string> = {};
     if (notice) extras.notice = notice;
+    if (m.status === "finished") await enqueueEventReadModels(c.env, ctx.tournamentId, id);
     if (live) {
       const score = scoreFromRows(m, (batchRes[2].results ?? []) as ScoreRow[]);
       return c.json({ ok: true, scoreHome: score.home, scoreAway: score.away, ...extras });
@@ -634,6 +648,7 @@ app.delete("/:id/events/:eventId", async (c) => {
       scoreHome = score.home;
       scoreAway = score.away;
     }
+    if (m.status === "finished") await enqueueEventReadModels(c.env, ctx.tournamentId, id);
     return c.json({ ok: true, scoreHome, scoreAway });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -821,6 +836,7 @@ app.put("/:id/events/:eventId", async (c) => {
     const batchRes = await c.env.DB.batch(batch);
     const extras: Record<string, string> = {};
     if (notice) extras.notice = notice;
+    if (m.status === "finished") await enqueueEventReadModels(c.env, ctx.tournamentId, id);
     if (live) {
       const score = scoreFromRows(m, (batchRes[2].results ?? []) as ScoreRow[]);
       return c.json({ ok: true, scoreHome: score.home, scoreAway: score.away, ...extras });

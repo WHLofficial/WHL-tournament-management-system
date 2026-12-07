@@ -1,0 +1,262 @@
+// 读模型触发点（plan 2026-12-07 Task 4）：终场报分与「已完赛场」的事件补录/修正。
+// 约束只有一条：请求路径只写一行 pending background_job，绝不调用 ComputeDO、
+// 也不为读模型挂 waitUntil——重建由 JobRunnerDO 的 alarm 消费（Free CPU 预算）。
+// 终场仍有缓存 purge 的 waitUntil（out of scope），所以 finish 用例不断言 waitUntil 未被调用，
+// 只断言 DO 没被调用 + 队列里恰好一行。
+import { describe, it, expect, vi } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import app from "../worker/index";
+import { applyMigrations, createTestD1, createTestKV, insertPlayer, sqlAll, sqlGet } from "./d1";
+
+type Env = Record<string, unknown>;
+
+const AUTH = { Cookie: "whl_session=tok-admin", "Content-Type": "application/json" };
+
+// 赛事 7：循环赛阶段 70（含一场轮空、一场对阵未定）+ 淘汰赛阶段 72（两场首轮 + 决赛壳场）
+// 与 tests/scoring.finish.routes.test.ts 的 fixture 同源：这里的触发点走的是同一批路由。
+function freshEnv() {
+  const sqlite = new DatabaseSync(":memory:");
+  applyMigrations(sqlite);
+  sqlite
+    .prepare(
+      "INSERT INTO user (id, name, email, password_hash, role, locked, must_change_pw) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    )
+    .run(1, "管理员", "", "x", "admin", 0, 0);
+
+  const iso = "2026-01-01T00:00:00Z";
+  for (const [id, name] of [
+    [10, "甲队"],
+    [11, "乙队"],
+    [12, "丙队"],
+    [13, "丁队"],
+  ] as const) {
+    sqlite
+      .prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (?, 1, ?, ?)")
+      .run(id, name, iso);
+  }
+  sqlite
+    .prepare(
+      "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (7, 1, '联赛', 'round_robin', 'running', 1, ?)"
+    )
+    .run(iso);
+  const s = sqlite.prepare(
+    "INSERT INTO stage (id, tournament_id, kind, sort_order, name) VALUES (?, 7, ?, ?, ?)"
+  );
+  s.run(70, "round_robin", 1, "循环赛");
+  s.run(72, "elim", 2, "淘汰赛");
+
+  const e = sqlite.prepare(
+    "INSERT INTO entry (id, tournament_id, team_id, seed, group_id) VALUES (?, 7, ?, ?, NULL)"
+  );
+  e.run(500, 10, 1);
+  e.run(501, 11, 2);
+  e.run(502, 12, 3);
+  e.run(503, 13, 4);
+
+  const m = sqlite.prepare(
+    `INSERT INTO match (id, stage_id, round, slot, leg, home_entry_id, away_entry_id, status, winner_entry_id, note, walkover_side)
+     VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, '')`
+  );
+  m.run(800, 70, 1, 1, 500, 501, "pending", null, null);
+  m.run(801, 70, 1, 2, 502, 503, "pending", null, null);
+  m.run(802, 70, 2, 1, 500, null, "pending", 500, "轮空");
+  m.run(803, 70, 2, 2, null, null, "pending", null, null);
+  m.run(810, 72, 1, 1, 500, 501, "pending", null, null);
+  m.run(811, 72, 1, 2, 502, 503, "pending", null, null);
+  m.run(812, 72, 2, 1, null, null, "pending", null, null);
+
+  const env: Env = {
+    DB: createTestD1(sqlite),
+    KV: createTestKV(new Map([["sess:tok-admin", JSON.stringify({ userId: 1 })]])) as unknown as KVNamespace,
+    MEDIA: {} as never,
+    ASSETS: {} as never,
+  };
+  return { env, sqlite };
+}
+
+function addPlayers(sqlite: DatabaseSync) {
+  insertPlayer(sqlite, { id: 1, teamId: 10, name: "甲射手", number: "9" });
+  insertPlayer(sqlite, { id: 2, teamId: 10, name: "甲助攻", number: "7" });
+  insertPlayer(sqlite, { id: 3, teamId: 11, name: "乙球员", number: "4" });
+}
+
+// 有 COMPUTE 才会入队（enqueueReadModelRebuild 的开关），但任何 DO 调用都立刻炸：
+// 请求路径碰 DO 会变成 500，用例直接红。断言里再看一眼 idFromName 没被调用。
+function stubCompute(env: Env) {
+  const idFromName = vi.fn((_name: string) => {
+    throw new Error("request path must not call DO");
+  });
+  env.COMPUTE = { idFromName } as never;
+  return { idFromName };
+}
+
+type JobRow = { kind: string; payload: string; status: string };
+const jobs = (sqlite: DatabaseSync): JobRow[] =>
+  sqlAll<JobRow>(sqlite, "SELECT kind, payload, status FROM background_job ORDER BY id");
+const clearJobs = (sqlite: DatabaseSync) => sqlite.prepare("DELETE FROM background_job").run();
+
+const execCtx = () => ({ waitUntil: vi.fn(), passThroughOnException: () => {} });
+
+const request = (
+  env: Env,
+  path: string,
+  init: RequestInit,
+  ctx?: ReturnType<typeof execCtx>,
+): Promise<Response> => (ctx ? app.request(path, init, env, ctx as never) : app.request(path, init, env));
+
+const post = (env: Env, path: string, body: unknown, ctx?: ReturnType<typeof execCtx>) =>
+  request(env, path, { method: "POST", headers: AUTH, body: JSON.stringify(body) }, ctx);
+
+const finish = (env: Env, matchId: number, body: Record<string, unknown> = {}) =>
+  post(env, `/api/admin/matches/${matchId}/finish`, body);
+const start = (env: Env, matchId: number) => post(env, `/api/admin/matches/${matchId}/start`, {});
+
+const eventUrl = (matchId: number) => `/api/admin/matches/${matchId}/events`;
+const postEvent = (env: Env, matchId: number, body: Record<string, unknown>, ctx?: ReturnType<typeof execCtx>) =>
+  post(env, eventUrl(matchId), body, ctx);
+const putEvent = (
+  env: Env,
+  matchId: number,
+  eventId: number,
+  body: Record<string, unknown>,
+  ctx?: ReturnType<typeof execCtx>,
+) =>
+  request(
+    env,
+    `${eventUrl(matchId)}/${eventId}`,
+    { method: "PUT", headers: AUTH, body: JSON.stringify(body) },
+    ctx,
+  );
+const delEvent = (env: Env, matchId: number, eventId: number, ctx?: ReturnType<typeof execCtx>) =>
+  request(env, `${eventUrl(matchId)}/${eventId}`, { method: "DELETE", headers: AUTH }, ctx);
+
+// 终场后的事件已经存在于库里（补录/修正的对象）：直接落一行，不经过 POST（POST 会顺带入队）
+function insertFinishedEvent(sqlite: DatabaseSync): number {
+  sqlite
+    .prepare(
+      "INSERT INTO match_event (match_id, entry_id, player_id, type, minute, created_by) VALUES (?, ?, ?, ?, ?, 1)"
+    )
+    .run(800, 500, 1, "goal", 12);
+  return sqlGet<{ id: number }>(sqlite, "SELECT id FROM match_event WHERE match_id = 800")!.id;
+}
+
+// flakyEnv：第 N 次 batch 调用抛错（与 tests/rebuild.selfheal.test.ts 同一手法）。
+// 终场主写入 + 标记是第 1 批；后续处理会就地重试一次，所以连失第 2、3 批才降级。
+function flakyEnv(env: Env, fail: (call: number) => Error | null): Env {
+  const base = env.DB as D1Database;
+  let call = 0;
+  const wrapped = {
+    ...(base as unknown as Record<string, unknown>),
+    async batch(statements: unknown[]) {
+      call++;
+      const err = fail(call);
+      if (err) throw err;
+      return base.batch(statements as never);
+    },
+  };
+  return { ...env, DB: wrapped as unknown as D1Database };
+}
+
+describe("读模型触发：终场报分", () => {
+  it("终场成功入队 rebuild=all（含 report），请求路径不调用 DO", async () => {
+    const { env, sqlite } = freshEnv();
+    const compute = stubCompute(env);
+
+    const res = await finish(env, 800, { scoreHome: 2, scoreAway: 1 });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, winner: 500, regenerated: false });
+
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=all&tid=7&mid=800", status: "pending" },
+    ]);
+  });
+
+  it("后续处理失败（standingsPending）不入队 all：欠账交给 cron，重建等榜补上之后", async () => {
+    const { env, sqlite } = freshEnv();
+    stubCompute(env);
+    const flaky = flakyEnv(env, (call) => (call === 2 || call === 3 ? new Error("模拟实例中断") : null));
+
+    const res = await finish(flaky, 800, { scoreHome: 2, scoreAway: 0 });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, winner: 500, standingsPending: true });
+    expect(jobs(sqlite)).toEqual([]);
+  });
+});
+
+describe("读模型触发：已完赛场事件修正", () => {
+  it("POST 补录事件入队 toplists/stats/report，且不挂 waitUntil", async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayers(sqlite);
+    const compute = stubCompute(env);
+    await finish(env, 800, { scoreHome: 2, scoreAway: 1 });
+    clearJobs(sqlite);
+
+    const ctx = execCtx();
+    const res = await postEvent(env, 800, { type: "goal", entryId: 500, playerId: 1, minute: 50 }, ctx);
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists,stats,report&tid=7&mid=800", status: "pending" },
+    ]);
+  });
+
+  it("PUT 修正事件入队 toplists/stats/report", async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayers(sqlite);
+    const compute = stubCompute(env);
+    await finish(env, 800, { scoreHome: 2, scoreAway: 1 });
+    const eventId = insertFinishedEvent(sqlite);
+    clearJobs(sqlite);
+
+    const ctx = execCtx();
+    const res = await putEvent(env, 800, eventId, { type: "goal", entryId: 500, playerId: 1, minute: 30 }, ctx);
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists,stats,report&tid=7&mid=800", status: "pending" },
+    ]);
+  });
+
+  it("DELETE 误录事件入队 toplists/stats/report", async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayers(sqlite);
+    const compute = stubCompute(env);
+    await finish(env, 800, { scoreHome: 2, scoreAway: 1 });
+    const eventId = insertFinishedEvent(sqlite);
+    clearJobs(sqlite);
+
+    const ctx = execCtx();
+    const res = await delEvent(env, 800, eventId, ctx);
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists,stats,report&tid=7&mid=800", status: "pending" },
+    ]);
+  });
+
+  it("live 场录事件不入队（读模型只看完赛数据）", async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayers(sqlite);
+    stubCompute(env);
+    await start(env, 800);
+
+    const res = await postEvent(env, 800, { type: "goal", entryId: 500, playerId: 1, minute: 10 });
+    expect(res.status).toBe(200);
+    expect(jobs(sqlite)).toEqual([]);
+  });
+
+  it("pending 场录事件被拒（400），不入队", async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayers(sqlite);
+    stubCompute(env);
+
+    const res = await postEvent(env, 800, { type: "goal", entryId: 500, playerId: 1 });
+    expect(res.status).toBe(400);
+    expect((await res.json()).message).toBe("比赛还没开打，开赛后才能录事件");
+    expect(jobs(sqlite)).toEqual([]);
+  });
+});
