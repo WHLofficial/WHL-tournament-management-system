@@ -109,9 +109,7 @@ export function stageFollowUpSteps(
   };
   if (mark.source !== "scoring" || !opts?.autoFill) return [first];
   // 第二个 step 实际填过的阶段 id：第三个 step 必须等它跑完才知道范围，不能提前构建。
-  // 重建过的阶段（replaced）强制重写榜：旧榜名册已过期，哪怕新场次还没开打也要落表。
   let filledStageIds: number[] = [];
-  let rebuiltStageIds: number[] = [];
   const auto: FollowUpStep = async () => {
     const st = await db
       .prepare("SELECT kind FROM stage WHERE id = ?")
@@ -120,16 +118,13 @@ export function stageFollowUpSteps(
     if (!st || st.kind === "elim") return [];
     const plan = await opts.autoFill!({ DB: db }, mark.tournamentId, mark.stageId);
     filledStageIds = plan.filled.map((f) => f.stageId);
-    rebuiltStageIds = plan.filled.filter((f) => f.replaced).map((f) => f.stageId);
     return plan.stmts;
   };
   // 重建/生成之后清掉残留的旧榜行：榜的参赛名册跟着新场次走
   const restat: FollowUpStep = async () =>
     filledStageIds.length === 0
       ? []
-      : buildStandingsForStagesStmts(db, mark.tournamentId, filledStageIds, {
-          forceStageIds: rebuiltStageIds,
-        });
+      : buildStandingsForStagesStmts(db, mark.tournamentId, filledStageIds);
   return [first, auto, restat];
 }
 

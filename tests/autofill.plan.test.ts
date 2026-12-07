@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { applyMigrations, createTestD1, createTestKV } from "./d1";
-import { buildStandingsChainStmts } from "../worker/lib/standings";
+import { buildStandingsChainStmts, buildStandingsForStagesStmts } from "../worker/lib/standings";
 import { runStageRebuildGuard } from "../worker/lib/rebuild-guard";
 import { buildAutoFillPlan } from "../worker/routes/admin/schedule";
 
@@ -232,6 +232,41 @@ describe("buildAutoFillPlan：改判重建", () => {
     expect(sqlite.prepare("SELECT COUNT(*) AS n FROM match WHERE stage_id = 91").get()).toEqual({ n: 6 });
   });
 
+  it("目标只有 pending 但被手动改期（kickoff_override）：不重建，给出 target_scheduled", async () => {
+    const { env, sqlite } = s9Env();
+    await guardRejudge(env);
+    sqlite.prepare("UPDATE match SET kickoff_override = 1 WHERE stage_id = 91 AND id = (SELECT MIN(id) FROM match WHERE stage_id = 91)").run();
+    const flip = sqlite.prepare(
+      "SELECT id FROM match WHERE stage_id = 90 AND home_entry_id = 903 AND away_entry_id = 904"
+    ).get() as { id: number };
+    sqlite.prepare("UPDATE match SET winner_entry_id = 904, score_home = 0, score_away = 1 WHERE id = ?").run(flip.id);
+    const db = env.DB as D1Database;
+    await db.batch(await buildStandingsChainStmts(db, 90));
+    const plan = await buildAutoFillPlan(env as { DB: D1Database }, 9, 90);
+    expect(plan.filled.map((f) => f.stageId)).toEqual([92]);
+    expect(plan.skipped.find((s) => s.stageId === 91)?.reason).toBe("target_scheduled");
+    // 场次原样保留
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM match WHERE stage_id = 91").get()).toEqual({ n: 6 });
+  });
+
+  it("批次中途失败：旧名册原地保留，没有半批写入", async () => {
+    const { env, sqlite } = s9Env();
+    await guardRejudge(env);
+    const db = env.DB as D1Database;
+    const flip = sqlite.prepare(
+      "SELECT id FROM match WHERE stage_id = 90 AND home_entry_id = 903 AND away_entry_id = 904"
+    ).get() as { id: number };
+    sqlite.prepare("UPDATE match SET winner_entry_id = 904, score_home = 0, score_away = 1 WHERE id = ?").run(flip.id);
+    await db.batch(await buildStandingsChainStmts(db, 90));
+    const plan = await buildAutoFillPlan(env as { DB: D1Database }, 9, 90);
+    const bad = db.prepare("INSERT INTO does_not_exist (id) VALUES (1)");
+    await expect(db.batch([...plan.stmts, bad])).rejects.toThrow();
+    // 旧名册原地保留，没有半批写入
+    const ids91 = sqlite.prepare("SELECT DISTINCT entry_id FROM (SELECT home_entry_id AS entry_id FROM match WHERE stage_id = 91 UNION SELECT away_entry_id FROM match WHERE stage_id = 91) ORDER BY entry_id").all();
+    expect(ids91.map((r: any) => r.entry_id)).toEqual([900, 901, 902, 903]);
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM match WHERE stage_id = 91").get()).toEqual({ n: 6 });
+  });
+
   it("参赛集合没变：already_current，不重复洗牌", async () => {
     const { env, sqlite } = s9Env();
     await guardRejudge(env);
@@ -245,17 +280,30 @@ describe("buildAutoFillPlan：改判重建", () => {
   it("重建后第三段清掉旧榜行：91 的 standing 只剩新名册", async () => {
     const { env, sqlite } = s9Env();
     await guardRejudge(env);
+    // 让 91 先有一张「旧榜」：finish 一场 → 建榜 → 再重置为 pending
+    const oldMatch = sqlite.prepare("SELECT MIN(id) AS id FROM match WHERE stage_id = 91").get() as { id: number };
+    sqlite.prepare(
+      "UPDATE match SET status='finished', score_home=1, score_away=0, winner_entry_id=home_entry_id, finished_at=? WHERE id=?"
+    ).run(ISO, oldMatch.id);
+    const db = env.DB as D1Database;
+    await db.batch(await buildStandingsForStagesStmts(db, 9, [91]));
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM standing WHERE stage_id = 91").get()).toEqual({ n: 4 });
+    sqlite.prepare(
+      "UPDATE match SET status='pending', score_home=NULL, score_away=NULL, winner_entry_id=NULL, finished_at=NULL WHERE id=?"
+    ).run(oldMatch.id);
+
     const flip = sqlite.prepare(
       "SELECT id FROM match WHERE stage_id = 90 AND home_entry_id = 903 AND away_entry_id = 904"
     ).get() as { id: number };
     sqlite.prepare("UPDATE match SET winner_entry_id = 904, score_home = 0, score_away = 1 WHERE id = ?").run(flip.id);
     await runStageRebuildGuard(
-      env.DB as D1Database,
+      db,
       { stageId: 90, tournamentId: 9, source: "scoring" },
       [],
       { autoFill: buildAutoFillPlan }
     );
     const ids = sqlite.prepare("SELECT entry_id FROM standing WHERE stage_id = 91 ORDER BY entry_id").all();
     expect(ids.map((r: any) => r.entry_id)).toEqual([900, 901, 902, 904]);
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM standing WHERE stage_id = 91").get()).toEqual({ n: 4 });
   });
 });

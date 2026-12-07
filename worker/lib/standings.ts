@@ -407,13 +407,10 @@ async function computeStageStandings(
 //
 // 重算条件：该阶段已经算过榜，或已经有完赛场次（首场报分后的第一次建榜）。
 // 两个都不满足的阶段跳过 —— 没开打又没算过榜的阶段不该因为删场次/改扣分凭空冒出一张全 0 的表。
-// 例外：forceStageIds 里的阶段一定重算 —— 改判重建换了参赛名册，旧榜必须按新名册重写
-// （哪怕新场次还没开打，也要把名册落成 0 分榜，不能留着旧名册的行）。
 export async function buildStandingsForStagesStmts(
   db: D1Database,
   tournamentId: number,
-  stageIds: (number | null)[],
-  opts?: { forceStageIds?: number[] }
+  stageIds: (number | null)[]
 ): Promise<D1PreparedStatement[]> {
   const res = await db
     .prepare(
@@ -440,9 +437,8 @@ export async function buildStandingsForStagesStmts(
       );
   const out: D1PreparedStatement[] = [];
   const computedTotals = new Map<number, Map<number, StageTotals>>();
-  const forceIds = new Set(opts?.forceStageIds ?? []);
   for (const s of targets) {
-    if (s.has_rows === 0 && s.has_finished === 0 && !forceIds.has(s.id)) continue;
+    if (s.has_rows === 0 && s.has_finished === 0) continue;
     const done = await computeStageStandings(db, s.id, computedTotals);
     if (!done) continue;
     computedTotals.set(s.id, done.totals);
