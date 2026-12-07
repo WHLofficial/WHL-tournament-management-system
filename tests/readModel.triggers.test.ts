@@ -157,6 +157,23 @@ function flakyEnv(env: Env, fail: (call: number) => Error | null): Env {
   return { ...env, DB: wrapped as unknown as D1Database };
 }
 
+// 入队失败环境：只有 background_job 的 prepare 抛错，比分/事件/审计等其它语句照常执行。
+// 用来证明 best-effort 语义：读模型入队失败不能把已经成功的写入变成 500。
+function failingEnqueueEnv(env: Env): Env {
+  const base = env.DB as unknown as Record<string, unknown>;
+  const prepare = base.prepare as (sql: string) => unknown;
+  return {
+    ...env,
+    DB: {
+      ...base,
+      prepare(sql: string) {
+        if (sql.includes("background_job")) throw new Error("模拟入队失败");
+        return prepare(sql);
+      },
+    } as unknown as D1Database,
+  };
+}
+
 describe("读模型触发：终场报分", () => {
   it("终场成功入队 rebuild=all（含 report），请求路径不调用 DO", async () => {
     const { env, sqlite } = freshEnv();
@@ -182,6 +199,29 @@ describe("读模型触发：终场报分", () => {
     expect(await res.json()).toMatchObject({ ok: true, winner: 500, standingsPending: true });
     expect(jobs(sqlite)).toEqual([]);
   });
+
+  it("入队失败不影响终场报分：仍 200、无 job、console.error 一次", async () => {
+    const { env, sqlite } = freshEnv();
+    stubCompute(env);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await finish(failingEnqueueEnv(env), 800, { scoreHome: 2, scoreAway: 1 });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, winner: 500, regenerated: false });
+      expect(jobs(sqlite)).toEqual([]);
+      // 报分本身照常落库：只有读模型入队失败
+      expect(
+        sqlGet<{ status: string; score_home: number; score_away: number }>(
+          sqlite,
+          "SELECT status, score_home, score_away FROM match WHERE id = 800",
+        ),
+      ).toEqual({ status: "finished", score_home: 2, score_away: 1 });
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy).toHaveBeenCalledWith("read-model enqueue failed:", "模拟入队失败");
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });
 
 describe("读模型触发：已完赛场事件修正", () => {
@@ -200,6 +240,34 @@ describe("读模型触发：已完赛场事件修正", () => {
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=toplists,stats,report&tid=7&mid=800", status: "pending" },
     ]);
+  });
+
+  it("入队失败不影响完赛场事件写入：仍 200、无 job、console.error 一次", async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayers(sqlite);
+    stubCompute(env);
+    await finish(env, 800, { scoreHome: 2, scoreAway: 1 });
+    clearJobs(sqlite);
+
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await postEvent(failingEnqueueEnv(env), 800, {
+        type: "goal",
+        entryId: 500,
+        playerId: 1,
+        minute: 50,
+      });
+      expect(res.status).toBe(200);
+      expect(jobs(sqlite)).toEqual([]);
+      // 事件本身照常落库：只有读模型入队失败
+      expect(
+        sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM match_event WHERE match_id = 800")!.n,
+      ).toBe(1);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy).toHaveBeenCalledWith("read-model enqueue failed:", "模拟入队失败");
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 
   it("PUT 修正事件入队 toplists/stats/report", async () => {
@@ -241,22 +309,60 @@ describe("读模型触发：已完赛场事件修正", () => {
   it("live 场录事件不入队（读模型只看完赛数据）", async () => {
     const { env, sqlite } = freshEnv();
     addPlayers(sqlite);
-    stubCompute(env);
+    const compute = stubCompute(env);
     await start(env, 800);
 
-    const res = await postEvent(env, 800, { type: "goal", entryId: 500, playerId: 1, minute: 10 });
+    const ctx = execCtx();
+    const res = await postEvent(env, 800, { type: "goal", entryId: 500, playerId: 1, minute: 10 }, ctx);
     expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([]);
+  });
+
+  it("live 场 PUT 事件不入队，也不调用 DO/waitUntil", async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayers(sqlite);
+    const compute = stubCompute(env);
+    await start(env, 800);
+    await postEvent(env, 800, { type: "goal", entryId: 500, playerId: 1, minute: 10 });
+    const eventId = sqlGet<{ id: number }>(sqlite, "SELECT id FROM match_event WHERE match_id = 800")!.id;
+    clearJobs(sqlite);
+
+    const ctx = execCtx();
+    const res = await putEvent(env, 800, eventId, { type: "goal", entryId: 500, playerId: 1, minute: 30 }, ctx);
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([]);
+  });
+
+  it("live 场 DELETE 事件不入队，也不调用 DO/waitUntil", async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayers(sqlite);
+    const compute = stubCompute(env);
+    await start(env, 800);
+    await postEvent(env, 800, { type: "goal", entryId: 500, playerId: 1, minute: 10 });
+    const eventId = sqlGet<{ id: number }>(sqlite, "SELECT id FROM match_event WHERE match_id = 800")!.id;
+    clearJobs(sqlite);
+
+    const ctx = execCtx();
+    const res = await delEvent(env, 800, eventId, ctx);
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([]);
   });
 
   it("pending 场录事件被拒（400），不入队", async () => {
     const { env, sqlite } = freshEnv();
     addPlayers(sqlite);
-    stubCompute(env);
+    const compute = stubCompute(env);
 
     const res = await postEvent(env, 800, { type: "goal", entryId: 500, playerId: 1 });
     expect(res.status).toBe(400);
     expect((await res.json()).message).toBe("比赛还没开打，开赛后才能录事件");
+    expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([]);
   });
 });
