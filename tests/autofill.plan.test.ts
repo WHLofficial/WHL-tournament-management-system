@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { applyMigrations, createTestD1, createTestKV } from "./d1";
+import { applyMigrations, createTestD1, createTestKV, insertPlayer } from "./d1";
 import { buildStandingsChainStmts, buildStandingsForStagesStmts } from "../worker/lib/standings";
 import { runStageRebuildGuard } from "../worker/lib/rebuild-guard";
 import { auditStmt } from "../worker/lib/audit";
@@ -58,6 +58,37 @@ function s9Env(opts: { targetMatches?: boolean } = {}) {
     MEDIA: {} as never,
     ASSETS: {} as never,
   };
+  return { env, sqlite };
+}
+
+// 在 s9Env 上补伤停日历：赛季 9 的窗口 400 映射到预赛（90）、冲刺组（91）与后续轮（93），
+// 重建前的快照靠 91 的映射把旧名册 entry 903 解析成 (team 93, season 9)。
+function s9InjuryEnv() {
+  const { env, sqlite } = s9Env();
+  sqlite.prepare("INSERT INTO season (id, name, weeks) VALUES (9, 'S9', 30)").run();
+  sqlite.prepare(
+    "INSERT INTO round_window (id, season_id, tournament_id, stream, round, leg, week, day_start, day_end) VALUES (400, 9, 9, 'league', 1, NULL, 1, 1, 7)"
+  ).run();
+  // 预赛（90）映射赛季：事件场次在 90，重算要从它解析出赛事日历
+  sqlite.prepare(
+    "INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round) VALUES (90, 1, 0, 400, 1)"
+  ).run();
+  // 冲刺组（91）映射赛季：重建前快照要靠它把 entry 903 解析成 (team 93, season 9)
+  sqlite.prepare(
+    "INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round) VALUES (91, 1, 0, 400, 1)"
+  ).run();
+  // 重建范围外的后续阶段（93，未配置取人规则 → 排期跳过）：留一场伤停窗口内的待赛，
+  // 重算才知道伤停上下文仍有效、并真的写一条 injury_recalc 审计
+  sqlite.prepare(
+    "INSERT INTO stage (id, tournament_id, kind, sort_order, name, config_json) VALUES (93, 9, 'round_robin', 4, '后续轮', '{}')"
+  ).run();
+  sqlite.prepare(
+    "INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round) VALUES (93, 1, 0, 400, 1)"
+  ).run();
+  sqlite.prepare(
+    "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status, kickoff_week, kickoff_day) VALUES (9200, 93, 1, 1, 903, 900, 'pending', 1, 2)"
+  ).run();
+  insertPlayer(sqlite, { id: 9300, teamId: 93, name: "P9300" });
   return { env, sqlite };
 }
 
@@ -241,6 +272,37 @@ describe("runStageRebuildGuard：replacedStageIds", () => {
     });
     expect(again.followUpOk).toBe(true);
     expect(again.replacedStageIds).toBeUndefined();
+  });
+});
+
+describe("runStageRebuildGuard：重建后伤停重算", () => {
+  it("重建前快照留住离队球队的伤停登记：只为快照里的 (team 93, season 9) 重算一次", async () => {
+    const { env, sqlite } = s9InjuryEnv();
+    await guardRejudge(env); // 首轮生成 91/92；91 的旧名册是 900-903
+    const evMatch = sqlite.prepare(
+      "SELECT id FROM match WHERE stage_id = 90 AND (home_entry_id = 903 OR away_entry_id = 903) LIMIT 1"
+    ).get() as { id: number };
+    // 事件场次的周次/日给出伤停窗口起点：day 0 受伤、out_days 2 → 归期 day 3
+    sqlite.prepare("UPDATE match SET kickoff_week = 1, kickoff_day = 1 WHERE id = ?").run(evMatch.id);
+    // 伤病事件挂在预赛（90）的完赛场次上：重建只删下游场次，事件不会被级联删掉
+    sqlite.prepare(
+      "INSERT INTO match_event (id, match_id, entry_id, player_id, type, minute, created_by) VALUES (9500, ?, 903, 9300, 'injury_minor', 10, 1)"
+    ).run(evMatch.id);
+    sqlite.prepare(
+      "INSERT INTO injury (id, team_id, player_id, event_id, injury_name, out_days, return_day, calendar_season_id, auto_expand) VALUES (1, 93, 9300, 9500, '踝关节扭伤', 2, 3, 9, 1)"
+    ).run();
+    flipBoundary(sqlite);
+
+    const res = await runStageRebuildGuard(
+      env.DB as D1Database,
+      { stageId: 90, tournamentId: 9, source: "scoring" },
+      [],
+      { autoFill: buildAutoFillPlan }
+    );
+    expect(res.replacedStageIds).toEqual([91, 92]);
+    expect(
+      sqlite.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'injury_recalc'").get()
+    ).toEqual({ n: 1 });
   });
 });
 

@@ -339,6 +339,8 @@ app.post("/:id/finish", async (c) => {
         // 淘汰赛阶段不在本路径。这一批必须在上面的榜批次提交后构建——回填取人读的是
         // 重算后的快照，否则末轮改变的名次会被旧快照覆盖
         autoFill: buildAutoFillPlan,
+        // 重建后的伤停重算沿用报分操作者身份（审计 actor）
+        actorUserId: c.get("user")?.id ?? null,
       });
     } catch (e) {
       if (e instanceof AdvancerError) {
