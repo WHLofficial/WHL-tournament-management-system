@@ -15,7 +15,12 @@ import {
   getTiebreakers,
   readStandings,
 } from "../../lib/standings";
-import { runStageRebuildGuard, type RebuildSource } from "../../lib/rebuild-guard";
+import {
+  runStageRebuildGuard,
+  type AutoFillPlan,
+  type AutoFillSkipReason,
+  type RebuildSource,
+} from "../../lib/rebuild-guard";
 import {
   claimScheduleJob,
   createOrReuseScheduleJob,
@@ -1868,25 +1873,19 @@ export async function takeRangePool(
 // 这一阶段的（fromStage 指定，或默认取紧邻上一阶段），就按其规则自动生成赛程。
 // 这样并列阶段（如第 1-4 名进 B、第 5-8 名进 C，都取自 A）会在 A 收官时同时生成。
 // cross 模板沿用旧语义：只由紧邻上一阶段收官触发（来源组在 buildCrossStagePlan 内解析）。
-// 返回待执行的 INSERT 语句（调用方与积分重算合并为一个 batch）；无事发生返回空数组。
-export async function buildAutoFillStmts(
+// 返回结构化计划：待执行的 INSERT 语句、已填位的阶段、以及每个未生成阶段的跳过原因。
+// 本任务只产出原因，不改变写入行为（调用方与积分重算合并为一个 batch）。
+export async function buildAutoFillPlan(
   env: { DB: D1Database },
   tid: number,
   prevStageId: number
-): Promise<D1PreparedStatement[]> {
-  const fin = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM match WHERE stage_id = ? AND status != 'finished'"
-  )
-    .bind(prevStageId)
-    .first<{ n: number }>();
-  if ((fin?.n ?? 0) !== 0) return [];
-
+): Promise<AutoFillPlan> {
   const prev = await env.DB.prepare(
     "SELECT id, kind, sort_order FROM stage WHERE id = ? AND tournament_id = ?"
   )
     .bind(prevStageId, tid)
     .first<{ id: number; kind: string; sort_order: number }>();
-  if (!prev) return [];
+  if (!prev) return { stmts: [], filled: [], skipped: [] };
 
   const stages = (
     await env.DB.prepare(
@@ -1902,15 +1901,14 @@ export async function buildAutoFillStmts(
       .sort((a, b) => b.sort_order - a.sort_order)[0] ?? null;
 
   const stmts: D1PreparedStatement[] = [];
+  const filled: AutoFillPlan["filled"] = [];
+  const skipped: AutoFillPlan["skipped"] = [];
+  const skip = (stageId: number, reason: AutoFillSkipReason, message: string) => {
+    skipped.push({ stageId, reason, message });
+  };
 
   for (const next of stages) {
     if (next.sort_order <= prev.sort_order) continue;
-    const hasAny = await env.DB.prepare("SELECT COUNT(*) AS n FROM match WHERE stage_id = ?")
-      .bind(next.id)
-      .first<{ n: number }>();
-    if ((hasAny?.n ?? 0) > 0) continue;
-    // 淘汰赛不再自动生成：首轮在赛程页点选落位，后续轮由晋级器填充
-    if (next.kind === "elim") continue;
 
     const cfg = (JSON.parse(next.config_json || "{}") ?? {}) as {
       loops?: number;
@@ -1937,30 +1935,61 @@ export async function buildAutoFillStmts(
 
     const take = cfg.source?.take;
     const hasRange = cfg.source?.from != null;
-    if (!take && !hasRange) continue;
+    if (!take && !hasRange) {
+      skip(next.id, "no_source", "未配置取人规则");
+      continue;
+    }
     // 来源阶段：fromStage 指定，或默认紧邻上一阶段；必须是刚完赛的 prev 才由本次触发
     const srcStage = cfg.source?.fromStage
       ? stages.find(
           (s) => s.id === cfg.source!.fromStage && s.sort_order < next.sort_order
         ) ?? null
       : immediatePrevOf(next.sort_order);
-    if (!srcStage || srcStage.id !== prev.id) continue;
-    if (srcStage.kind === "elim") continue; // 淘汰赛无名次可取；手动生成按钮会给明确报错
+    if (!srcStage || srcStage.id !== prev.id) {
+      skip(next.id, "not_trigger", "取人来源不是本次刚收官的阶段");
+      continue;
+    }
+    // 淘汰赛无名次可取；手动生成按钮会给明确报错
+    if (srcStage.kind === "elim") {
+      skip(next.id, "source_elim", "取人来源是淘汰赛阶段，没有名次可取");
+      continue;
+    }
     // 来源阶段必须全部完赛（fromStage 指向更早阶段时额外校验）
     const unfinished = await env.DB.prepare(
       "SELECT COUNT(*) AS n FROM match WHERE stage_id = ? AND status != 'finished'"
     )
       .bind(srcStage.id)
       .first<{ n: number }>();
-    if ((unfinished?.n ?? 0) !== 0) continue;
+    const remaining = unfinished?.n ?? 0;
+    if (remaining !== 0) {
+      skip(next.id, "source_unfinished", `来源阶段还剩 ${remaining} 场未完成`);
+      continue;
+    }
+    // 淘汰赛不再自动生成：首轮在赛程页点选落位，后续轮由晋级器填充
+    if (next.kind === "elim") {
+      skip(next.id, "target_elim", "目标阶段是淘汰赛，需手动落位首轮");
+      continue;
+    }
+    const hasAny = await env.DB.prepare("SELECT COUNT(*) AS n FROM match WHERE stage_id = ?")
+      .bind(next.id)
+      .first<{ n: number }>();
+    if ((hasAny?.n ?? 0) > 0) {
+      skip(next.id, "target_has_matches", "目标阶段已有场次，不自动生成");
+      continue;
+    }
 
     let pool: EntryRow[];
     try {
       pool = await takeRangePool(env, tid, next.id, cfg.source!);
-    } catch {
-      continue; // 区间越界等守卫未过：静默跳过
+    } catch (e) {
+      // 区间越界等守卫未过：把守卫的中文原因原样带进计划
+      skip(next.id, "range_error", e instanceof Error ? e.message : String(e));
+      continue;
     }
-    if (pool.length < 2) continue;
+    if (pool.length < 2) {
+      skip(next.id, "pool_too_small", "取到的队伍不足 2 支，无法生成赛程");
+      continue;
+    }
     // 自动回填跑在报分同步链路上：显式小预算 + 确定性 seed，不跑 15s 搜索；
     // write-anyway 语义与现状一致（忽略 balanced，单组/整体 unbalanced 照常写入）
     const sched = roundRobinSchedule(pool.length, cfg.loops === 2 ? 2 : 1, {
@@ -1974,8 +2003,9 @@ export async function buildAutoFillStmts(
       sched.matches.map((m) => ({ round: m.round, home: m.home + 1, away: m.away + 1 })),
       mixed
     );
+    filled.push({ stageId: next.id, poolSize: pool.length, replaced: false });
   }
-  return stmts;
+  return { stmts, filled, skipped };
 }
 
 app.delete("/:id/stages/:stageId/matches", async (c) => {

@@ -11,7 +11,7 @@ import {
 import { firstRoundSizeError, type ManualRow } from "../../lib/manualBracket";
 import { publicTournamentUrls, purgePublicUrls } from "../../lib/public-cache";
 import { rebuildStandingsReadModel } from "../../lib/read-model";
-import { buildAutoFillStmts } from "./schedule";
+import { buildAutoFillPlan } from "./schedule";
 import { getSuspensionConfig } from "../../lib/suspension";
 import { fetchMatchLineup, LineupError } from "../../lib/lineup";
 import { loadLineupDiff } from "../../lib/lineupDiff";
@@ -328,7 +328,7 @@ app.post("/:id/finish", async (c) => {
         // 小组/循环阶段全部完赛：按下一阶段的取人规则（cross 模板 / topN）自动生成首轮赛程；
         // 这一批必须在上面的榜批次提交后构建——回填取人读的是重算后的快照，否则末轮
         // 改变的名次会被旧快照覆盖（错队进入淘汰赛）
-        autoFill: buildAutoFillStmts,
+        autoFill: buildAutoFillPlan,
       });
     } catch (e) {
       if (e instanceof AdvancerError) {

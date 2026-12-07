@@ -2,7 +2,7 @@
 // 下一阶段首轮生成）失败时不再留下静默的半截状态（病根与协议见
 // docs/superpowers/specs/2026-10-15-standings-rebuild-self-heal-design.md）。
 //
-// 依赖方向：本文件只 import lib/standings。下一阶段首轮生成器（buildAutoFillStmts）住在
+// 依赖方向：本文件只 import lib/standings。下一阶段首轮生成器（buildAutoFillPlan）住在
 // routes/admin/schedule.ts，由调用方以参数注入——否则 lib 与 routes 互相 import 成环。
 import {
   AdvancerError,
@@ -30,12 +30,35 @@ export interface PendingRebuildMark {
 // 才能构建（回填取人读的是重算后的榜——scoring.ts 里 D1 缺陷的教训）。
 export type FollowUpStep = () => Promise<D1PreparedStatement[]>;
 
-// 下一阶段首轮生成器（routes/admin/schedule.ts 的 buildAutoFillStmts）。
+// 下一阶段首轮生成器（routes/admin/schedule.ts 的 buildAutoFillPlan）。
+// skipped 让「为什么没生成」成为可读数据：调用方可用它提示管理端，不必靠猜。
+export type AutoFillSkipReason =
+  | "no_source"
+  | "not_trigger"
+  | "source_elim"
+  | "source_unfinished"
+  | "target_elim"
+  | "target_has_matches"
+  | "pool_too_small"
+  | "range_error";
+
+export interface AutoFillSkip {
+  stageId: number;
+  reason: AutoFillSkipReason;
+  message: string;
+}
+
+export interface AutoFillPlan {
+  stmts: D1PreparedStatement[];
+  filled: Array<{ stageId: number; poolSize: number; replaced: boolean }>;
+  skipped: AutoFillSkip[];
+}
+
 export type AutoFillBuilder = (
   env: { DB: D1Database },
   tournamentId: number,
   prevStageId: number
-) => Promise<D1PreparedStatement[]>;
+) => Promise<AutoFillPlan>;
 
 export interface RebuildGuardResult {
   followUpOk: boolean;
@@ -91,7 +114,8 @@ export function stageFollowUpSteps(
         .bind(mark.stageId)
         .first<{ kind: string }>();
       if (!st || st.kind === "elim") return [];
-      return opts.autoFill!({ DB: db }, mark.tournamentId, mark.stageId);
+      const plan = await opts.autoFill!({ DB: db }, mark.tournamentId, mark.stageId);
+      return plan.stmts;
     },
   ];
 }

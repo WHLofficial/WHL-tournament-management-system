@@ -19,7 +19,7 @@ import {
   listPendingRebuilds,
   runStageRebuildGuard,
 } from "../worker/lib/rebuild-guard";
-import { buildAutoFillStmts } from "../worker/routes/admin/schedule";
+import { buildAutoFillPlan } from "../worker/routes/admin/schedule";
 
 type Env = Record<string, unknown>;
 
@@ -282,7 +282,7 @@ describe("报分链：降级如实回报 + cron 自愈", () => {
     ]);
 
     // cron（每小时一次）拿同一份欠账补跑：榜补算出来、账销掉
-    const healed = await healPendingRebuilds(flaky, { autoFill: buildAutoFillStmts });
+    const healed = await healPendingRebuilds(flaky, { autoFill: buildAutoFillPlan });
     expect(healed).toEqual({ healed: 1, failed: 0 });
     expect(standingOf(sqlite, 70, 500)).toMatchObject({ played: 1, pts: 3 });
     expect(pendingRows(sqlite)).toEqual([]);
@@ -323,7 +323,7 @@ describe("报分链：降级如实回报 + cron 自愈", () => {
     // 守卫内部会就地重试一次 ⇒ 要让它失败必须连失两批（模拟持续不可用，而不是一次抖动）
     const failedOnce = flakyEnv(env, (c) => (c <= 2 ? new Error("模拟补跑失败") : null));
     const first = await healPendingRebuilds(failedOnce, {
-      autoFill: buildAutoFillStmts,
+      autoFill: buildAutoFillPlan,
       logger: (m) => logs.push(m),
     });
     expect(first).toEqual({ healed: 1, failed: 1 });
@@ -333,7 +333,7 @@ describe("报分链：降级如实回报 + cron 自愈", () => {
     expect(standingOf(sqlite, 70, 500)).toMatchObject({ played: 1, pts: 3 });
 
     // 下一轮 cron：补干净最后一条
-    const second = await healPendingRebuilds(env, { autoFill: buildAutoFillStmts });
+    const second = await healPendingRebuilds(env, { autoFill: buildAutoFillPlan });
     expect(second).toEqual({ healed: 1, failed: 0 });
     expect(pendingRows(sqlite)).toEqual([]);
 

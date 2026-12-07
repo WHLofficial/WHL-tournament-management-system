@@ -8,7 +8,7 @@ import { runAccountMirror } from "./lib/accountMirror";
 import { healPendingRebuilds } from "./lib/rebuild-guard";
 import { recoverScheduleJobs } from "./lib/schedule-jobs";
 import { freezeClosedSeasonInjuries, sweepInjuryLifecycle } from "./lib/injuryLifecycle";
-import { buildAutoFillStmts } from "./routes/admin/schedule";
+import { buildAutoFillPlan } from "./routes/admin/schedule";
 import oidcRoutes from "./routes/oidc";
 import authRoutes from "./routes/auth";
 import adminRoutes from "./routes/admin";
@@ -106,7 +106,7 @@ export default Object.assign(app, {
     });
     ctx.waitUntil(frozen.then(() => syncRosterThenBackfill(env)));
     ctx.waitUntil(runAccountMirror(env));
-    ctx.waitUntil(healPendingRebuilds(env, { autoFill: buildAutoFillStmts }));
+    ctx.waitUntil(healPendingRebuilds(env, { autoFill: buildAutoFillPlan }));
     // 僵尸任务判死（双循环异步生成的 cron 兜底）：超时的 pending/running 标记 failed，不重跑
     ctx.waitUntil(recoverScheduleJobs(env));
     ctx.waitUntil(
