@@ -19,6 +19,7 @@ export interface FinishedMatch {
   stageKind: "elim" | "round_robin" | "group";
   stageName: string | null;
   round: number;
+  slot: number; // 同轮内的先后次序（as-of 赛前上下文的排序键）
   homeEntryId: number;
   awayEntryId: number;
   homeTeamName: string;
@@ -37,7 +38,7 @@ export interface FinishedMatch {
 
 // 导出给 tests/d1-read-plan.test.ts 跑 EXPLAIN QUERY PLAN 用（断言计划走哪条索引）
 export const FINISHED_COLS = `SELECT m.id, m.stage_id, s.tournament_id, t.name AS tournament_name,
-   s.kind AS stage_kind, s.name AS stage_name, m.round,
+   s.kind AS stage_kind, s.name AS stage_name, m.round, m.slot,
    m.home_entry_id, m.away_entry_id,
    ht.name AS home_team_name, at.name AS away_team_name,
    ht.logo_key AS home_logo_key, at.logo_key AS away_logo_key,
@@ -63,7 +64,7 @@ export const FINISHED_FROM_ROUND = `FROM match m INDEXED BY idx_match_stage
 
 type FinishedRow = {
   id: number; stage_id: number; tournament_id: number; tournament_name: string;
-  stage_kind: "elim" | "round_robin" | "group"; stage_name: string | null; round: number;
+  stage_kind: "elim" | "round_robin" | "group"; stage_name: string | null; round: number; slot: number;
   home_entry_id: number; away_entry_id: number;
   home_team_name: string; away_team_name: string;
   home_logo_key: string | null; away_logo_key: string | null;
@@ -82,6 +83,7 @@ function toFinished(r: FinishedRow): FinishedMatch {
     stageKind: r.stage_kind,
     stageName: r.stage_name,
     round: r.round,
+    slot: r.slot,
     homeEntryId: r.home_entry_id,
     awayEntryId: r.away_entry_id,
     homeTeamName: r.home_team_name,
@@ -374,6 +376,18 @@ export function subtractMatchContribution(rows: StandRow[], m: FinishedMatch): b
 export function standingsBefore(snap: StandingSnap, m: FinishedMatch): StandingSnap | null {
   const rows = snap.rows.map((r) => ({ ...r }));
   if (!subtractMatchContribution(rows, m)) return null;
+  rankRowsSimple(rows);
+  const byEntry = new Map(rows.map((r) => [r.entryId, r]));
+  return { rows, byEntry, leader: rows[0] };
+}
+
+// 截至某场开球时刻的快照：扣除该场及之后所有完赛场的贡献再重排。
+// 战报的赛前榜用这个，后续轮次完赛后重建旧战报也不会被改写。
+export function standingsAsOf(snap: StandingSnap, matches: FinishedMatch[]): StandingSnap | null {
+  const rows = snap.rows.map((r) => ({ ...r }));
+  for (const m of matches) {
+    if (!subtractMatchContribution(rows, m)) return null;
+  }
   rankRowsSimple(rows);
   const byEntry = new Map(rows.map((r) => [r.entryId, r]));
   return { rows, byEntry, leader: rows[0] };

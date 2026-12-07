@@ -779,6 +779,7 @@ describe("report narrativeFacts.lateFirstGoal", () => {
       stageKind: "round_robin",
       stageName: null,
       round: 1,
+      slot: 1,
       homeEntryId: 10,
       awayEntryId: 11,
       homeTeamName: "主队",

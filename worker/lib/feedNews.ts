@@ -85,7 +85,7 @@ async function weekMatches(db: D1Database, startISO: string, endISO: string): Pr
   const res = await db
     .prepare(
       `SELECT m.id, m.stage_id, s.tournament_id, t.name AS tournament_name,
-         s.kind AS stage_kind, s.name AS stage_name, m.round,
+         s.kind AS stage_kind, s.name AS stage_name, m.round, m.slot,
          m.home_entry_id, m.away_entry_id,
          ht.name AS home_team_name, at.name AS away_team_name,
          ht.logo_key AS home_logo_key, at.logo_key AS away_logo_key,
@@ -105,7 +105,7 @@ async function weekMatches(db: D1Database, startISO: string, endISO: string): Pr
     .bind(startISO, endISO)
     .all<{
       id: number; stage_id: number; tournament_id: number; tournament_name: string;
-      stage_kind: "elim" | "round_robin" | "group"; stage_name: string | null; round: number;
+      stage_kind: "elim" | "round_robin" | "group"; stage_name: string | null; round: number; slot: number;
       home_entry_id: number; away_entry_id: number;
       home_team_name: string; away_team_name: string;
       home_logo_key: string | null; away_logo_key: string | null;
@@ -123,6 +123,7 @@ async function weekMatches(db: D1Database, startISO: string, endISO: string): Pr
     stageKind: r.stage_kind,
     stageName: r.stage_name,
     round: r.round,
+    slot: r.slot,
     homeEntryId: r.home_entry_id,
     awayEntryId: r.away_entry_id,
     homeTeamName: r.home_team_name,

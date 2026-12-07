@@ -10,13 +10,14 @@ import {
   fetchEventRows,
   fetchMatchById,
   fetchScorerTotals,
+  fetchScoringEvents,
   fetchStageMaxRounds,
   fetchTournamentFinished,
   rankOf,
   rankRowsSimple,
   roundLabel,
   scorersBefore,
-  standingsBefore,
+  standingsAsOf,
   standingsSnapshot,
   subtractMatchContribution,
   type FinishedMatch,
@@ -710,11 +711,23 @@ export async function buildMatchReport(db: D1Database, mid: number): Promise<Mat
     const idx = tFinished.findIndex((x) => x.id === m.id);
     const beforeList = idx >= 0 ? tFinished.slice(0, idx) : tFinished.slice(0, -1);
     const afterList = idx >= 0 ? tFinished.slice(0, idx + 1) : tFinished;
+    // 赛前上下文按开球时刻 as-of：同阶段、同轮或更晚轮次（同轮按 slot）的完赛都要扣除，
+    // 否则后续轮次（如 R3 10:0）会改写旧战报的赛前榜/射手基线。
+    const asOfMatches = tFinished.filter(
+      (f) =>
+        f.stageId === m.stageId &&
+        (f.round > m.round || (f.round === m.round && f.slot >= m.slot)),
+    );
+    const asOfEvents = await fetchScoringEvents(db, asOfMatches.map((f) => f.id));
+    const asOfGoals = [...asOfEvents.values()]
+      .flat()
+      .filter((e) => e.player_id != null)
+      .map((e) => ({ playerId: e.player_id as number, pen: e.type === "pen_goal" }));
 
     // 1) 赛前态势 + 榜首大战
-    let before: ReturnType<typeof standingsBefore> = null;
+    let before: ReturnType<typeof standingsAsOf> = null;
     if (snap) {
-      before = standingsBefore(snap, m);
+      before = standingsAsOf(snap, asOfMatches);
       if (before) {
         const hb = before.byEntry.get(m.homeEntryId);
         const ab = before.byEntry.get(m.awayEntryId);
@@ -957,7 +970,7 @@ export async function buildMatchReport(db: D1Database, mid: number): Promise<Mat
       }))
       .filter((g) => g.playerId > 0);
     if (matchGoals.length > 0) {
-      const beforeScorers = scorersBefore(scorerTotals, matchGoals);
+      const beforeScorers = scorersBefore(scorerTotals, asOfGoals);
       const lines: string[] = [];
       const seen = new Set<number>();
       for (const pid of matchGoals) {
