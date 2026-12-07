@@ -1,5 +1,5 @@
 import type { Context } from "hono";
-import type { Bindings } from "../env";
+import type { AppEnv, Bindings } from "../env";
 
 /** 公开读模型的四类行：赛事级三种 + 单场战报。主键另一半由 model_key 区分。 */
 export type ReadModelKind = "standings" | "toplists" | "stats" | "report";
@@ -77,10 +77,7 @@ export function rebuildStandingsReadModel(
 }
 
 /** 把重建 Promise 挂到请求生命周期；单测/本地没有 executionCtx 时静默跳过。 */
-export function backgroundRebuild(
-  c: Context<{ Bindings: Bindings }>,
-  p: Promise<Response> | null
-): void {
+export function backgroundRebuild(c: Context<AppEnv>, p: Promise<Response> | null): void {
   if (!p) return;
   try {
     c.executionCtx.waitUntil(p.catch(() => {}));
@@ -90,7 +87,7 @@ export function backgroundRebuild(
 }
 
 /** 命中读模型：原样返回物化 body，并标记来源为 D1。 */
-export function readModelResponse(c: Context<{ Bindings: Bindings }>, body: string): Response {
+export function readModelResponse(c: Context<AppEnv>, body: string): Response {
   return c.body(body, 200, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
@@ -99,7 +96,7 @@ export function readModelResponse(c: Context<{ Bindings: Bindings }>, body: stri
 }
 
 /** 未命中：后台触发重建，先回 503 让客户端重试。 */
-export function readModelMiss(c: Context<{ Bindings: Bindings }>, query: string): Response {
+export function readModelMiss(c: Context<AppEnv>, query: string): Response {
   backgroundRebuild(c, rebuildReadModel(c.env, query));
   return c.body(
     JSON.stringify({ error: "read_model_missing", message: "数据准备中，请稍后重试" }),
