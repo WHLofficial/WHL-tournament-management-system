@@ -1148,7 +1148,7 @@ describe("清空场次、补全双循环与阶段结构", () => {
 
     const added = await post(draft.env, "/api/admin/tournaments/52/stages", { kind: "round_robin", loops: 2 });
     expect(added.status).toBe(201);
-    expect(await added.json()).toEqual({ ok: true, stageId: 521, sortOrder: 2 });
+    expect(await added.json()).toEqual({ ok: true, stageId: 521, sortOrder: 2, warnings: [] });
     const removed = await del(draft.env, "/api/admin/tournaments/52/stages/520");
     expect(await removed.json()).toEqual({ ok: true });
 

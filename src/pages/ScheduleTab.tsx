@@ -1481,10 +1481,12 @@ function AddStageForm({
       };
     }
     try {
-      const created = await api<{ stageId: number }>(
+      const created = await api<{ stageId: number; warnings?: string[] }>(
         `/api/admin/tournaments/${detail.tournament.id}/stages`,
         { method: "POST", body }
       );
+      // 取人区间拼起来有空档：阶段已建好，只提示漏取的名次
+      if (created.warnings?.length) window.alert(created.warnings.join("\n"));
       // 带入设置走独立端点（赛制参数的 PATCH 会按阶段类型刷给所有同类阶段）
       if (carryOn) {
         try {

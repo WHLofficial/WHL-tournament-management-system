@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { AppEnv } from "../../env";
 import { requirePermission } from "../../middleware/auth";
 import { mediaUrl } from "../../lib/media";
-import type { MatchDTO } from "../../../shared/types";
+import type { MatchDTO, StageSource } from "../../../shared/types";
 import {
   defaultCrossTemplate,
   drawGroups,
@@ -131,6 +131,82 @@ type AddStageBody = {
   source?: { take?: number; from?: number; to?: number; fromStage?: number; cross?: string[] };
 };
 
+// 取人区间归一化：take 等价 [1,take]；from/to 原样；cross / entries / 未配置不参与区间比较
+export function sourceRange(cfg: { source?: StageSource }): { from: number; to: number } | null {
+  const src = cfg.source;
+  if (!src) return null;
+  if (typeof src.from === "number" && typeof src.to === "number") {
+    return { from: Math.floor(src.from), to: Math.floor(src.to) };
+  }
+  if (typeof src.take === "number") return { from: 1, to: Math.floor(src.take) };
+  return null;
+}
+
+type RangeStageRow = {
+  id: number;
+  name: string | null;
+  sort_order: number;
+  config_json: string | null;
+};
+
+// 建阶段时校验取人区间：只和排在新阶段之前的阶段比。同源区间相交 → conflict（400）；
+// 同源区间拼起来在 1..最大名次内有空档 → warnings（不挡建阶段，只提示漏取的名次）。
+// 生效来源口径与 takeRangePool 一致：显式 fromStage，否则紧邻上一阶段。
+async function validateSourceRange(
+  db: D1Database,
+  tid: number,
+  sortOrder: number,
+  fromStage: number | null,
+  range: { from: number; to: number }
+): Promise<{ conflict: string | null; warnings: string[] }> {
+  const stages =
+    (
+      await db.prepare(
+        `SELECT id, name, sort_order, config_json FROM stage
+         WHERE tournament_id = ? AND sort_order < ? ORDER BY sort_order`
+      )
+        .bind(tid, sortOrder)
+        .all<RangeStageRow>()
+    ).results ?? [];
+  const prevIdOf = (before: number) =>
+    [...stages].reverse().find((s) => s.sort_order < before)?.id ?? null;
+  const effectiveSrc = fromStage ?? prevIdOf(sortOrder);
+  if (effectiveSrc === null) return { conflict: null, warnings: [] };
+
+  const sameSrc: Array<{ from: number; to: number }> = [];
+  for (const s of stages) {
+    const cfg = parseStageConfigJson(s.config_json) as { source?: StageSource };
+    const r = sourceRange(cfg);
+    if (!r) continue;
+    const srcId = cfg.source?.fromStage ?? prevIdOf(s.sort_order);
+    if (srcId !== effectiveSrc) continue;
+    if (range.from <= r.to && r.from <= range.to) {
+      return {
+        conflict: `取人区间第 ${range.from}-${range.to} 名与「${
+          s.name ?? `第 ${s.sort_order} 阶段`
+        }」（第 ${r.from}-${r.to} 名）重叠，请调整区间`,
+        warnings: [],
+      };
+    }
+    sameSrc.push(r);
+  }
+
+  const merged = [range, ...sameSrc].sort((a, b) => a.from - b.from || a.to - b.to);
+  const warnings: string[] = [];
+  let cursor = 1;
+  for (const r of merged) {
+    if (r.from > cursor) {
+      warnings.push(
+        r.from - 1 === cursor
+          ? `第 ${cursor} 名没有被任何后续阶段取用`
+          : `第 ${cursor}-${r.from - 1} 名没有被任何后续阶段取用`
+      );
+    }
+    cursor = Math.max(cursor, r.to + 1);
+  }
+  return { conflict: null, warnings };
+}
+
 app.post("/:id/stages", async (c) => {
   const tid = Number(c.req.param("id"));
   const body = await c.req.json<AddStageBody>().catch(() => null);
@@ -205,6 +281,16 @@ app.post("/:id/stages", async (c) => {
         ? { from: rangeFrom, to: rangeTo, ...(fromStage !== null ? { fromStage } : {}) }
         : undefined;
 
+  // 取人区间校验：跨组模板没有名次区间（sourceRange 返回 null），不参与；
+  // 同源区间相交直接 400，同源区间拼起来有空档只回 warnings（建阶段照常成功）
+  let warnings: string[] = [];
+  const range = sourceRange({ source });
+  if (range && !isFirst) {
+    const check = await validateSourceRange(c.env.DB, tid, sortOrder, fromStage, range);
+    if (check.conflict) return fail(c, 400, check.conflict);
+    warnings = check.warnings;
+  }
+
   let config: Record<string, unknown>;
   if (body.kind === "elim") {
     config = {
@@ -276,6 +362,7 @@ app.post("/:id/stages", async (c) => {
             stageId,
             sortOrder,
             mappingWarning: "stage_round_window 未迁移，映射待补",
+            warnings,
           },
           201
         );
@@ -291,7 +378,7 @@ app.post("/:id/stages", async (c) => {
       return c.json({ message: "阶段窗口映射写入失败，已回滚新建阶段，请重试" }, 500);
     }
   }
-  return c.json({ ok: true, stageId, sortOrder }, 201);
+  return c.json({ ok: true, stageId, sortOrder, warnings }, 201);
 });
 
 app.delete("/:id/stages/:stageId", async (c) => {
