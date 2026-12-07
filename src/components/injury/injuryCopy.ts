@@ -113,6 +113,8 @@ export const COPY = {
     note: "备注",
     candidateMeta: (days: number, count: number) => `${days} 天 · ${count} 个候选`,
     absentMatches: "缺阵场次",
+    currentTeam: (name: string) => `现队：${name}`,
+    extraMisses: (n: number) => `另有 ${n} 场已登记，不在当前候选`,
     autoHint: (days: number) => `已按 ${days} 天自动勾选`,
     manualHint: "已改手动；保存后不再随赛历重算。",
     groupCount: (n: number) => `${n} 场`,

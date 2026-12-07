@@ -60,14 +60,18 @@ export function InjuryRecordTable({ rows, activeId, onEdit, onView }: InjuryReco
               >
                 <td data-label={COPY.table.playerTeam} className="injury-cell-player">
                   <span className="injury-player">
-                    <TeamLogo name={injury.teamName} url={injury.teamLogoUrl} size={30} />
+                    <TeamLogo
+                      name={injury.displayTeamName}
+                      url={injury.displayTeamLogoUrl}
+                      size={30}
+                    />
                     <span className="injury-player-main">
                       <strong title={injury.playerName}>{injury.playerName}</strong>
                       <span
                         className="injury-sub"
-                        title={[injury.teamName, injury.position].filter(Boolean).join(" · ")}
+                        title={[injury.displayTeamName, injury.position].filter(Boolean).join(" · ")}
                       >
-                        {[injury.teamName, injury.position].filter(Boolean).join(" · ")}
+                        {[injury.displayTeamName, injury.position].filter(Boolean).join(" · ")}
                       </span>
                     </span>
                   </span>

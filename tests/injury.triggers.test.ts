@@ -84,6 +84,33 @@ describe("伤停触发聚合", () => {
     expect(sqlite.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action='injury_recalc'").get()).toEqual({ n: 1 });
   });
 
+  it("转会后新队独有比赛的触发按 current_team_id 找到登记", async () => {
+    const { sqlite, db } = fixture();
+    sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (12, 1, '黄队', ?)").run(iso);
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (502, 7, 12, 3)").run();
+    sqlite
+      .prepare(
+        "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status, kickoff_week, kickoff_day) VALUES (804, 70, 1, 4, 501, 502, 'pending', 1, 2)",
+      )
+      .run();
+    sqlite
+      .prepare("UPDATE player_team_history SET left_at = '2026-01-02T00:00:00.000Z' WHERE player_id = 100 AND left_at IS NULL")
+      .run();
+    sqlite
+      .prepare("INSERT INTO player_team_history (player_id, team_id, joined_at, source) VALUES (100, 11, '2026-01-02T00:00:00.000Z', 'transfer')")
+      .run();
+    sqlite.prepare("UPDATE injury SET current_team_id = 11, out_days = 5, return_day = 6 WHERE id = 1").run();
+
+    const result = await recalcInjuriesForMatches(db, [804], "schedule_add", { actorUserId: 1 });
+
+    expect(result.injuries).toBe(1);
+    expect(result.processed).toBe(1);
+    const row = sqlite
+      .prepare("SELECT team_id FROM injury_miss WHERE injury_id = 1 AND match_id = 804")
+      .get() as { team_id: number } | undefined;
+    expect(row?.team_id).toBe(11);
+  });
+
   it("已开赛的行永不自动撤销：801 转 live 后重算保留", async () => {
     const { sqlite, db } = fixture();
     sqlite.prepare("INSERT INTO injury_miss (injury_id, match_id, source) VALUES (1, 801, 'auto')").run();

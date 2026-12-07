@@ -1,6 +1,6 @@
 // 伤停生命周期服务测试（spec 2026-12-05 §4/§6/§8/§10.4/§10.5/§8.9）。
 // 用 mock DB 验证：读库参数、batch 语句顺序/守卫、meta.changes 校正、heal/unheal 快照、sweep 分页。
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   deriveInjuryState,
   healInjury,
@@ -62,6 +62,8 @@ interface Fixture {
   snapshotSkipped: Array<Record<string, unknown>>;
   /** 第二次及以后读 injury 时合并的字段（模拟 batch 后的库内状态）。 */
   injuryAfter: Record<string, unknown> | null;
+  /** 球员当前开放履历球队；null = 没有开放窗口。 */
+  openTeam: number | null;
   deleteChanges: number;
   insertChanges: number;
   diffFails: boolean;
@@ -70,6 +72,9 @@ interface Fixture {
 const BASE_INJURY: Record<string, unknown> = {
       id: 12,
       team_id: 3,
+      player_id: 100,
+      current_team_id: null,
+      season_end_team_id: null,
       event_id: 77,
       out_days: 7,
       return_day: 108,
@@ -96,6 +101,7 @@ function fixture(overrides: Partial<Fixture> = {}): Fixture {
       has_open: 1,
       match_count: 3,
       has_running_tournament: 1,
+      entry_count: 1,
     },
     resolution: {
       match_id: 900,
@@ -111,6 +117,7 @@ function fixture(overrides: Partial<Fixture> = {}): Fixture {
     sweepIds: [],
     snapshotSkipped: [],
     injuryAfter: null,
+    openTeam: null,
     deleteChanges: 1,
     insertChanges: 1,
     diffFails: false,
@@ -149,6 +156,9 @@ function candidate(
 function makeDb(fx: Fixture): FakeDB {
   let injuryReads = 0;
   return new FakeDB((sql, _params, mode) => {
+    if (sql.includes("FROM player_team_history h")) {
+      return mode === "first" && fx.openTeam != null ? { team_id: fx.openTeam } : null;
+    }
     if (sql.includes("WITH pairs AS")) return mode === "all" ? (fx.clock ? [fx.clock] : []) : null;
     if (sql.includes("WITH target AS")) return mode === "all" ? fx.backlog : null;
     if (sql.includes("JOIN match_event me")) {
@@ -196,6 +206,8 @@ describe("deriveInjuryState（§6.2）", () => {
     currentDay: 101,
     seasonClosed: false,
     hasUnscheduled: false,
+    matchCount: 1,
+    hasEntry: true,
   };
   const base = {
     healedAt: null,
@@ -310,7 +322,7 @@ describe("recalcInjuryLifecycle（§8.2/§8.4）", () => {
     expect(batch[1].sql).toContain("INSERT INTO injury_miss");
     expect(batch[1].sql).toContain("m.status IN ('pending', 'live')");
     expect(batch[1].sql).toContain("(i.healed_at IS NULL OR i.healed_source <> 'manual')");
-    expect(batch[1].params).toEqual([12, 106, 100, 108, 900]);
+    expect(batch[1].params).toEqual([12, 106, 100, 108, 900, 3]);
     expect(batch[2].sql).toContain("INSERT INTO audit_log");
 
     const diffWrite = db.log.find((l) => l.sql.includes("last_recalc_diff"));
@@ -626,5 +638,146 @@ describe("sweepInjuryLifecycle（§8.9）", () => {
     expect(sweepSql).toBeDefined();
     expect(sweepSql!.sql).toContain("ORDER BY (i.last_recalc_at IS NULL) DESC");
     expect(sweepSql!.params).toEqual([80]);
+  });
+});
+
+describe("recalcInjuryLifecycle（有效队 / 跨赛季守卫，spec 2026-12-06 §5.2）", () => {
+  const clockAt = (
+    teamId: number,
+    overrides: Record<string, unknown> = {},
+  ): Record<string, unknown> => ({
+    team_id: teamId,
+    season_id: 7,
+    earliest_pending: 101,
+    last_finished: null,
+    has_open: 1,
+    match_count: 3,
+    has_running_tournament: 1,
+    entry_count: 1,
+    ...overrides,
+  });
+
+  it("未转会：INSERT 绑定受伤队，不写列同步与归属订正", async () => {
+    const fx = fixture({ candidates: [candidate(106, 106, "pending")] });
+    const db = makeDb(fx);
+    const result = await recalcInjuryLifecycle(asDb(db), 12, "manual", NOW);
+    expect(result.ok).toBe(true);
+    const batch = db.batchCalls[0];
+    const insert = batch.find((s) => s.sql.includes("INSERT INTO injury_miss"));
+    expect(insert!.sql).toContain("team_id");
+    expect(insert!.params).toEqual([12, 106, 100, 108, 900, 3]);
+    expect(batch.some((s) => s.sql.includes("UPDATE injury SET current_team_id"))).toBe(false);
+    expect(batch.some((s) => s.sql.includes("UPDATE injury_miss SET team_id"))).toBe(false);
+  });
+
+  it("换队：时钟/候选/backlog 用开放队，旧 pending 删除、新 pending 带新队，列同步与归属订正进 batch", async () => {
+    const fx = fixture({
+      openTeam: 4,
+      clock: clockAt(4),
+      candidates: [candidate(104, 104, "pending")],
+      existing: [{ match_id: 102, source: "auto", status: "pending" }],
+    });
+    const db = makeDb(fx);
+    const result = await recalcInjuryLifecycle(asDb(db), 12, "player_transfer", NOW);
+    expect(result.ok).toBe(true);
+
+    const clockRead = db.log.find((l) => l.sql.includes("WITH pairs AS"));
+    expect(JSON.parse(String(clockRead!.params[0]))).toEqual([[4, 7]]);
+    const candRead = db.log.find((l) => l.sql.includes("JOIN stage s ON s.id = m.stage_id"));
+    expect(candRead!.params.slice(0, 3)).toEqual([4, 4, 7]);
+    const backlogRead = db.log.find((l) => l.sql.includes("WITH target AS"));
+    expect(JSON.parse(String(backlogRead!.params[0]))[0].teamId).toBe(4);
+
+    const batch = db.batchCalls[0];
+    const delIdx = batch.findIndex((s) => s.sql.includes("DELETE FROM injury_miss"));
+    const insIdx = batch.findIndex((s) => s.sql.includes("INSERT INTO injury_miss"));
+    expect(delIdx).toBeGreaterThanOrEqual(0);
+    expect(insIdx).toBeGreaterThan(delIdx);
+    expect(batch[insIdx].params).toEqual([12, 104, 100, 108, 900, 4]);
+
+    const syncIdx = batch.findIndex((s) => s.sql.includes("UPDATE injury SET current_team_id"));
+    const fixIdx = batch.findIndex((s) => s.sql.includes("UPDATE injury_miss SET team_id"));
+    expect(syncIdx).toBeGreaterThan(insIdx);
+    expect(fixIdx).toBeGreaterThan(syncIdx);
+    expect(batch[syncIdx].params).toEqual([4, 12]);
+    expect(batch[fixIdx].params).toEqual([4, 12]);
+
+    const diff = JSON.parse(
+      String(db.log.find((l) => l.sql.includes("last_recalc_diff"))!.params[0]),
+    );
+    expect(diff).toMatchObject({
+      added: [104],
+      removed: [102],
+      teamChanged: true,
+      fromTeamId: 3,
+      toTeamId: 4,
+    });
+  });
+
+  it("跨赛季/未报名：team_season_mismatch，零写入并告警", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const clock of [
+        clockAt(4, { match_count: 0 }),
+        clockAt(4, { entry_count: 0 }),
+      ]) {
+        const fx = fixture({ openTeam: 4, clock });
+        const db = makeDb(fx);
+        const result = await recalcInjuryLifecycle(
+          asDb(db),
+          12,
+          "player_transfer",
+          NOW,
+        );
+        expect(result.ok).toBe(false);
+        if (result.ok) continue;
+        expect(result.code).toBe("team_season_mismatch");
+        expect(db.batchCalls).toHaveLength(0);
+        expect(db.log.some((l) => l.sql.includes("last_recalc_diff"))).toBe(false);
+        expect(warn).toHaveBeenCalledWith("injury_team_season_mismatch", {
+          injuryId: 12,
+          from: 3,
+          to: 4,
+          seasonId: 7,
+        });
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("已冻结：不查开放窗口，时钟/候选按 season_end_team_id", async () => {
+    const fx = fixture({
+      injury: { season_end_team_id: 4 },
+      clock: clockAt(4),
+      candidates: [candidate(104, 104, "pending")],
+    });
+    const db = makeDb(fx);
+    const result = await recalcInjuryLifecycle(asDb(db), 12, "player_transfer", NOW);
+    expect(result.ok).toBe(true);
+    expect(db.log.some((l) => l.sql.includes("player_team_history"))).toBe(false);
+    const clockRead = db.log.find((l) => l.sql.includes("WITH pairs AS"));
+    expect(JSON.parse(String(clockRead!.params[0]))).toEqual([[4, 7]]);
+    const candRead = db.log.find((l) => l.sql.includes("JOIN stage s ON s.id = m.stage_id"));
+    expect(candRead!.params.slice(0, 2)).toEqual([4, 4]);
+    const insert = db.batchCalls[0].find((s) => s.sql.includes("INSERT INTO injury_miss"));
+    expect(insert!.params[5]).toBe(4);
+  });
+
+  it("unheal：恢复语句按来源绑定有效队与受伤队", async () => {
+    const fx = fixture({
+      injury: {
+        healed_at: "2026-12-01T00:00:00.000Z",
+        healed_source: "manual",
+        heal_snapshot: '{"101":"auto","42":"manual"}',
+        current_team_id: 4,
+      },
+    });
+    const db = makeDb(fx);
+    const result = await unhealInjury(asDb(db), 12, NOW);
+    expect(result.ok).toBe(true);
+    const restore = db.batchCalls[0][0];
+    expect(restore.sql).toContain("team_id");
+    expect(restore.params).toEqual([12, 4, 3, '{"42":"manual","101":"auto"}']);
   });
 });

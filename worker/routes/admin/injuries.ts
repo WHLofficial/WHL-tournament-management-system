@@ -16,6 +16,7 @@ import {
 } from "../../lib/injury";
 import {
   absoluteDay,
+  loadOpenTeamId,
   planAutoExpansion,
   resolveEventSeason,
 } from "../../lib/injuryCalendar";
@@ -23,6 +24,7 @@ import { durationPolicyOf } from "../../lib/injuryDraw";
 import {
   healInjury,
   loadInjuryLifecycleSnapshot,
+  loadTeamSeasonClocks,
   recalcInjuryLifecycle,
   unhealInjury,
 } from "../../lib/injuryLifecycle";
@@ -61,6 +63,8 @@ type InjuryEventRef = {
   type: string;
   match_id: number;
   team_id: number;
+  team_name: string | null;
+  team_logo_key: string | null;
 };
 
 const EVENT_NOT_FOUND = "伤病事件不存在（只支持 injury_minor / injury_major）";
@@ -72,9 +76,11 @@ async function loadInjuryEvent(
   return db
     .prepare(
       `SELECT me.id, me.entry_id, me.player_id, me.type, me.match_id,
-              e.team_id, m.stage_id, s.tournament_id
+              e.team_id, t.name AS team_name, t.logo_key AS team_logo_key,
+              m.stage_id, s.tournament_id
        FROM match_event me
        JOIN entry e ON e.id = me.entry_id
+       JOIN team t ON t.id = e.team_id
        JOIN match m ON m.id = me.match_id
        JOIN stage s ON s.id = m.stage_id
        WHERE me.id = ? AND me.type IN ('injury_minor', 'injury_major')`
@@ -197,13 +203,14 @@ function missInsertByEventStmt(
   db: D1Database,
   eventId: number,
   matchId: number,
-  source: "auto" | "manual"
+  source: "auto" | "manual",
+  teamId: number
 ): D1PreparedStatement {
   return db
     .prepare(
-      "INSERT INTO injury_miss (injury_id, match_id, source) VALUES ((SELECT id FROM injury WHERE event_id = ?), ?, ?)"
+      "INSERT INTO injury_miss (injury_id, match_id, source, team_id) VALUES ((SELECT id FROM injury WHERE event_id = ?), ?, ?, ?)"
     )
-    .bind(eventId, matchId, source);
+    .bind(eventId, matchId, source, teamId);
 }
 
 // GET /injuries?teamId=：登记列表。带 teamId → 该队（球队页）；不带 → 全部（集中管理页）
@@ -226,12 +233,38 @@ app.get("/events", async (c) => {
   return c.json({ events } satisfies InjuryEventCandidatesResp);
 });
 
-// GET /injuries/candidates?eventId= 或 ?teamId=：该队可勾选为缺阵的比赛（跨赛事、含已完赛）
-// eventId 是 UI spec §6.1 的口径；teamId 保留给旧行内表单调用方。
+type InjuryTeamRow = {
+  team_id: number;
+  current_team_id: number | null;
+  season_end_team_id: number | null;
+};
+
+/** 展示队：赛季末冻结队 ?? 当前队 ?? 受伤队（design §3/§4.3）。 */
+function displayTeamIdOfRow(row: InjuryTeamRow): number {
+  return row.season_end_team_id ?? row.current_team_id ?? row.team_id;
+}
+
+// GET /injuries/candidates?injuryId= / ?eventId= / ?teamId=：该队可勾选为缺阵的比赛（跨赛事、含已完赛）
+// injuryId 是已有登记的口径：自动登记按展示队、手动登记按受伤队（plan Task 8）；
+// eventId 是 UI spec §6.1 新建登记的口径；teamId 保留给旧行内表单调用方。
 app.get("/candidates", async (c) => {
+  const injuryIdRaw = c.req.query("injuryId");
   const eventIdRaw = c.req.query("eventId");
   let teamId: number;
-  if (eventIdRaw != null && eventIdRaw !== "") {
+  if (injuryIdRaw != null && injuryIdRaw !== "") {
+    const injuryId = Number(injuryIdRaw);
+    if (!Number.isInteger(injuryId) || injuryId <= 0)
+      return c.json({ message: "injuryId 不合法" }, 400);
+    const row = await c.env.DB.prepare(
+      `SELECT i.team_id, i.auto_expand, i.current_team_id, i.season_end_team_id
+       FROM injury i WHERE i.id = ?`
+    )
+      .bind(injuryId)
+      .first<InjuryTeamRow & { auto_expand: number }>();
+    if (!row) return c.json({ message: "登记不存在", code: "injury_not_found" }, 404);
+    // 转会后的自动登记跟展示队；手动登记的缺阵行归属受伤队（plan Task 8）。
+    teamId = row.auto_expand === 1 ? displayTeamIdOfRow(row) : row.team_id;
+  } else if (eventIdRaw != null && eventIdRaw !== "") {
     const eventId = Number(eventIdRaw);
     if (!Number.isInteger(eventId) || eventId <= 0)
       return c.json({ message: "eventId 不合法" }, 400);
@@ -241,7 +274,7 @@ app.get("/candidates", async (c) => {
   } else {
     teamId = Number(c.req.query("teamId"));
     if (!Number.isInteger(teamId) || teamId <= 0)
-      return c.json({ message: "缺少 eventId 或 teamId" }, 400);
+      return c.json({ message: "缺少 injuryId、eventId 或 teamId" }, 400);
   }
   const candidates = await listTeamMissCandidates(c.env.DB, teamId);
   return c.json({ candidates } satisfies InjuryCandidatesResp);
@@ -422,15 +455,40 @@ app.post("/", async (c) => {
     calendarSeasonId = cal.seasonId;
   }
 
+  // 创建时的赛季守卫（spec 2026-12-06 §4.2 / 全局约束）：把 current_team_id 定成开放队之前，
+  // 登记赛季非空时开放队必须在赛季里有 entry；不满足就落事件队，创建照常成功。
+  // 新建行没有旧值可比，判定基准永远是事件队。
+  let currentTeamId = ev.team_id;
+  let teamMismatch: { from: number; to: number; seasonId: number } | null = null;
+  const openTeamId = await loadOpenTeamId(c.env.DB, playerId);
+  if (openTeamId != null && openTeamId !== ev.team_id) {
+    if (calendarSeasonId == null) {
+      currentTeamId = openTeamId;
+    } else {
+      const clocks = await loadTeamSeasonClocks(c.env.DB, [
+        { teamId: openTeamId, seasonId: calendarSeasonId },
+      ]);
+      if (clocks.get(`${openTeamId}:${calendarSeasonId}`)?.hasEntry === true) {
+        currentTeamId = openTeamId;
+      } else {
+        teamMismatch = { from: ev.team_id, to: openTeamId, seasonId: calendarSeasonId };
+      }
+    }
+  }
+
   const batch: D1PreparedStatement[] = [
     c.env.DB
       .prepare(
-        `INSERT INTO injury (team_id, player_id, event_id, injury_name, note, created_by,
+        `INSERT INTO injury (team_id, team_name_snapshot, team_logo_key_snapshot, current_team_id,
+                             player_id, event_id, injury_name, note, created_by,
                              out_days, return_day, calendar_season_id, auto_expand, random_source, draw_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         ev.team_id,
+        ev.team_name,
+        ev.team_logo_key,
+        currentTeamId,
         playerId,
         ev.id,
         name,
@@ -459,7 +517,7 @@ app.post("/", async (c) => {
   if (!autoExpand) {
     batch.push(createAudit(missIds));
     for (const mid of missIds) {
-      batch.push(missInsertByEventStmt(c.env.DB, ev.id, mid, "manual"));
+      batch.push(missInsertByEventStmt(c.env.DB, ev.id, mid, "manual", ev.team_id));
     }
   }
   try {
@@ -474,6 +532,16 @@ app.post("/", async (c) => {
     .bind(ev.id)
     .first<{ id: number }>();
   const id = created?.id ?? 0;
+  // 守卫半途拦下的信息在读到登记 id 之后记（INSERT 之前没有 id）：
+  // 形态与 updateInjuryCurrentTeam / 重算的 injury_team_season_mismatch 一致。
+  if (teamMismatch && id) {
+    console.warn("injury_team_season_mismatch", {
+      injuryId: id,
+      from: teamMismatch.from,
+      to: teamMismatch.to,
+      seasonId: teamMismatch.seasonId,
+    });
+  }
   let reopened = false;
   if (id && autoExpand) {
     // 首轮快照：窗口内 pending/live/finished 全插（§9.1 #1）。重算异常只告警，
@@ -548,7 +616,8 @@ app.put("/:id", async (c) => {
   const row = await c.env.DB.prepare(
     `SELECT i.id, i.team_id, i.event_id, i.injury_name, i.out_days, i.return_day, i.auto_expand,
             i.random_source, i.draw_json, i.healed_at, i.healed_source, i.auto_heal_paused,
-            i.heal_snapshot, me.type AS event_type, me.match_id
+            i.heal_snapshot, i.current_team_id, i.season_end_team_id,
+            me.type AS event_type, me.match_id
      FROM injury i
      JOIN match_event me ON me.id = i.event_id
      WHERE i.id = ?`
@@ -568,6 +637,8 @@ app.put("/:id", async (c) => {
       healed_source: string | null;
       auto_heal_paused: number;
       heal_snapshot: string | null;
+      current_team_id: number | null;
+      season_end_team_id: number | null;
       event_type: string;
       match_id: number;
     }>();
@@ -612,19 +683,37 @@ app.put("/:id", async (c) => {
   const nameIssue = injuryNameIssue(name, outDays, isLegacyName);
   if (nameIssue) return c.json(nameIssue, nameIssue.status);
 
+  // 转会后的登记：受伤队与展示队（赛季末冻结队 ?? 当前队 ?? 受伤队）的比赛都可保留/重勾，
+  // 否则抽屉按展示队列出的候选会被这里一律 400 拒掉（finding 2026-12-07）。
+  // 同时记下每场的缺阵归属：展示队参赛 → 展示队，否则受伤队（手动行归属表）。
+  const displayTeamId = displayTeamIdOfRow(row);
+  const missTeamById = new Map<number, number>();
   if (missIds.length) {
     const ok = await c.env.DB.prepare(
-      `SELECT m.id FROM match m
+      `SELECT m.id,
+              CASE WHEN e1.team_id = ? OR COALESCE(e2.team_id, 0) = ? THEN 1 ELSE 0 END AS display_participates
+       FROM match m
        JOIN entry e1 ON e1.id = m.home_entry_id
        LEFT JOIN entry e2 ON e2.id = m.away_entry_id
        WHERE m.id IN (${missIds.map(() => "?").join(",")})
-         AND (e1.team_id = ? OR e2.team_id = ?)`
+         AND (e1.team_id IN (?, ?) OR COALESCE(e2.team_id, 0) IN (?, ?))`
     )
-      .bind(...missIds, row.team_id, row.team_id)
-      .all<{ id: number }>();
+      .bind(displayTeamId, displayTeamId, ...missIds, row.team_id, displayTeamId, row.team_id, displayTeamId)
+      .all<{ id: number; display_participates: number }>();
     const found = new Set((ok.results ?? []).map((r) => r.id));
+    for (const r of ok.results ?? []) {
+      missTeamById.set(r.id, r.display_participates === 1 ? displayTeamId : row.team_id);
+    }
     const bad = missIds.filter((x) => !found.has(x));
-    if (bad.length) return c.json({ message: `比赛 ${bad.join(", ")} 不是该队的比赛` }, 400);
+    if (bad.length)
+      return c.json(
+        {
+          message: `比赛 ${bad.join(", ")} 不是该队（受伤队或当前展示队）的比赛`,
+          code: "injury_miss_team_mismatch",
+          invalidMatchIds: bad,
+        },
+        400
+      );
   }
 
   const existingRows = await c.env.DB.prepare(
@@ -790,8 +879,8 @@ app.put("/:id", async (c) => {
     for (const mid of missIds) {
       batch.push(
         c.env.DB
-          .prepare("INSERT INTO injury_miss (injury_id, match_id, source) VALUES (?, ?, 'manual')")
-          .bind(id, mid)
+          .prepare("INSERT INTO injury_miss (injury_id, match_id, source, team_id) VALUES (?, ?, 'manual', ?)")
+          .bind(id, mid, missTeamById.get(mid) ?? row.team_id)
       );
     }
   } else {

@@ -16,7 +16,7 @@ import type {
   RecalcResult,
 } from "../../shared/types";
 import { auditStmt } from "./audit";
-import { listAutoMissCandidates, resolveEventSeason } from "./injuryCalendar";
+import { listAutoMissCandidates, loadOpenTeamId, resolveEventSeason } from "./injuryCalendar";
 import { planInjuryLifecycle, planReason, resolveInjuryWindow } from "./injuryLifecyclePlan";
 
 export { planInjuryLifecycle, resolveInjuryWindow } from "./injuryLifecyclePlan";
@@ -33,6 +33,10 @@ export interface TeamSeasonClock {
   currentDay: number | null;
   seasonClosed: boolean;
   hasUnscheduled: boolean;
+  /** 该队本赛季比赛场次（0 = 没有比赛）。 */
+  matchCount: number;
+  /** 该队本赛季是否有报名（tournament entry）；创建/同步/重算的赛季守卫读它。 */
+  hasEntry: boolean;
 }
 
 export interface RecalcError {
@@ -50,6 +54,9 @@ export type RecalcOutcome = RecalcResult | RecalcError;
 interface InjuryCoreRow {
   id: number;
   team_id: number;
+  player_id: number;
+  current_team_id: number | null;
+  season_end_team_id: number | null;
   event_id: number;
   out_days: number | null;
   return_day: number | null;
@@ -78,6 +85,7 @@ interface ClockRow {
   has_open: number;
   match_count: number;
   has_running_tournament: number;
+  entry_count: number;
 }
 
 interface InjuryStateMiss {
@@ -96,7 +104,8 @@ export interface InjuryStateInput {
   misses: readonly InjuryStateMiss[];
 }
 
-const INJURY_CORE_SQL = `SELECT i.id, i.team_id, i.event_id, i.out_days, i.return_day,
+const INJURY_CORE_SQL = `SELECT i.id, i.team_id, i.player_id, i.current_team_id, i.season_end_team_id,
+       i.event_id, i.out_days, i.return_day,
        i.calendar_season_id, i.auto_expand, i.healed_at, i.healed_source,
        i.auto_heal_paused, i.legacy_lifecycle, i.last_recalc_at, i.heal_snapshot,
        me.match_id
@@ -137,7 +146,8 @@ const TEAM_SEASON_CLOCK_SQL = `WITH pairs AS (
     JOIN entry e ON e.tournament_id = t.id AND e.team_id = p.team_id
 ), tournament_clock AS (
   SELECT team_id, season_id,
-         MAX(CASE WHEN status != 'archived' THEN 1 ELSE 0 END) AS has_running_tournament
+         MAX(CASE WHEN status != 'archived' THEN 1 ELSE 0 END) AS has_running_tournament,
+         COUNT(*) AS entry_count
     FROM team_tournament
    GROUP BY team_id, season_id
 )
@@ -146,7 +156,8 @@ SELECT p.team_id, p.season_id,
        mc.last_finished,
        COALESCE(mc.has_open, 0) AS has_open,
        COALESCE(mc.match_count, 0) AS match_count,
-       COALESCE(tc.has_running_tournament, 0) AS has_running_tournament
+       COALESCE(tc.has_running_tournament, 0) AS has_running_tournament,
+       COALESCE(tc.entry_count, 0) AS entry_count
   FROM pairs p
   LEFT JOIN match_clock mc
          ON mc.team_id = p.team_id AND mc.season_id = p.season_id
@@ -216,6 +227,25 @@ const UPDATE_INJURY_LAST_RECALC_SQL = `UPDATE injury SET last_recalc_at = ?
  WHERE id = ? AND auto_expand = 1
    AND (healed_source IS NULL OR healed_source <> 'manual')`;
 
+// spec 2026-12-06 §5.2：未冻结时把 current_team_id 跟到实时开放窗口。
+const SYNC_CURRENT_TEAM_SQL = `UPDATE injury SET current_team_id = ?
+ WHERE id = ? AND season_end_team_id IS NULL`;
+
+// 转会后的归属订正：保留下的旧队 pending 自动行改挂有效队；finished/manual 行不动。
+// 只订正有效队确实参加的比赛：partial 截断没删掉旧行时，不能把旧队的缺阵挂到没参赛的新队。
+const FIX_MISS_TEAM_SQL = `UPDATE injury_miss SET team_id = ?1
+ WHERE injury_id = ?2
+   AND source = 'auto'
+   AND team_id IS NOT ?1
+   AND EXISTS (
+     SELECT 1
+       FROM match m
+       JOIN entry e ON e.id IN (m.home_entry_id, m.away_entry_id)
+      WHERE m.id = injury_miss.match_id
+        AND m.status = 'pending'
+        AND e.team_id = ?1
+   )`;
+
 const UNHEAL_SQL = `UPDATE injury SET healed_at = NULL, healed_source = NULL
  WHERE id = ? AND healed_source = 'auto' AND auto_expand = 1`;
 
@@ -248,8 +278,8 @@ function insertMissSql(includeFinished: boolean, insertOnly: boolean): string {
     : includeFinished
       ? "'pending', 'live', 'finished'"
       : "'pending', 'live'";
-  return `INSERT INTO injury_miss (injury_id, match_id, source)
-SELECT ?1, m.id, 'auto'
+  return `INSERT INTO injury_miss (injury_id, match_id, source, team_id)
+SELECT ?1, m.id, 'auto', ?6
   FROM match m
  WHERE m.id = ?2
    AND m.status IN (${statuses})
@@ -267,7 +297,11 @@ SELECT ?1, m.id, 'auto'
 ON CONFLICT(injury_id, match_id) DO NOTHING`;
 }
 
-function toPrepared(db: D1Database, st: PlannedStatement): D1PreparedStatement {
+function toPrepared(
+  db: D1Database,
+  st: PlannedStatement,
+  teamId: number,
+): D1PreparedStatement {
   switch (st.kind) {
     case "clear_pause":
       return db.prepare(CLEAR_PAUSE_SQL).bind(st.injuryId);
@@ -284,7 +318,7 @@ function toPrepared(db: D1Database, st: PlannedStatement): D1PreparedStatement {
     case "insert":
       return db
         .prepare(insertMissSql(st.includeFinished, st.insertOnly))
-        .bind(st.injuryId, st.matchId, st.injuryDay, st.returnDay, st.eventMatchId);
+        .bind(st.injuryId, st.matchId, st.injuryDay, st.returnDay, st.eventMatchId, teamId);
     case "heal":
       return db
         .prepare(AUTO_HEAL_SQL)
@@ -314,6 +348,24 @@ function errorOf(
   return { ok: false, code, message, ...extra };
 }
 
+interface EffectiveTeamFields {
+  team_id: number;
+  /** 0 = 手动登记，不跟随转会，仍用受伤队。 */
+  auto_expand?: number;
+  current_team_id?: number | null;
+  season_end_team_id?: number | null;
+}
+
+/**
+ * 读存储值的有效队（spec 2026-12-06 §5.2）：自动登记取
+ * season_end_team_id ?? current_team_id ?? team_id；手动登记仍用受伤队。
+ * 未冻结时的实时开放窗口解析只在 recalcInjuryLifecycle 里做。
+ */
+function effectiveStoredTeamId(row: EffectiveTeamFields): number {
+  if (row.auto_expand !== 1) return row.team_id;
+  return row.season_end_team_id ?? row.current_team_id ?? row.team_id;
+}
+
 async function readInjuryCore(
   db: D1Database,
   injuryId: number,
@@ -331,7 +383,13 @@ async function readExistingMisses(
 
 function clockFromRow(row: ClockRow | null): TeamSeasonClock {
   if (!row) {
-    return { currentDay: null, seasonClosed: false, hasUnscheduled: false };
+    return {
+      currentDay: null,
+      seasonClosed: false,
+      hasUnscheduled: false,
+      matchCount: 0,
+      hasEntry: false,
+    };
   }
   const hasOpen = Number(row.has_open ?? 0);
   const hasRunning = Number(row.has_running_tournament ?? 0);
@@ -345,6 +403,8 @@ function clockFromRow(row: ClockRow | null): TeamSeasonClock {
     currentDay,
     seasonClosed: Number(row.match_count ?? 0) > 0 && hasOpen === 0 && hasRunning === 0,
     hasUnscheduled: hasOpen === 0 && hasRunning === 1,
+    matchCount: Number(row.match_count ?? 0),
+    hasEntry: Number(row.entry_count ?? 0) > 0,
   };
 }
 
@@ -374,6 +434,8 @@ export async function loadTeamSeasonClock(
       currentDay: null,
       seasonClosed: false,
       hasUnscheduled: false,
+      matchCount: 0,
+      hasEntry: false,
     }
   );
 }
@@ -535,9 +597,48 @@ export async function recalcInjuryLifecycle(
     return errorOf("out_days_missing", "该登记缺少伤停天数，请先补全");
   }
 
-  const clock = await loadTeamSeasonClock(db, core.team_id, season.seasonId);
+  // spec 2026-12-06 §5.2：先解析有效队。已冻结：season_end_team_id ?? current_team_id ?? team_id；
+  // 未冻结：实时开放窗口 → current_team_id → team_id。
+  const frozenTeamId =
+    core.season_end_team_id ?? core.current_team_id ?? core.team_id;
+  let effectiveTeamId: number;
+  let openTeamId: number | null = null;
+  if (core.season_end_team_id != null) {
+    effectiveTeamId = frozenTeamId;
+  } else {
+    openTeamId = await loadOpenTeamId(db, core.player_id);
+    if (openTeamId != null) {
+      effectiveTeamId = openTeamId;
+    } else {
+      effectiveTeamId = core.current_team_id ?? core.team_id;
+      console.warn("current_team_missing", {
+        injuryId: core.id,
+        playerId: core.player_id,
+      });
+    }
+  }
+
+  const clock = await loadTeamSeasonClock(db, effectiveTeamId, season.seasonId);
+  // 跨赛季保护（spec §5.2 硬约束）：有效队与受伤队不同时，当前队必须在登记赛季有报名且有比赛。
+  // 否则零写入：候选为空会把旧队 pending 自动行全部判 removed，而新队时钟 currentDay=null 永不结案。
+  if (
+    effectiveTeamId !== core.team_id &&
+    (clock.matchCount === 0 || !clock.hasEntry)
+  ) {
+    console.warn("injury_team_season_mismatch", {
+      injuryId: core.id,
+      from: core.team_id,
+      to: effectiveTeamId,
+      seasonId: season.seasonId,
+    });
+    return errorOf(
+      "team_season_mismatch",
+      "当前队在登记赛季没有报名或没有比赛，已跳过重算",
+    );
+  }
+
   const candidates = await listAutoMissCandidates(db, {
-    teamId: core.team_id,
+    teamId: effectiveTeamId,
     seasonId: season.seasonId,
     eventMatchId: core.match_id,
     injuryDay: window.injuryDay,
@@ -548,7 +649,7 @@ export async function recalcInjuryLifecycle(
   const plan: LifecyclePlan = planInjuryLifecycle({
     injury: {
       id: core.id,
-      teamId: core.team_id,
+      teamId: effectiveTeamId,
       eventMatchId: core.match_id,
       outDays: core.out_days,
       returnDay: core.return_day,
@@ -592,7 +693,7 @@ export async function recalcInjuryLifecycle(
 
   const backlogTarget: BacklogTarget = {
     injuryId,
-    teamId: core.team_id,
+    teamId: effectiveTeamId,
     seasonId: season.seasonId,
     eventMatchId: core.match_id,
     injuryDay: window.injuryDay,
@@ -623,7 +724,29 @@ export async function recalcInjuryLifecycle(
   }
 
   // §8.4 第 7 步：整个重算只有一次 batch（D1 batch 为隐式事务）。
-  const prepared = plan.statements.map((st) => toPrepared(db, st));
+  // 追加语句一律放在 plan.statements 之后，保持 results[i] 与 plan.statements[i] 的对应。
+  const teamChanged = effectiveTeamId !== core.team_id;
+  const prepared = plan.statements.map((st) =>
+    toPrepared(db, st, effectiveTeamId),
+  );
+  let syncIndex = -1;
+  let ownershipIndex = -1;
+  if (
+    core.season_end_team_id == null &&
+    openTeamId != null &&
+    openTeamId !== core.current_team_id
+  ) {
+    syncIndex = prepared.length;
+    prepared.push(db.prepare(SYNC_CURRENT_TEAM_SQL).bind(openTeamId, injuryId));
+  }
+  // insertOnly（补记）不删旧队 pending 行，也就不能改写它们的归属：
+  // 否则旧队的缺阵会被挂到一场新队没参加的比赛上，违背「只增不删」。
+  if (teamChanged && opts.insertOnly !== true && prepared.length > 0) {
+    ownershipIndex = prepared.length;
+    prepared.push(
+      db.prepare(FIX_MISS_TEAM_SQL).bind(effectiveTeamId, injuryId),
+    );
+  }
   const results = prepared.length > 0 ? await db.batch(prepared) : [];
 
   const added: number[] = [];
@@ -634,6 +757,10 @@ export async function recalcInjuryLifecycle(
     if (st.kind === "delete") (changes > 0 ? removed : skipped).push(st.matchId);
     if (st.kind === "insert") (changes > 0 ? added : skipped).push(st.matchId);
   });
+  const syncedCurrentTeam =
+    syncIndex >= 0 && changesOf(results[syncIndex]) > 0;
+  const reassignedMissTeam =
+    ownershipIndex >= 0 && changesOf(results[ownershipIndex]) > 0;
 
   // §8.4 第 8 步：重查 backlog；diff 单条尽力写，失败只记日志。
   let windowBacklog: InjuryWindowBacklog = { liveMatchIds: [], finishedMatchIds: [] };
@@ -660,7 +787,9 @@ export async function recalcInjuryLifecycle(
     removed.length > 0 ||
     skipped.length > 0 ||
     didUnheal ||
-    didHeal;
+    didHeal ||
+    syncedCurrentTeam ||
+    reassignedMissTeam;
   if (changed) {
     const diff: InjuryRecalcDiff = {
       added,
@@ -676,6 +805,9 @@ export async function recalcInjuryLifecycle(
         seasonClosed: clock.seasonClosed,
         insertOnly: opts.insertOnly === true,
       }),
+      teamChanged: teamChanged || undefined,
+      fromTeamId: teamChanged ? core.team_id : undefined,
+      toTeamId: teamChanged ? effectiveTeamId : undefined,
       trigger,
       at: now,
     };
@@ -718,6 +850,9 @@ interface HealConflictCore {
   match_id: number;
   out_days: number | null;
   return_day: number | null;
+  auto_expand?: number;
+  current_team_id?: number | null;
+  season_end_team_id?: number | null;
 }
 
 interface SeasonInfo {
@@ -745,7 +880,7 @@ async function healConflictFor(
     );
     if (window) {
       const candidates = await listAutoMissCandidates(db, {
-        teamId: core.team_id,
+        teamId: effectiveStoredTeamId(core),
         seasonId: seasonInfo.seasonId,
         eventMatchId: core.match_id,
         injuryDay: window.injuryDay,
@@ -781,6 +916,9 @@ export async function computeInjuryHealConflict(
     eventMatchId: number;
     outDays: number | null;
     returnDay: number | null;
+    autoExpand?: boolean;
+    currentTeamId?: number | null;
+    seasonEndTeamId?: number | null;
   },
 ): Promise<InjuryHealConflict> {
   const core: HealConflictCore = {
@@ -789,6 +927,9 @@ export async function computeInjuryHealConflict(
     match_id: input.eventMatchId,
     out_days: input.outDays,
     return_day: input.returnDay,
+    auto_expand: input.autoExpand === true ? 1 : 0,
+    current_team_id: input.currentTeamId ?? null,
+    season_end_team_id: input.seasonEndTeamId ?? null,
   };
   const pending = await db.prepare(PENDING_MISSES_SQL).bind(input.id).all<PendingMissRow>();
   const resolution = await resolveEventSeason(db, input.eventMatchId);
@@ -849,8 +990,11 @@ export async function loadInjuryLifecycleSnapshot(
     currentDay: null,
     seasonClosed: false,
     hasUnscheduled: false,
+    matchCount: 0,
+    hasEntry: false,
   };
-  if (season) clock = await loadTeamSeasonClock(db, core.team_id, season.seasonId);
+  const teamId = effectiveStoredTeamId(core);
+  if (season) clock = await loadTeamSeasonClock(db, teamId, season.seasonId);
 
   let windowBacklog: InjuryWindowBacklog | null = null;
   if (season && window) {
@@ -858,7 +1002,7 @@ export async function loadInjuryLifecycleSnapshot(
       const map = await listInjuryWindowBacklog(db, [
         {
           injuryId,
-          teamId: core.team_id,
+          teamId,
           seasonId: season.seasonId,
           eventMatchId: core.match_id,
           injuryDay: window.injuryDay,
@@ -881,10 +1025,13 @@ export async function loadInjuryLifecycleSnapshot(
   if (core.healed_source === "manual") {
     healConflict = await computeInjuryHealConflict(db, {
       id: core.id,
-      teamId: core.team_id,
+      teamId,
       eventMatchId: core.match_id,
       outDays: core.out_days,
       returnDay: core.return_day,
+      autoExpand: core.auto_expand === 1,
+      currentTeamId: core.current_team_id,
+      seasonEndTeamId: core.season_end_team_id,
     });
   }
   return {
@@ -1027,19 +1174,20 @@ export async function healInjury(
 
   let windowBacklog: InjuryWindowBacklog = { liveMatchIds: [], finishedMatchIds: [] };
   let currentDay: number | null = null;
+  const effectiveTeamId = effectiveStoredTeamId(core);
   if (seasonInfo) {
     const window = resolveInjuryWindow(
       { outDays: core.out_days, returnDay: core.return_day },
       seasonInfo,
     );
     if (window) {
-      const clock = await loadTeamSeasonClock(db, core.team_id, seasonInfo.seasonId);
+      const clock = await loadTeamSeasonClock(db, effectiveTeamId, seasonInfo.seasonId);
       currentDay = clock.currentDay;
       try {
         const map = await listInjuryWindowBacklog(db, [
           {
             injuryId,
-            teamId: core.team_id,
+            teamId: effectiveTeamId,
             seasonId: seasonInfo.seasonId,
             eventMatchId: core.match_id,
             injuryDay: window.injuryDay,
@@ -1119,17 +1267,19 @@ export async function unhealInjury(
   const restorable = snapshotIds.filter((id) => !restoredSkippedMatchIds.includes(id));
 
   const wasHealed = core.healed_at != null;
+  const effectiveTeamId = effectiveStoredTeamId(core);
   const batch: D1PreparedStatement[] = [
     db
       .prepare(
-        `INSERT INTO injury_miss (injury_id, match_id, source)
+        `INSERT INTO injury_miss (injury_id, match_id, source, team_id)
          SELECT ?, CAST(j.key AS INTEGER),
-                CASE WHEN j.value IN ('auto', 'manual') THEN j.value ELSE 'manual' END
+                CASE WHEN j.value IN ('auto', 'manual') THEN j.value ELSE 'manual' END,
+                CASE WHEN j.value = 'auto' THEN ? ELSE ? END
            FROM json_each(?) j
           WHERE EXISTS (SELECT 1 FROM match m WHERE m.id = CAST(j.key AS INTEGER))
          ON CONFLICT(injury_id, match_id) DO NOTHING`,
       )
-      .bind(injuryId, snapshotJson),
+      .bind(injuryId, effectiveTeamId, core.team_id, snapshotJson),
     db
       .prepare(
         `UPDATE injury
@@ -1183,15 +1333,18 @@ export async function unhealInjury(
     currentDay: null,
     seasonClosed: false,
     hasUnscheduled: false,
+    matchCount: 0,
+    hasEntry: false,
   };
   let windowBacklog: InjuryWindowBacklog | null = null;
+  const freshTeamId = effectiveStoredTeamId(fresh);
   if (season && window) {
-    clock = await loadTeamSeasonClock(db, fresh.team_id, season.seasonId);
+    clock = await loadTeamSeasonClock(db, freshTeamId, season.seasonId);
     try {
       const map = await listInjuryWindowBacklog(db, [
         {
           injuryId,
-          teamId: fresh.team_id,
+          teamId: freshTeamId,
           seasonId: season.seasonId,
           eventMatchId: core.match_id,
           injuryDay: window.injuryDay,
@@ -1307,4 +1460,280 @@ export async function sweepInjuryLifecycle(
     }
   }
   return result;
+}
+
+// ───────────────────── 转会同步与赛季末冻结（spec 2026-12-06 §5.2） ─────────────────────
+
+export interface CurrentTeamRow {
+  id: number;
+  player_id: number;
+  team_id: number;
+  current_team_id: number | null;
+  calendar_season_id: number | null;
+}
+
+export interface FreezeKey {
+  teamId: number;
+  seasonId: number;
+}
+
+export interface CurrentTeamReconcileStats {
+  /** 参与对账的球员数（去重后）。 */
+  players: number;
+  /** 实际改写 current_team_id 的登记行数。 */
+  changed: number;
+  /** 因新队当季未参赛而保持原值的登记行数。 */
+  blocked: number;
+  /** 没有开放窗口（已离队 / 历史无履历）的球员数。 */
+  missing: number;
+}
+
+// 每位球员取与 loadOpenTeamId 相同的「最新开放窗口」；一次查完再在内存里取首条。
+const OPEN_TEAM_WINDOWS_SQL = `SELECT h.player_id, h.team_id
+  FROM player_team_history h
+ WHERE h.left_at IS NULL
+   AND h.player_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))
+ ORDER BY h.joined_at DESC, h.id DESC`;
+
+const CURRENT_TEAM_CANDIDATES_SQL = `SELECT id, player_id, team_id, current_team_id, calendar_season_id
+  FROM injury
+ WHERE season_end_team_id IS NULL
+   AND player_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))`;
+
+const SET_CURRENT_TEAM_SQL = `UPDATE injury SET current_team_id = ?1
+ WHERE season_end_team_id IS NULL
+   AND id IN (SELECT CAST(value AS INTEGER) FROM json_each(?2))`;
+
+// 冻结后展示队固定为 COALESCE(season_end_team_id, current_team_id, team_id)；
+// 队名/队徽取冻结时刻的球队现行值。重复执行时 season_end_team_id 已非空，天然幂等。
+const FREEZE_SEASON_END_SQL = `UPDATE injury
+   SET season_end_team_id = COALESCE(season_end_team_id, current_team_id, team_id),
+       season_end_team_name_snapshot = (
+         SELECT t.name FROM team t
+          WHERE t.id = COALESCE(injury.season_end_team_id, injury.current_team_id, injury.team_id)),
+       season_end_team_logo_key_snapshot = (
+         SELECT t.logo_key FROM team t
+          WHERE t.id = COALESCE(injury.season_end_team_id, injury.current_team_id, injury.team_id))
+ WHERE season_end_team_id IS NULL
+   AND calendar_season_id = ?2
+   AND COALESCE(season_end_team_id, current_team_id, team_id) = ?1`;
+
+const FREEZE_CANDIDATES_SQL = `SELECT id, player_id, team_id, current_team_id, calendar_season_id
+  FROM injury
+ WHERE season_end_team_id IS NULL`;
+
+function displayTeamId(row: Pick<CurrentTeamRow, "team_id" | "current_team_id">): number {
+  return row.current_team_id ?? row.team_id;
+}
+
+function dedupePlayerIds(playerIds: number[]): number[] {
+  return [...new Set(playerIds.filter((id) => Number.isInteger(id)))];
+}
+
+function dedupeFreezeKeys(keys: FreezeKey[]): FreezeKey[] {
+  const seen = new Set<string>();
+  const out: FreezeKey[] = [];
+  for (const key of keys) {
+    const k = `${key.teamId}:${key.seasonId}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(key);
+  }
+  return out;
+}
+
+async function readOpenTeamByPlayer(
+  db: D1Database,
+  playerIds: number[],
+): Promise<Map<number, number>> {
+  const map = new Map<number, number>();
+  if (playerIds.length === 0) return map;
+  const res = await db
+    .prepare(OPEN_TEAM_WINDOWS_SQL)
+    .bind(JSON.stringify(playerIds))
+    .all<{ player_id: number; team_id: number }>();
+  for (const row of res.results ?? []) {
+    // 结果已按 joined_at DESC, id DESC 排序，每人取第一条即最新开放窗口。
+    if (!map.has(row.player_id)) map.set(row.player_id, row.team_id);
+  }
+  return map;
+}
+
+async function applyCurrentTeamUpdates(
+  db: D1Database,
+  byTeam: Map<number, number[]>,
+): Promise<number> {
+  if (byTeam.size === 0) return 0;
+  const statements = [...byTeam.entries()].map(([teamId, ids]) =>
+    db.prepare(SET_CURRENT_TEAM_SQL).bind(teamId, JSON.stringify(ids)),
+  );
+  const results = await db.batch(statements);
+  let changes = 0;
+  for (const res of results) changes += changesOf(res);
+  return changes;
+}
+
+async function applyFreeze(
+  db: D1Database,
+  keys: FreezeKey[],
+): Promise<number> {
+  if (keys.length === 0) return 0;
+  const statements = keys.map((key) =>
+    db.prepare(FREEZE_SEASON_END_SQL).bind(key.teamId, key.seasonId),
+  );
+  const results = await db.batch(statements);
+  let changes = 0;
+  for (const res of results) changes += changesOf(res);
+  return changes;
+}
+
+async function reconcileCurrentTeams(
+  db: D1Database,
+  playerIds: number[],
+  reason: "roster_sync" | "cron",
+): Promise<CurrentTeamReconcileStats> {
+  const stats: CurrentTeamReconcileStats = {
+    players: playerIds.length,
+    changed: 0,
+    blocked: 0,
+    missing: 0,
+  };
+  if (playerIds.length === 0) return stats;
+
+  const res = await db
+    .prepare(CURRENT_TEAM_CANDIDATES_SQL)
+    .bind(JSON.stringify(playerIds))
+    .all<CurrentTeamRow>();
+  const rows = res.results ?? [];
+  if (rows.length === 0) return stats;
+
+  const openTeams = await readOpenTeamByPlayer(db, playerIds);
+
+  const allowed: CurrentTeamRow[] = [];
+  const guardPairs: FreezeKey[] = [];
+  const seenPairs = new Set<string>();
+  const missingPlayers: number[] = [];
+  for (const row of rows) {
+    const openTeamId = openTeams.get(row.player_id);
+    if (openTeamId == null) {
+      if (reason === "roster_sync" && !missingPlayers.includes(row.player_id)) {
+        missingPlayers.push(row.player_id);
+      }
+      stats.missing += 1;
+      continue;
+    }
+    if (openTeamId === row.current_team_id) continue;
+    if (row.calendar_season_id == null) {
+      allowed.push(row);
+      continue;
+    }
+    const k = `${openTeamId}:${row.calendar_season_id}`;
+    if (!seenPairs.has(k)) {
+      seenPairs.add(k);
+      guardPairs.push({ teamId: openTeamId, seasonId: row.calendar_season_id });
+    }
+    allowed.push(row);
+  }
+
+  if (missingPlayers.length > 0) {
+    console.warn("current_team_missing", { playerIds: missingPlayers });
+  }
+
+  // 新队当季没有参赛记录（未报名 / 赛季未映射）时不能把缺阵挂过去，保持原值等下一轮。
+  const clocks = await loadTeamSeasonClocks(db, guardPairs);
+  const byTeam = new Map<number, number[]>();
+  for (const row of allowed) {
+    const openTeamId = openTeams.get(row.player_id)!;
+    if (row.calendar_season_id != null) {
+      const clock = clocks.get(`${openTeamId}:${row.calendar_season_id}`);
+      if (clock?.hasEntry !== true) {
+        stats.blocked += 1;
+        console.warn("injury_team_season_mismatch", {
+          injuryId: row.id,
+          from: row.current_team_id ?? row.team_id,
+          to: openTeamId,
+          seasonId: row.calendar_season_id,
+        });
+        continue;
+      }
+    }
+    const bucket = byTeam.get(openTeamId);
+    if (bucket) bucket.push(row.id);
+    else byTeam.set(openTeamId, [row.id]);
+  }
+
+  stats.changed = await applyCurrentTeamUpdates(db, byTeam);
+  return stats;
+}
+
+/**
+ * 把未冻结登记（season_end_team_id IS NULL）的 current_team_id 跟到球员当前开放窗口。
+ * 只写 current_team_id；calendar_season_id 非空且新队当季未参赛时保持原值并记日志。
+ * 返回实际改写的行数。
+ */
+export async function updateInjuryCurrentTeam(
+  db: D1Database,
+  playerIds: number[],
+  opts: { reason?: "roster_sync" | "cron" } = {},
+): Promise<number> {
+  const players = dedupePlayerIds(playerIds);
+  if (players.length === 0) return 0;
+  const stats = await reconcileCurrentTeams(db, players, opts.reason ?? "roster_sync");
+  return stats.changed;
+}
+
+/**
+ * 给定 (展示队, 赛季) 冻结：仅当该队赛季已关闭（有比赛、无未开赛、无进行中赛事）时，
+ * 把展示队写进 season_end_team_id 并存下当时的队名/队徽。手动登记、已伤愈登记一并冻结；
+ * 条件带 season_end_team_id IS NULL，重复调用不产生新写入。
+ */
+export async function freezeSeasonEndInjuries(
+  db: D1Database,
+  pairs: FreezeKey[],
+): Promise<number> {
+  const keys = dedupeFreezeKeys(pairs);
+  if (keys.length === 0) return 0;
+  const clocks = await loadTeamSeasonClocks(db, keys);
+  const closed = keys.filter(
+    (key) => clocks.get(`${key.teamId}:${key.seasonId}`)?.seasonClosed === true,
+  );
+  return applyFreeze(db, closed);
+}
+
+/**
+ * cron 兜底（spec 2026-12-06 §6）：先把已关闭（展示队, 赛季）的登记冻结，
+ * 再对没被冻结的登记按球员对账 current_team_id（遗留形态回填、休赛期转会等）。
+ * 只写 current_team_id / season_end_*，不动 injury.team_id 和已完赛缺阵行。
+ */
+export async function freezeClosedSeasonInjuries(db: D1Database): Promise<number> {
+  const res = await db.prepare(FREEZE_CANDIDATES_SQL).all<CurrentTeamRow>();
+  const rows = res.results ?? [];
+  if (rows.length === 0) return 0;
+
+  const pairs: FreezeKey[] = [];
+  const seenPairs = new Set<string>();
+  for (const row of rows) {
+    if (row.calendar_season_id == null) continue;
+    const key = `${displayTeamId(row)}:${row.calendar_season_id}`;
+    if (seenPairs.has(key)) continue;
+    seenPairs.add(key);
+    pairs.push({ teamId: displayTeamId(row), seasonId: row.calendar_season_id });
+  }
+
+  const clocks = await loadTeamSeasonClocks(db, pairs);
+  const closedKeys = pairs.filter(
+    (key) => clocks.get(`${key.teamId}:${key.seasonId}`)?.seasonClosed === true,
+  );
+  const frozen = await applyFreeze(db, closedKeys);
+
+  const closedSet = new Set(closedKeys.map((key) => `${key.teamId}:${key.seasonId}`));
+  const remaining = rows.filter(
+    (row) =>
+      row.calendar_season_id == null ||
+      !closedSet.has(`${displayTeamId(row)}:${row.calendar_season_id}`),
+  );
+  const playerIds = dedupePlayerIds(remaining.map((row) => row.player_id));
+  const stats = await reconcileCurrentTeams(db, playerIds, "cron");
+  console.log("injury_current_team_reconcile", stats);
+  return frozen;
 }

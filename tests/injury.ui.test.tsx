@@ -199,6 +199,9 @@ function injury(over: Partial<InjuryStatusDTO> & { id: number }): InjuryStatusDT
     teamId: 10,
     teamName: "东城联",
     teamLogoUrl: "/api/media/team/10.png",
+    displayTeamId: 10,
+    displayTeamName: "东城联",
+    displayTeamLogoUrl: "/api/media/team/10.png",
     playerId: 100,
     playerName: "林晓",
     position: "前锋",
@@ -242,6 +245,9 @@ function healedInjury(): InjuryStatusDTO {
     id: 2,
     teamId: 20,
     teamName: "北城队",
+    displayTeamId: 20,
+    displayTeamName: "北城队",
+    displayTeamLogoUrl: "/api/media/team/20.png",
     playerId: 200,
     playerName: "周野",
     injuryName: "膝盖挫伤",
@@ -479,6 +485,71 @@ describe("管理端伤停页", () => {
     expect($$(".injury-table tbody tr")).toHaveLength(1);
   });
 
+  it("展示队：表格/球队筛选按 displayTeam*，受伤时旧队名仍可搜索", async () => {
+    list = [
+      injury({
+        id: 1,
+        state: "active",
+        stateReason: "before_return",
+        teamId: 10,
+        teamName: "东城联",
+        teamLogoUrl: "/api/media/team/10.png",
+        displayTeamId: 11,
+        displayTeamName: "南港FC",
+        displayTeamLogoUrl: "/api/media/team/11.png",
+        misses: [miss({ matchId: 902, status: "pending" })],
+      }),
+      injury({
+        id: 2,
+        state: "active",
+        stateReason: "before_return",
+        playerId: 200,
+        playerName: "周野",
+        teamId: 20,
+        teamName: "北城队",
+        teamLogoUrl: "/api/media/team/20.png",
+        displayTeamId: 20,
+        displayTeamName: "北城队",
+        displayTeamLogoUrl: "/api/media/team/20.png",
+        misses: [miss({ matchId: 903, status: "pending" })],
+      }),
+    ];
+    await mountPage();
+
+    const first = $$(".injury-table tbody tr")[0];
+    expect(first.textContent).toContain("南港FC");
+    expect(first.textContent).not.toContain("东城联");
+    expect(first.querySelector("img.team-logo")?.getAttribute("src")).toBe("/api/media/team/11.png");
+
+    // 球队下拉按展示队去重，受伤时旧队名不再作为筛选项
+    const teamSelect = $$(".injury-select")[1] as HTMLSelectElement;
+    expect([...teamSelect.options].map((o) => o.textContent)).toEqual([
+      "全部球队",
+      "南港FC",
+      "北城队",
+    ]);
+
+    // 搜索仍认受伤时队名（转会后旧名也能找到人）
+    setValue($(".injury-search") as HTMLInputElement, "东城联");
+    await flush();
+    let rows = $$(".injury-table tbody tr");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("林晓");
+
+    setValue($(".injury-search") as HTMLInputElement, "");
+    setValue(teamSelect, "11");
+    await flush();
+    rows = $$(".injury-table tbody tr");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("林晓");
+
+    setValue(teamSelect, "20");
+    await flush();
+    rows = $$(".injury-table tbody tr");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("周野");
+  });
+
   it("待建面板列出事件并可建立登记；没有待建事件时给空态", async () => {
     await mountPage();
 
@@ -549,6 +620,172 @@ describe("管理端伤停页", () => {
     expect(bodyText()).toContain("自动伤愈 ·");
     expect(buttonByText("撤销伤愈")).toBeTruthy();
     expect(buttonByText("关闭")).toBeTruthy();
+  });
+
+  it("转会后的登记：候选走 injuryId、头部保留受伤队快照、主客按展示队", async () => {
+    // 已转会：受伤队仍是东城联，展示队是南港FC
+    const moved = injury({
+      id: 1,
+      state: "active",
+      stateReason: "before_return",
+      displayTeamId: 11,
+      displayTeamName: "南港FC",
+      displayTeamLogoUrl: "/api/media/team/11.png",
+      misses: [
+        miss({ matchId: 902, status: "pending", kickoffWeek: 3, kickoffDay: 2 }),
+        miss({ matchId: 810, status: "pending", round: 1, kickoffWeek: 1, kickoffDay: 1 }),
+      ],
+    });
+    list = [moved];
+    // 候选按展示队（11）返回：新队主场，旧队比赛不在候选里
+    candidates = [
+      candidate({
+        matchId: 902,
+        homeTeamId: 11,
+        awayTeamId: 20,
+        homeTeamName: "南港FC",
+        awayTeamName: "北城队",
+      }),
+    ];
+
+    await mountPage();
+    click(buttonByText("编辑登记"));
+    await flush();
+
+    // 已有登记按登记取候选（injuryId），不再用事件球队
+    expect(calls.some((c) => c.url.includes("/candidates?injuryId=1"))).toBe(true);
+    expect(calls.some((c) => c.url.includes("/candidates?eventId="))).toBe(false);
+
+    expect(text(".injury-drawer-title")).toContain("林晓");
+    expect(text(".injury-drawer-title")).toContain("东城联");
+    expect(text(".injury-drawer-title")).not.toContain("南港FC");
+    expect(text(".injury-current-team")).toContain("现队：南港FC");
+
+    // 主客与对手按展示队判定：902 是南港FC主场
+    const candidateRow = $$(".injury-match-row").find((row) =>
+      (row.textContent ?? "").includes("第 4 轮"),
+    );
+    expect(candidateRow?.textContent).toContain("主场");
+    expect(candidateRow?.textContent).toContain("北城队");
+
+    // 不在候选里的旧缺阵行编辑态也渲染、默认勾选，可手动取消
+    const extraRow = () =>
+      $$(".injury-match-row").find((row) => (row.textContent ?? "").includes("第 1 轮"));
+    expect(extraRow()?.textContent).toContain("未开打");
+    const extraBox = extraRow()!.querySelector("input") as HTMLInputElement;
+    expect(extraBox.checked).toBe(true);
+    click(extraBox);
+    await flush();
+    expect((extraRow()!.querySelector("input") as HTMLInputElement).checked).toBe(false);
+
+    // 改成该天数池内的伤名，避免被「伤名不在池里」拦下（旧伤名只作为回填项保留）
+    const nameSelect = $("#injury-name") as HTMLSelectElement;
+    const option = [...nameSelect.options].find((item) => item.value === "脑震荡");
+    expect(option).toBeTruthy();
+    setValue(nameSelect, option!.value);
+    await flush();
+
+    click(buttonByText("保存登记"));
+    await flush();
+    const put = calls.find((c) => c.method === "PUT" && c.url.endsWith("/api/admin/injuries/1"));
+    expect(((put?.body ?? {}) as { missMatchIds?: number[] }).missMatchIds).toEqual([902]);
+  });
+
+  it("改名未转会：抽屉头部保留受伤时快照，不出现现队提示", async () => {
+    // 展示队 id 与受伤队 id 相同，只是球队改名；不是转会，不能提示「现队」。
+    const renamed = injury({
+      id: 1,
+      state: "active",
+      stateReason: "before_return",
+      displayTeamId: 10,
+      displayTeamName: "东城联新名",
+      displayTeamLogoUrl: "/api/media/team/10.png",
+      misses: [miss({ matchId: 902, status: "pending", kickoffWeek: 3, kickoffDay: 2 })],
+    });
+    list = [renamed];
+
+    await mountPage();
+    click(buttonByText("编辑登记"));
+    await flush();
+
+    expect(text(".injury-drawer-title")).toContain("东城联");
+    expect(text(".injury-drawer-title")).not.toContain("东城联新名");
+    expect(has(".injury-current-team")).toBe(false);
+  });
+
+  it("手动登记转会后：候选来自受伤队，主客/对手也按受伤队判定", async () => {
+    // 手动登记的候选来源是受伤队（东城联），不会随转会切到展示队（南港FC）
+    const manualMoved = injury({
+      id: 3,
+      state: "active",
+      stateReason: "before_return",
+      autoExpand: false,
+      displayTeamId: 11,
+      displayTeamName: "南港FC",
+      displayTeamLogoUrl: "/api/media/team/11.png",
+      misses: [],
+    });
+    list = [manualMoved];
+    candidates = [
+      candidate({
+        matchId: 800,
+        round: 2,
+        homeTeamId: 10,
+        awayTeamId: 12,
+        homeTeamName: "东城联",
+        awayTeamName: "西城队",
+      }),
+    ];
+
+    await mountPage();
+    click(buttonByText("编辑登记"));
+    await flush();
+
+    expect(calls.some((c) => c.url.includes("/candidates?injuryId=3"))).toBe(true);
+    expect(text(".injury-drawer-title")).toContain("东城联");
+    expect(text(".injury-current-team")).toContain("现队：南港FC");
+
+    // 800 是东城联主场：按受伤队判定才不会全判成客场/vs 本队
+    const row = $$(".injury-match-row").find((item) =>
+      (item.textContent ?? "").includes("第 2 轮"),
+    );
+    expect(row?.textContent).toContain("主场");
+    expect(row?.textContent).toContain("西城队");
+    expect(row?.textContent).not.toContain("东城联");
+  });
+
+  it("只读抽屉也展示不在候选里的缺阵行，勾选禁用不参与自动勾选", async () => {
+    list = [
+      injury({
+        id: 1,
+        state: "healed",
+        stateReason: "healed_manual",
+        healedAt: "2026-12-04T03:20:00.000Z",
+        healedSource: "manual",
+        displayTeamId: 11,
+        displayTeamName: "南港FC",
+        displayTeamLogoUrl: "/api/media/team/11.png",
+        misses: [
+          miss({ matchId: 810, status: "finished", round: 1, kickoffWeek: 1, kickoffDay: 1 }),
+        ],
+      }),
+    ];
+    candidates = [];
+
+    await mountPage();
+    click(buttonByText("已伤愈"));
+    await flush();
+    click(buttonByText("查看登记"));
+    await flush();
+
+    expect(text(".injury-drawer-title")).toContain("东城联");
+    expect(text(".injury-drawer-title")).not.toContain("南港FC");
+    expect(text(".injury-current-team")).toContain("现队：南港FC");
+    const row = $$(".injury-match-row").find((item) => (item.textContent ?? "").includes("第 1 轮"));
+    expect(row?.textContent).toContain("已完赛");
+    const box = row!.querySelector("input") as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    expect(box.disabled).toBe(true);
   });
 
   it("复出日按 R = D + N + 1 现算；旧服务端按 windowVersion 反推 D", async () => {

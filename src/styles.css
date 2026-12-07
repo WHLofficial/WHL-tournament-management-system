@@ -7602,6 +7602,13 @@ button.injury-kpi-action:hover {
   white-space: normal;
 }
 
+.injury-current-team {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
 .injury-drawer-head .injury-badge { margin-left: 6px; }
 
 .injury-icon-btn {

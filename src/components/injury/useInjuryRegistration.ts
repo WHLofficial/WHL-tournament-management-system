@@ -61,6 +61,7 @@ export function useInjuryRegistration({
   onClose,
 }: RegistrationOptions) {
   const injury = session.injury;
+  const injuryId = injury?.id ?? null;
   const readOnly = session.readOnly;
   const maxOutDays = config?.maxOutDays ?? null;
 
@@ -162,14 +163,17 @@ export function useInjuryRegistration({
     );
   }, [calendar, draw, fallback, injuryName, mode, note, outDays, randomSource, selected]);
 
-  // 候选比赛：按事件取该队可勾选比赛（UI spec §6.1 口径）。
+  // 候选比赛：已有登记按 injuryId（自动登记取展示队、手动登记取受伤队），新建按事件队。
+  // 转会后的自动登记缺阵行已挪到新队，候选必须跟着展示队走，否则新队独有比赛编辑不了。
   useEffect(() => {
     let cancelled = false;
     setCandidatesLoading(true);
     setCandidatesError(null);
-    api<InjuryCandidatesResp>(
-      `/api/admin/injuries/candidates?eventId=${session.event.eventId}`,
-    )
+    const path =
+      injuryId != null
+        ? `/api/admin/injuries/candidates?injuryId=${injuryId}`
+        : `/api/admin/injuries/candidates?eventId=${session.event.eventId}`;
+    api<InjuryCandidatesResp>(path)
       .then((resp) => {
         if (!cancelled) setCandidates(resp.candidates);
       })
@@ -182,7 +186,7 @@ export function useInjuryRegistration({
     return () => {
       cancelled = true;
     };
-  }, [session.event.eventId]);
+  }, [injuryId, session.event.eventId]);
 
   // 候选晚到但天数已填：自动模式补一次勾选（已有勾选不覆盖）。
   useEffect(() => {
@@ -482,6 +486,20 @@ export function useInjuryRegistration({
     [readOnly],
   );
 
+  const visibleCandidates = useMemo(
+    () => candidates.filter((c) => c.matchId !== session.event.matchId),
+    [candidates, session.event.matchId],
+  );
+  // 已有缺阵但不在候选里的场（转会前旧队/转会后的场次）：编辑态也要能看到并取消勾选，
+  // 否则选中集合里带着看不见的 id，保存时用户无法把登记改对。
+  const extraMisses = useMemo(() => {
+    if (!injury) return [];
+    const candidateIds = new Set(candidates.map((c) => c.matchId));
+    return injury.misses.filter(
+      (m) => m.matchId !== session.event.matchId && !candidateIds.has(m.matchId),
+    );
+  }, [candidates, injury, session.event.matchId]);
+
   return {
     readOnly,
     event: session.event,
@@ -507,7 +525,8 @@ export function useInjuryRegistration({
         : null,
     nameError,
     returnLabel,
-    candidates: candidates.filter((c) => c.matchId !== session.event.matchId),
+    candidates: visibleCandidates,
+    extraMisses,
     candidatesLoading,
     candidatesError,
     calendar,

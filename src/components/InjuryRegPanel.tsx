@@ -11,8 +11,9 @@ import type {
   InjurySeverity,
   InjuryStatusDTO,
 } from "../../shared/types";
+import { missTeamIdOf } from "../../shared/injuryTeam";
 import { COPY } from "./injury/injuryCopy";
-import { isHealed } from "./injury/injuryModel";
+import { isHealed, missTitle } from "./injury/injuryModel";
 
 const MATCH_STATUS: Record<"pending" | "live" | "finished", string> = {
   pending: "未开打",
@@ -56,7 +57,13 @@ export function InjuryRegPanel({
 
   useEffect(() => {
     let dead = false;
-    api<InjuryCandidatesResp>(`/api/admin/injuries/candidates?teamId=${teamId}`)
+    // 已有登记按登记取候选：自动登记跟展示队（转会后是新队），手动登记跟受伤队；
+    // 新建登记仍按球队取候选。
+    const path =
+      existing?.id != null
+        ? `/api/admin/injuries/candidates?injuryId=${existing.id}`
+        : `/api/admin/injuries/candidates?teamId=${teamId}`;
+    api<InjuryCandidatesResp>(path)
       .then((b) => {
         // 只留下 id 合法的行：候选来自网络，缺 matchId 的坏行会让所有复选框共用一个
         // undefined 状态——点一场就全被勾上，保存时还会把 undefined 发出去。
@@ -68,7 +75,7 @@ export function InjuryRegPanel({
     return () => {
       dead = true;
     };
-  }, [teamId]);
+  }, [existing?.id, teamId]);
 
   // 伤名不再按事件档位过滤（spec §4.5：档位只决定 out_days 分布）；
   // 旧面板没有天数输入，因此列全部 active 名，按常见度从高到低。
@@ -152,6 +159,10 @@ export function InjuryRegPanel({
       return `${playerName} 的伤停登记已撤销`;
     });
 
+  // 主客/对手按与候选来源一致的队判定：自动登记跟展示队，手动登记跟受伤队；
+  // 新建登记没有 existing，回退调用方传入的球队。
+  const ownTeamId = existing ? missTeamIdOf(existing) : teamId;
+
   // 候选按赛事分组：跨赛事勾选时能分清是哪届的场次
   const groups = new Map<number, { name: string; list: InjuryMissCandidateDTO[] }>();
   for (const x of cand ?? []) {
@@ -159,6 +170,14 @@ export function InjuryRegPanel({
     if (g) g.list.push(x);
     else groups.set(x.tournamentId, { name: x.tournamentName, list: [x] });
   }
+
+  // 已有登记但不在候选里的场（转会前旧队场次等）：也要渲染并可取消，
+  // 否则“已勾选 N 场”里含看不见的场。候选未加载完前不渲染，避免先闪一遍。
+  const candidateIds = new Set((cand ?? []).map((x) => x.matchId));
+  const extraMisses =
+    cand !== null || loadErr != null
+      ? (existing?.misses ?? []).filter((m) => !candidateIds.has(m.matchId))
+      : [];
 
   return (
     <div className="injury-reg">
@@ -193,7 +212,7 @@ export function InjuryRegPanel({
           <div className="injury-reg-matches">
             {g.list.map((x) => {
               // 候选比赛只对登记这支球队有意义：显示对手 + 本队是主是客
-              const isHome = x.homeTeamId === teamId;
+              const isHome = x.homeTeamId === ownTeamId;
               const opponent = isHome ? x.awayTeamName : x.homeTeamName;
               return (
                 <label key={x.matchId}>
@@ -216,6 +235,28 @@ export function InjuryRegPanel({
           </div>
         </div>
       ))}
+      {extraMisses.length > 0 && (
+        <div>
+          <div className="injury-reg-group">{COPY.drawer.extraMisses(extraMisses.length)}</div>
+          <div className="injury-reg-matches">
+            {extraMisses.map((m) => (
+              <label key={m.matchId}>
+                <input
+                  type="checkbox"
+                  checked={picked.has(m.matchId)}
+                  disabled={busy}
+                  onChange={() => toggle(m.matchId)}
+                />
+                <span>{missTitle(m)}</span>
+                <span className="ir-status">
+                  {MATCH_STATUS[m.status]}
+                  {m.status === "finished" ? "（补录）" : ""}
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
       {existing != null && isHealed(existing) && collectionChanged && (
         <p className="injury-hint">{COPY.heal.reopenWarn}</p>
       )}

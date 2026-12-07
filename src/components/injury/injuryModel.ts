@@ -31,8 +31,13 @@ export interface PageFilters {
 export interface DrawerEvent {
   eventId: number;
   matchId: number;
+  /** 受伤时快照；抽屉头始终展示这一队名。 */
   teamId: number;
   teamName: string;
+  /** 展示队（season_end ?? current ?? 受伤队）；只有已有登记才有，仅转会（展示队 id ≠ 受伤队 id）时提示现队。 */
+  displayTeamId?: number;
+  displayTeamName?: string;
+  displayTeamLogoUrl?: string | null;
   playerId: number | null;
   playerName: string;
   severity: "minor" | "major";
@@ -160,7 +165,7 @@ export function filterInjuries(
   return list.filter((injury) => {
     if (filters.tab === "active" && !isActive(injury)) return false;
     if (filters.tab === "healed" && !isHealed(injury)) return false;
-    if (filters.teamId != null && injury.teamId !== filters.teamId) return false;
+    if (filters.teamId != null && injury.displayTeamId !== filters.teamId) return false;
     if (filters.mode !== "all" && modeOf(injury) !== filters.mode) return false;
     if (
       filters.tournamentId != null &&
@@ -169,7 +174,9 @@ export function filterInjuries(
       return false;
     }
     if (q) {
-      const hay = `${injury.playerName} ${injury.teamName} ${injury.injuryName ?? ""}`.toLowerCase();
+      // 展示队（现队/赛季末冻结队）与受伤时队名都可搜，避免转会后旧名搜不到人
+      const hay =
+        `${injury.playerName} ${injury.displayTeamName} ${injury.teamName} ${injury.injuryName ?? ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -189,8 +196,11 @@ export function tournamentOptions(
 }
 
 export function teamOptions(list: readonly InjuryStatusDTO[]): { id: number; name: string }[] {
+  // 展示队分组/筛选：赛季末冻结队 ?? 当前队 ?? 受伤队
   const seen = new Map<number, string>();
-  for (const injury of list) if (!seen.has(injury.teamId)) seen.set(injury.teamId, injury.teamName);
+  for (const injury of list) {
+    if (!seen.has(injury.displayTeamId)) seen.set(injury.displayTeamId, injury.displayTeamName);
+  }
   return [...seen.entries()].map(([id, name]) => ({ id, name }));
 }
 
@@ -311,6 +321,10 @@ export function drawerEventFromInjury(injury: InjuryStatusDTO): DrawerEvent {
     matchId: injury.fromMatchId,
     teamId: injury.teamId,
     teamName: injury.teamName,
+    // 头部用受伤时快照；展示队只用于“现队”提示，不参与主客判定。
+    displayTeamId: injury.displayTeamId,
+    displayTeamName: injury.displayTeamName,
+    displayTeamLogoUrl: injury.displayTeamLogoUrl,
     playerId: injury.playerId,
     playerName: injury.playerName,
     severity: injury.severity,

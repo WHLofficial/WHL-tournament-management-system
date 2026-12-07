@@ -5,6 +5,7 @@ import type {
   InjuryMissCandidateDTO,
   InjuryStatusDTO,
 } from "../../../shared/types";
+import { missTeamIdOf } from "../../../shared/injuryTeam";
 import { useTimeFmt } from "../../lib/datetime";
 import { BODY_PART_LABELS, COPY } from "./injuryCopy";
 import { isHealed, matchRowTitle, missTitle, modeOf, type DrawerSession } from "./injuryModel";
@@ -49,6 +50,9 @@ export function InjuryDrawer({
   });
   const injury = session.injury;
   const readOnly = session.readOnly;
+  // 缺阵行主客/对手按与候选来源一致的队判定：自动登记跟展示队，手动登记跟受伤队；
+  // 新建登记没有 injury，回退事件队。
+  const ownTeamId = injury ? missTeamIdOf(injury) : session.event.teamId;
   const healed = injury != null && isHealed(injury);
   const legacyHealed = healed && injury?.healedAt == null;
   const healedAtLabel = injury?.healedAt ? time(injury.healedAt) : null;
@@ -161,6 +165,13 @@ export function InjuryDrawer({
             <h2 id={titleId} className="injury-drawer-title" tabIndex={-1} ref={titleRef}>
               {session.event.playerName} <span>· {session.event.teamName}</span>
             </h2>
+            {session.event.displayTeamId != null &&
+            session.event.displayTeamName &&
+            session.event.displayTeamId !== session.event.teamId ? (
+              <div className="injury-current-team">
+                {COPY.drawer.currentTeam(session.event.displayTeamName)}
+              </div>
+            ) : null}
             <div className="injury-event-line">
               <span>{session.event.eventLine}</span>
               {session.event.minute != null ? <span> · 第 {session.event.minute} 分钟</span> : null}
@@ -426,7 +437,7 @@ export function InjuryDrawer({
               </div>
               {group.rows.map((row) => {
                 const checked = reg.selected.has(row.matchId);
-                const homeAway = row.homeTeamId === session.event.teamId ? COPY.home : COPY.away;
+                const homeAway = row.homeTeamId === ownTeamId ? COPY.home : COPY.away;
                 return (
                   <label className="injury-match-row" key={row.matchId}>
                     <input
@@ -436,7 +447,7 @@ export function InjuryDrawer({
                       onChange={() => reg.toggleMatch(row.matchId)}
                     />
                     <span className="injury-match-main">
-                      <strong>{matchRowTitle(row, session.event.teamId)}</strong>
+                      <strong>{matchRowTitle(row, ownTeamId)}</strong>
                       <span className="injury-sub">
                         {`${homeAway} · ${COPY.matchStatus[row.status]}`}
                       </span>
@@ -456,15 +467,27 @@ export function InjuryDrawer({
             </section>
           ))}
 
-          {readOnly && reg.candidates.length === 0 && injury && injury.misses.length > 0 ? (
+          {/* 已有缺阵但不在当前候选里的场（转会后的旧队场次等）：编辑态也能取消勾选，
+              只读态原样展示，不参与自动勾选。 */}
+          {!reg.candidatesLoading && reg.extraMisses.length > 0 ? (
             <section className="injury-match-group">
-              {injury.misses.map((miss) => (
-                <div className="injury-match-row" key={miss.matchId}>
-                  <input type="checkbox" checked readOnly disabled />
+              <div className="injury-match-group-head">
+                <strong>{COPY.drawer.absentMatches}</strong>
+                <span>{COPY.drawer.extraMisses(reg.extraMisses.length)}</span>
+              </div>
+              {reg.extraMisses.map((miss) => (
+                <label className="injury-match-row" key={miss.matchId}>
+                  <input
+                    type="checkbox"
+                    checked={reg.selected.has(miss.matchId)}
+                    disabled={readOnly}
+                    onChange={() => reg.toggleMatch(miss.matchId)}
+                  />
                   <span className="injury-match-main">
                     <strong>{missTitle(miss)}</strong>
+                    <span className="injury-sub">{COPY.matchStatus[miss.status]}</span>
                   </span>
-                </div>
+                </label>
               ))}
             </section>
           ) : null}

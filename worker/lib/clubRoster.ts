@@ -23,6 +23,7 @@
 // 防止俱乐部平台半截快照把整队关空。
 import type { Bindings } from "../env";
 import { metaSyncLog, syncPlayerMeta } from "./clubMeta";
+import { afterRosterSync } from "./injuryTriggers";
 
 export interface ClubSquadPlayer {
   fcId: number;
@@ -343,6 +344,9 @@ export async function runRosterSync(env: Bindings): Promise<RosterSyncRun> {
         (s.skippedTeams.length ? `、骤降跳过 ${s.skippedTeams.length} 队` : "") +
         (s.skipped ? `（跳过：${s.skipped}）` : "")
     );
+    // 名册落库后先把伤停归属跟到新队、再按球员重算缺阵行（spec 2026-12-06 §5.2）。
+    // 钩子内部自己吞异常：伤停是派生数据，不能把一次重算失败记成名册同步失败。
+    await afterRosterSync(env.DB, s.touchedPlayerIds, { actorUserId: null });
     // 名册对账完再补球员元数据（FC26 属性 / 徽章 / 身高，见 clubMeta.ts）。
     // meta 是附加展示数据：这里再兜一层，任何意外都只记日志，绝不让名册同步看起来失败。
     try {

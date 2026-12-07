@@ -1,7 +1,7 @@
 // 伤停登记路由 + scoring 联动集成测试：兼容模式会话驱动真实 app。
 // 钉死：登记必须挂伤病事件、跨赛事勾选校验、severity 名库档位校验、
 // 删事件级联撤登记（带提示）、挂登记时改事件类型 409、伤停中派生口径。
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import { hashPassword } from "../worker/lib/crypto";
@@ -172,6 +172,37 @@ describe("伤停登记路由", () => {
     expect(row.note).toBeNull();
     expect((sqlite.prepare("SELECT match_id FROM injury_miss WHERE injury_id = ?").all(id) as unknown as { match_id: number }[]).map((r) => r.match_id)).toEqual([810]);
 
+    // 转会 10→11 后：受伤队（810）与展示队（820）的比赛都可重勾；
+    // 手动行归属按「该场参赛方中的展示队，否则受伤队」。
+    sqlite.prepare("INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status) VALUES (820, 70, 3, 1, 501, NULL, 'pending')").run();
+    sqlite.prepare("UPDATE injury SET current_team_id = 11 WHERE id = ?").run(id);
+    const moved = await put(env, `/api/admin/injuries/${id}`, {
+      injuryName: "跖骨骨折",
+      note: null,
+      missMatchIds: [810, 820],
+    });
+    expect(moved.status).toBe(200);
+    expect(
+      sqlite
+        .prepare("SELECT match_id, source, team_id FROM injury_miss WHERE injury_id = ? ORDER BY match_id")
+        .all(id)
+    ).toEqual([
+      { match_id: 810, source: "manual", team_id: 10 },
+      { match_id: 820, source: "manual", team_id: 11 },
+    ]);
+
+    // 受伤队与展示队都不参加的场：结构化错误码 + 可读文案（不只回裸比赛 id）
+    const rejected = await put(env, `/api/admin/injuries/${id}`, { missMatchIds: [9999] });
+    expect(rejected.status).toBe(400);
+    const rejectedBody = (await rejected.json()) as {
+      code?: string;
+      message?: string;
+      invalidMatchIds?: number[];
+    };
+    expect(rejectedBody.code).toBe("injury_miss_team_mismatch");
+    expect(rejectedBody.invalidMatchIds).toEqual([9999]);
+    expect(rejectedBody.message).toContain("不是该队");
+
     expect((await del(env, `/api/admin/injuries/${id}`)).status).toBe(200);
     expect(sqlite.prepare("SELECT id FROM injury WHERE id = ?").get(id)).toBeUndefined();
     expect(sqlite.prepare("SELECT id FROM injury_miss WHERE injury_id = ?").all(id).length).toBe(0);
@@ -225,6 +256,257 @@ describe("伤停登记路由", () => {
   });
 });
 
+// 伤停球队快照与展示队（spec 2026-12-06 §4.3/§7.2）：
+// 受伤事实 team* 走 team_name_snapshot/team_logo_key_snapshot；
+// 展示队 displayTeam* = season_end ?? current ?? event，筛选按 displayTeamId。
+describe("伤停球队快照与展示队", () => {
+  type Row = {
+    teamId: number;
+    teamName: string;
+    teamLogoUrl: string | null;
+    displayTeamId: number;
+    displayTeamName: string;
+    displayTeamLogoUrl: string | null;
+    playerName: string;
+    misses: { matchId: number }[];
+    recoverPercent: number;
+  };
+  const rows = async (res: Response) => ((await res.json()) as { injuries: Row[] }).injuries;
+
+  it("受伤时快照：改名/换徽后 teamName/teamLogoUrl 不变，展示队跟现行名", async () => {
+    const { env, sqlite } = freshEnv();
+    await post(env, "/api/admin/injuries", { eventId: 900 });
+    // 模拟 Task 4 登记时写入的受伤时快照，随后球队改名、换徽
+    sqlite.prepare("UPDATE injury SET team_name_snapshot = '红队', team_logo_key_snapshot = 'team/10.png'").run();
+    sqlite.prepare("UPDATE team SET name = '红队新名', logo_key = 'team/10-new.png' WHERE id = 10").run();
+
+    const byTeam = await rows(await get(env, "/api/admin/injuries?teamId=10"));
+    expect(byTeam).toHaveLength(1);
+    expect(byTeam[0]).toMatchObject({
+      teamId: 10,
+      teamName: "红队",
+      teamLogoUrl: "/api/media/team/10.png",
+      displayTeamId: 10,
+      displayTeamName: "红队新名",
+      displayTeamLogoUrl: "/api/media/team/10-new.png",
+    });
+
+    // 全量列表同口径（listAllInjuries）
+    const all = await rows(await get(env, "/api/admin/injuries"));
+    expect(all).toHaveLength(1);
+    expect(all[0]).toMatchObject({ teamName: "红队", displayTeamName: "红队新名" });
+  });
+
+  it("按展示队筛选：current_team_id 改指后新队命中、旧队不命中，球队详情同口径", async () => {
+    const { env, sqlite } = freshEnv();
+    await post(env, "/api/admin/injuries", { eventId: 900, missMatchIds: [801] });
+    // 模拟转会同步写入的当前队（伤口仍在红队）
+    sqlite.prepare("UPDATE injury SET current_team_id = 11").run();
+
+    const next = await rows(await get(env, "/api/admin/injuries?teamId=11"));
+    expect(next).toHaveLength(1);
+    expect(next[0]).toMatchObject({
+      playerName: "张三",
+      teamId: 10,
+      teamName: "红队",
+      displayTeamId: 11,
+      displayTeamName: "蓝队",
+    });
+    // 缺阵行必须按登记 id 带回：展示队 ≠ 受伤队时，按受伤队取会漏掉。
+    expect(next[0].misses.map((m) => m.matchId)).toEqual([801]);
+    expect(next[0].recoverPercent).toBe(0);
+    expect(await rows(await get(env, "/api/admin/injuries?teamId=10"))).toHaveLength(0);
+
+    const ctxNew = (await (await get(env, "/api/admin/teams/11/context")).json()) as {
+      injuries: { playerName: string; misses: { matchId: number }[]; recoverPercent: number }[];
+    };
+    expect(ctxNew.injuries.map((i) => i.playerName)).toEqual(["张三"]);
+    expect(ctxNew.injuries[0].misses.map((m) => m.matchId)).toEqual([801]);
+    expect(ctxNew.injuries[0].recoverPercent).toBe(0);
+    const ctxOld = (await (await get(env, "/api/admin/teams/10/context")).json()) as { injuries: unknown[] };
+    expect(ctxOld.injuries).toHaveLength(0);
+  });
+
+  it("列表装饰按展示队算时钟：转会后的 live 缺阵进入 windowBacklog", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite.prepare("INSERT INTO season (id, name, weeks) VALUES (9, 'S9', 30)").run();
+    sqlite
+      .prepare(
+        "INSERT INTO round_window (id, season_id, tournament_id, stream, round, leg, week, day_start, day_end) VALUES (400, 9, 7, 'league', 1, NULL, 1, 1, 7)",
+      )
+      .run();
+    sqlite
+      .prepare("INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round) VALUES (70, 1, 0, 400, 1)")
+      .run();
+    sqlite.prepare("UPDATE match SET kickoff_week = 1, kickoff_day = 1 WHERE id = 800").run();
+    sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (12, 1, '黄队', ?)").run("2026-01-01T00:00:00Z");
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (502, 7, 12, 3)").run();
+    sqlite
+      .prepare(
+        "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status, kickoff_week, kickoff_day) VALUES (803, 70, 1, 5, 501, 502, 'live', 1, 2)",
+      )
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO injury (id, team_id, player_id, event_id, injury_name, out_days, return_day, calendar_season_id, auto_expand, current_team_id) VALUES (90, 10, 100, 900, '踝关节扭伤', 2, 3, 9, 1, 11)",
+      )
+      .run();
+
+    const body = (await (await get(env, "/api/admin/injuries?teamId=11")).json()) as {
+      injuries: { id: number; windowBacklog: { liveMatchIds: number[] } | null }[];
+    };
+    expect(body.injuries).toHaveLength(1);
+    expect(body.injuries[0].windowBacklog?.liveMatchIds).toContain(803);
+  });
+
+  it("冻结后按赛季末快照展示：改名不影响，season_end_team_id 置 NULL 回退现行名", async () => {
+    const { env, sqlite } = freshEnv();
+    await post(env, "/api/admin/injuries", { eventId: 900 });
+    sqlite
+      .prepare(
+        "UPDATE injury SET season_end_team_id = 10, season_end_team_name_snapshot = '红队旧名', season_end_team_logo_key_snapshot = 'team/old.png'"
+      )
+      .run();
+    sqlite.prepare("UPDATE team SET name = '红队新名', logo_key = 'team/10-new.png' WHERE id = 10").run();
+
+    const frozen = await rows(await get(env, "/api/admin/injuries?teamId=10"));
+    expect(frozen).toHaveLength(1);
+    expect(frozen[0]).toMatchObject({
+      displayTeamId: 10,
+      displayTeamName: "红队旧名",
+      displayTeamLogoUrl: "/api/media/team/old.png",
+    });
+
+    // 队被删/解绑导致 season_end_team_id 被 SET NULL 后，展示队回退到现行队名
+    sqlite.prepare("UPDATE injury SET season_end_team_id = NULL").run();
+    const fallen = await rows(await get(env, "/api/admin/injuries?teamId=10"));
+    expect(fallen).toHaveLength(1);
+    expect(fallen[0]).toMatchObject({ displayTeamId: 10, displayTeamName: "红队新名" });
+    expect(fallen[0].displayTeamLogoUrl).toBe("/api/media/team/10-new.png");
+  });
+});
+
+// 登记写入球队快照/当前队与手动行归属（spec 2026-12-06 §4.2；计划 Task 4）。
+describe("伤停登记写入快照与当前队", () => {
+  type InjuryRow = {
+    id: number;
+    team_id: number;
+    current_team_id: number | null;
+    team_name_snapshot: string | null;
+    team_logo_key_snapshot: string | null;
+    calendar_season_id: number | null;
+  };
+  const injuryOf = (sqlite: DatabaseSync) =>
+    sqlite.prepare("SELECT * FROM injury WHERE event_id = 900").get() as unknown as InjuryRow;
+  /** 球员 100 转队：先关旧窗再开新窗（uq_pth_open_player 限定一人一条开放窗口）。 */
+  const moveOpenWindow = (sqlite: DatabaseSync, teamId: number) => {
+    sqlite
+      .prepare("UPDATE player_team_history SET left_at = '2026-01-02T00:00:00.000Z' WHERE player_id = 100 AND left_at IS NULL")
+      .run();
+    sqlite
+      .prepare("INSERT INTO player_team_history (player_id, team_id, joined_at, source) VALUES (100, ?, '2026-01-02T00:00:00.000Z', 'seed')")
+      .run(teamId);
+  };
+
+  it("POST 手动登记：写受伤时快照、当前队与手动缺阵行归属", async () => {
+    const { env, sqlite } = freshEnv();
+    const res = await post(env, "/api/admin/injuries", { eventId: 900, missMatchIds: [801] });
+    expect(res.status).toBe(200);
+    const inj = injuryOf(sqlite);
+    expect(inj).toMatchObject({
+      team_id: 10,
+      team_name_snapshot: "红队",
+      team_logo_key_snapshot: "team/10.png",
+      current_team_id: 10,
+    });
+    expect(
+      sqlite.prepare("SELECT match_id, team_id, source FROM injury_miss WHERE injury_id = ?").all(inj.id)
+    ).toEqual([{ match_id: 801, team_id: 10, source: "manual" }]);
+  });
+
+  it("开放窗口转到无赛季映射的新队：current_team_id 跟开放队，受伤队与快照不变", async () => {
+    const { env, sqlite } = freshEnv();
+    moveOpenWindow(sqlite, 11);
+    const res = await post(env, "/api/admin/injuries", { eventId: 900, missMatchIds: [801] });
+    expect(res.status).toBe(200);
+    const inj = injuryOf(sqlite);
+    expect(inj).toMatchObject({
+      team_id: 10,
+      team_name_snapshot: "红队",
+      team_logo_key_snapshot: "team/10.png",
+      current_team_id: 11,
+      calendar_season_id: null, // 没有赛季映射 → 守卫放行
+    });
+    // 手动缺阵行归属受伤队（不是开放窗口所在的当前队），比赛页按此分主客
+    expect(
+      sqlite.prepare("SELECT match_id, team_id, source FROM injury_miss WHERE injury_id = ?").all(inj.id)
+    ).toEqual([{ match_id: 801, team_id: 10, source: "manual" }]);
+  });
+
+  it("PUT 重勾缺阵：重插行归属受伤队，登记队与快照不变", async () => {
+    const { env, sqlite } = freshEnv();
+    await post(env, "/api/admin/injuries", { eventId: 900, missMatchIds: [801] });
+    const before = injuryOf(sqlite);
+    moveOpenWindow(sqlite, 11); // 换队不是编辑伤停：编辑不碰 current_team_id
+    const res = await put(env, `/api/admin/injuries/${before.id}`, { missMatchIds: [810] });
+    expect(res.status).toBe(200);
+    expect(
+      sqlite.prepare("SELECT match_id, team_id FROM injury_miss WHERE injury_id = ?").all(before.id)
+    ).toEqual([{ match_id: 810, team_id: 10 }]);
+    expect(injuryOf(sqlite)).toMatchObject({
+      team_id: 10,
+      team_name_snapshot: "红队",
+      team_logo_key_snapshot: "team/10.png",
+      current_team_id: 10,
+    });
+  });
+
+  it("创建时跨赛季被拦：current_team_id 落事件队，记 injury_team_season_mismatch", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    sqlite
+      .prepare("INSERT INTO team (id, org_id, name, logo_key, created_at) VALUES (12, 1, '绿队', 'team/12.png', '2026-01-01T00:00:00Z')")
+      .run();
+    moveOpenWindow(sqlite, 12);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const res = await post(env, "/api/admin/injuries", { eventId: 900, outDays: 10, autoExpand: true });
+      expect(res.status).toBe(200);
+      const inj = injuryOf(sqlite);
+      expect(inj).toMatchObject({
+        team_id: 10,
+        current_team_id: 10, // 队 12 本赛季没有 entry → 守卫落回事件队
+        calendar_season_id: 30,
+      });
+      expect(warn).toHaveBeenCalledWith(
+        "injury_team_season_mismatch",
+        expect.objectContaining({ injuryId: inj.id, from: 10, to: 12, seasonId: 30 })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("创建时同赛季放行：开放队本赛季有报名就写进 current_team_id", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    moveOpenWindow(sqlite, 11); // 队 11 在赛事 7 有 entry，赛事 7 映射到赛季 30
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const res = await post(env, "/api/admin/injuries", { eventId: 900, outDays: 10, autoExpand: true });
+      expect(res.status).toBe(200);
+      expect(injuryOf(sqlite)).toMatchObject({
+        team_id: 10,
+        current_team_id: 11,
+        calendar_season_id: 30,
+      });
+      expect(warn).not.toHaveBeenCalledWith("injury_team_season_mismatch", expect.anything());
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 // 公开端三处数据露出：单场「因伤缺阵」名单、赛事级伤停动态分组、伤病榜「伤停中」徽标。
 // pubCache 中间件用 caches.default + executionCtx.waitUntil，测试环境这里补最小桩。
 (globalThis as unknown as { caches: unknown }).caches = {
@@ -235,6 +517,15 @@ const execCtx = { waitUntil: () => {}, passThroughOnException: () => {} };
 describe("伤停公开露出", () => {
   const pub = (env: Record<string, unknown>, path: string) =>
     app.request(path, {}, env, execCtx as never);
+  const absencesOf = async (env: Record<string, unknown>, matchId: number) => {
+    const res = await pub(env, `/api/public/tournaments/7/matches/${matchId}`);
+    expect(res.status).toBe(200);
+    return (
+      (await res.json()) as {
+        absences: { home: { playerName: string }[]; away: { playerName: string }[] };
+      }
+    ).absences;
+  };
 
   it("单场详情带缺阵名单：按队分组、进度与伤名照登记走", async () => {
     const { env } = freshEnv();
@@ -260,6 +551,75 @@ describe("伤停公开露出", () => {
     const b2 = (await res2.json()) as { absences: { home: unknown[]; away: { playerName: string }[] } };
     expect(b2.absences.home).toEqual([]);
     expect(b2.absences.away.map((a) => a.playerName)).toEqual(["张三"]);
+  });
+
+  it("比赛缺阵按缺阵行归属：转会后新队 pending 命中，旧队已完赛仍归旧队", async () => {
+    const { env, sqlite } = freshEnv();
+    await post(env, "/api/admin/injuries", { eventId: 900, missMatchIds: [800, 801] });
+    // 模拟转会同步：现行队跟到蓝队；未打完的缺阵行改挂蓝队，已完赛行保持红队
+    sqlite.prepare("UPDATE injury SET current_team_id = 11").run();
+    sqlite.prepare("UPDATE injury_miss SET team_id = 11 WHERE match_id = 801").run();
+
+    // 801：蓝队主场 → 张三出现在主队一侧，红队一侧不再出现
+    const b801 = await absencesOf(env, 801);
+    expect(b801.home.map((a) => a.playerName)).toEqual(["张三"]);
+    expect(b801.away).toEqual([]);
+
+    // 800：红队主场且已完赛 → 仍按当时的红队一侧露出
+    const b800 = await absencesOf(env, 800);
+    expect(b800.home.map((a) => a.playerName)).toEqual(["张三"]);
+    expect(b800.away).toEqual([]);
+  });
+
+  it("heal → unheal：恢复的缺阵行带展示队，新队 pending 比赛仍返回该球员", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    const created = await post(env, "/api/admin/injuries", {
+      eventId: 900,
+      injuryName: "踝关节扭伤",
+      outDays: 10,
+      autoExpand: true,
+    });
+    const { id } = (await created.json()) as { id: number };
+
+    // 张三转蓝队后重算：current_team_id 与未打完的自动缺阵行都改挂蓝队
+    sqlite
+      .prepare("UPDATE player_team_history SET left_at = '2026-01-02T00:00:00.000Z' WHERE player_id = 100 AND left_at IS NULL")
+      .run();
+    sqlite
+      .prepare("INSERT INTO player_team_history (player_id, team_id, joined_at, source) VALUES (100, 11, '2026-01-02T00:00:00.000Z', 'seed')")
+      .run();
+    expect((await post(env, `/api/admin/injuries/${id}/recalc`, {})).status).toBe(200);
+    expect(
+      sqlite.prepare("SELECT team_id FROM injury_miss WHERE injury_id = ? AND match_id = 801").get(id)
+    ).toEqual({ team_id: 11 });
+    expect((await absencesOf(env, 801)).home.map((a) => a.playerName)).toEqual(["张三"]);
+
+    // 伤愈期间不露出；撤销伤愈恢复的行带归属队（蓝队），仍出现在 801 主队一侧
+    expect((await post(env, `/api/admin/injuries/${id}/heal`, {})).status).toBe(200);
+    expect((await absencesOf(env, 801)).home).toEqual([]);
+    expect((await post(env, `/api/admin/injuries/${id}/unheal`, {})).status).toBe(200);
+    expect((await absencesOf(env, 801)).home.map((a) => a.playerName)).toEqual(["张三"]);
+  });
+
+  it("旧行 team_id 为空回退受伤队；归属队非本场两队时不出现在该场", async () => {
+    const { env, sqlite } = freshEnv();
+    await post(env, "/api/admin/injuries", { eventId: 900, missMatchIds: [801] });
+
+    // 0042 之前的历史行 team_id 为 NULL → 回退受伤队红队（801 的客队）
+    sqlite.prepare("UPDATE injury_miss SET team_id = NULL WHERE match_id = 801").run();
+    let b = await absencesOf(env, 801);
+    expect(b.home).toEqual([]);
+    expect(b.away.map((a) => a.playerName)).toEqual(["张三"]);
+
+    // 归属队 12 既不是主队也不是客队 → 该场两侧都不出现
+    sqlite
+      .prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (12, 1, '黄队', '2026-01-01T00:00:00Z')")
+      .run();
+    sqlite.prepare("UPDATE injury_miss SET team_id = 12 WHERE match_id = 801").run();
+    b = await absencesOf(env, 801);
+    expect(b.home).toEqual([]);
+    expect(b.away).toEqual([]);
   });
 
   it("赛事伤停动态：只列该届参赛队、跨赛事登记同一条、已伤愈不入列", async () => {
@@ -576,6 +936,36 @@ describe("伤停日历路由", () => {
     const missing = await get(env, "/api/admin/injuries/candidates?eventId=9999");
     expect(missing.status).toBe(404);
     expect((await missing.json()).code).toBe("event_not_found");
+  });
+
+  it("GET /candidates?injuryId：自动登记按展示队、手动登记按受伤队，登记不存在 404", async () => {
+    const { env, sqlite } = freshEnv();
+    enableCalendar(sqlite);
+    await post(env, "/api/admin/injuries", {
+      eventId: 900,
+      injuryName: "踝关节扭伤",
+      outDays: 14,
+      autoExpand: true,
+      randomSource: "crypto",
+    });
+    const id = (sqlite.prepare("SELECT id FROM injury WHERE event_id = 900").get() as { id: number }).id;
+    // 转会 10→11：自动登记的候选跟展示队（新队），新队独有比赛也能编辑。
+    sqlite.prepare("UPDATE injury SET current_team_id = 11 WHERE id = ?").run(id);
+    const auto = await get(env, `/api/admin/injuries/candidates?injuryId=${id}`);
+    expect(auto.status).toBe(200);
+    const autoBody = (await auto.json()) as { candidates: { matchId: number }[] };
+    expect(autoBody).toEqual(await (await get(env, "/api/admin/injuries/candidates?teamId=11")).json());
+    expect(autoBody.candidates.map((c) => c.matchId).sort((a, b) => a - b)).toEqual([800, 801]);
+
+    // 手动登记按受伤队取候选（缺阵行归属仍是受伤队口径）。
+    sqlite.prepare("UPDATE injury SET auto_expand = 0 WHERE id = ?").run(id);
+    const manual = await get(env, `/api/admin/injuries/candidates?injuryId=${id}`);
+    expect(manual.status).toBe(200);
+    expect(await manual.json()).toEqual(await (await get(env, "/api/admin/injuries/candidates?teamId=10")).json());
+
+    const missing = await get(env, "/api/admin/injuries/candidates?injuryId=9999");
+    expect(missing.status).toBe(404);
+    expect((await missing.json()).code).toBe("injury_not_found");
   });
 
   it("PUT 审计 before.returnDay 记录真实值，不再硬编码 null", async () => {

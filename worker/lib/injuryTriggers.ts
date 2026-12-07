@@ -1,5 +1,9 @@
 import type { InjuryTrigger, RecalcOptions } from "../../shared/types";
-import { recalcInjuryLifecycle } from "./injuryLifecycle";
+import {
+  freezeSeasonEndInjuries,
+  recalcInjuryLifecycle,
+  updateInjuryCurrentTeam,
+} from "./injuryLifecycle";
 
 /**
  * 请求内触发点（spec 2026-12-05 §9.2）：赛程写成功后按「受影响的 (teamId, seasonId)」
@@ -151,9 +155,10 @@ async function injuryIdsForEntities(db: D1Database, keys: EntityKey[]): Promise<
     const rows = await db
       .prepare(
         `SELECT id FROM injury
-          WHERE auto_expand = 1 AND team_id = ? AND calendar_season_id = ?`,
+          WHERE auto_expand = 1 AND calendar_season_id = ?
+            AND (team_id = ? OR current_team_id = ?)`,
       )
-      .bind(key.teamId, key.seasonId)
+      .bind(key.seasonId, key.teamId, key.teamId)
       .all<{ id: number }>();
     for (const row of rows.results ?? []) ids.add(row.id);
   }
@@ -256,6 +261,69 @@ export async function recalcInjuriesForStage(
 }
 
 /**
+ * 按球员重算（名册同步 / 转会，spec 2026-12-06 §5.2）：只碰未伤愈的自动登记，
+ * 沿用现有的 50 条 / 1500ms 上限，超出记 deferred 交给 cron。
+ */
+export async function recalcInjuriesForPlayers(
+  db: D1Database,
+  playerIds: number[],
+  trigger: "player_transfer",
+  opts: RecalcOptions = {},
+): Promise<TriggerRunResult> {
+  const ids = [...new Set(playerIds.filter((id) => Number.isInteger(id)))];
+  if (ids.length === 0) return { ...EMPTY_RESULT };
+  try {
+    const rows = await db
+      .prepare(
+        `SELECT id FROM injury
+          WHERE auto_expand = 1
+            AND healed_at IS NULL
+            AND player_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))`,
+      )
+      .bind(JSON.stringify(ids))
+      .all<{ id: number }>();
+    const injuryIds = [...new Set((rows.results ?? []).map((row) => row.id))];
+    return await runRecalc(db, injuryIds, trigger, opts);
+  } catch (err) {
+    console.error(`[injury] trigger=${trigger} player 重算失败（不阻断名册同步）`, err);
+    return { ...EMPTY_RESULT };
+  }
+}
+
+export interface AfterRosterSyncOptions {
+  dryRun?: boolean;
+  actorUserId?: number | null;
+  budgetMs?: number;
+}
+
+/**
+ * 名册同步后的伤停钩子（cron / 手动共用）：
+ * 先把未冻结登记的 current_team_id 跟到开放窗口，再按球员重算自动登记。
+ * 伤停是派生数据，这里任何异常都只记日志，绝不让同步返回失败。
+ */
+export async function afterRosterSync(
+  db: D1Database,
+  touchedPlayerIds: number[],
+  opts: AfterRosterSyncOptions = {},
+): Promise<void> {
+  if (opts.dryRun === true) return;
+  const playerIds = [...new Set(touchedPlayerIds.filter((id) => Number.isInteger(id)))];
+  if (playerIds.length === 0) return;
+  try {
+    await updateInjuryCurrentTeam(db, playerIds, { reason: "roster_sync" });
+    await recalcInjuriesForPlayers(db, playerIds, "player_transfer", {
+      actorUserId: opts.actorUserId ?? null,
+      budgetMs: opts.budgetMs,
+    });
+  } catch (err) {
+    console.warn("injury_transfer_recalc_failed", {
+      players: playerIds.length,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/**
  * 按赛事重算（赛事归档，§9.1 #18）：赛季优先取 round_window.tournament_id，
  * 没有再退到 stage_round_window 的映射；球队从 entry 取——即使还没有 match 行也能找到登记。
  */
@@ -305,6 +373,12 @@ export async function recalcInjuriesForTournament(
     const keys = dedupeKeys(
       teamIds.flatMap((teamId) => seasonIds.map((seasonId) => ({ teamId, seasonId }))),
     );
+    // 归档是赛季关闭的信号：先冻结展示队快照，再重算（冻结失败不阻断归档重算）。
+    try {
+      await freezeSeasonEndInjuries(db, keys);
+    } catch (err) {
+      console.warn("injury_freeze_failed", err);
+    }
     const ids = await injuryIdsForEntities(db, keys);
     return await runRecalc(db, ids, trigger, opts);
   } catch (err) {

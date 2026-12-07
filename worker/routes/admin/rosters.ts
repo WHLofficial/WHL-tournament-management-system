@@ -12,6 +12,7 @@ import type { AppEnv } from "../../env";
 import { accountAuditStmt } from "../../lib/audit";
 import { metaSyncLog, syncPlayerMeta } from "../../lib/clubMeta";
 import { fetchClubSquads, syncRosters } from "../../lib/clubRoster";
+import { afterRosterSync } from "../../lib/injuryTriggers";
 import { rebuildPlayerHistory, runHistoryBackfill } from "../../lib/playerHistory";
 
 const app = new Hono<AppEnv>();
@@ -86,6 +87,9 @@ app.post("/sync-rosters", async (c) => {
         );
       }
     }
+    // 履历重建后开放窗口已是最终值：先同步伤停归属并按球员重算缺阵行，
+    // 再跑历史回填（回填会跳过这批刚重建的人）。钩子内部吞异常，不影响同步响应。
+    await afterRosterSync(c.env.DB, touchedPlayerIds, { actorUserId: c.get("user")!.id });
     try {
       const r = await runHistoryBackfill(c.env, { skip: new Set(touchedPlayerIds) });
       console.log(

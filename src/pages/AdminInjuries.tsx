@@ -194,7 +194,7 @@ export function AdminInjuries() {
     if (ids.length === 0) return [];
     try {
       const resp = await api<InjuryCandidatesResp>(
-        `/api/admin/injuries/candidates?eventId=${injury.eventId}`,
+        `/api/admin/injuries/candidates?injuryId=${injury.id}`,
       );
       const wanted = new Set(ids);
       return resp.candidates.filter((c) => wanted.has(c.matchId));

@@ -191,9 +191,14 @@ export type InjuryRandomSource = "crypto" | "random.org";
 // 管理端单条伤停登记
 export interface InjuryStatusDTO {
   id: number;
+  // 受伤事实，永久快照（spec §4.3）：受伤队与受伤时队名/队徽，不随转会、改名变化。
   teamId: number;
   teamName: string;
   teamLogoUrl?: string | null;
+  // 展示队：season_end_team_id ?? current_team_id ?? team_id；管理页表格、筛选与详情用。
+  displayTeamId: number;
+  displayTeamName: string;
+  displayTeamLogoUrl?: string | null;
   playerId: number;
   playerName: string;
   position: string | null;
@@ -434,6 +439,10 @@ export interface InjuryRecalcDiff {
   windowBacklog?: InjuryWindowBacklog;
   healConflict?: InjuryHealConflict;
   reason?: InjuryRecalcDiffReason;
+  /** 有效队（当前队）与受伤队不同时标注，供 UI 提示转会后的重算范围。 */
+  teamChanged?: boolean;
+  fromTeamId?: number;
+  toTeamId?: number;
   trigger: string;
   at: string;
 }
@@ -460,6 +469,7 @@ export type InjuryTrigger =
   | "tournament_archive"
   | "backfill_matches"
   | "backfill"
+  | "player_transfer"
   | "cron";
 
 export type InjuryLifecycleError =
@@ -469,6 +479,7 @@ export type InjuryLifecycleError =
   | "out_days_missing"
   | "out_days_invalid"
   | "season_mapping_missing"
+  | "team_season_mismatch"
   | "kickoff_missing";
 
 /** 重算选项（spec §8.1）。actorUserId 为审计 actor 的实现期补充：cron/回填传 null（§10.7）。 */

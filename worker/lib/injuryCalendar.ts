@@ -97,6 +97,31 @@ export async function resolveEventSeason(
 }
 
 
+/**
+ * 球员当前开放履历球队（spec 2026-12-06 §5.1）：left_at IS NULL 的
+ * joined_at DESC, id DESC 第一条；没有开放履历返回 null。
+ *
+ * 放在 injuryCalendar 而不是 injury：Task 5 的 injuryLifecycle 也要用，
+ * 放 injury 会与 injury → injuryLifecycle 形成循环 import。
+ */
+export async function loadOpenTeamId(
+  db: D1Database,
+  playerId: number,
+): Promise<number | null> {
+  const row = await db
+    .prepare(
+      `SELECT h.team_id
+         FROM player_team_history h
+        WHERE h.player_id = ?
+          AND h.left_at IS NULL
+        ORDER BY h.joined_at DESC, h.id DESC
+        LIMIT 1`,
+    )
+    .bind(playerId)
+    .first<{ team_id: number }>();
+  return row?.team_id ?? null;
+}
+
 export const AUTO_MISS_CANDIDATES_SQL = `SELECT m.id AS match_id, t2.id AS tournament_id, t2.name AS tournament_name,
               m.round, s.kind AS stage_kind, m.status,
               eh.id AS home_team_id, eh.name AS home_team_name,

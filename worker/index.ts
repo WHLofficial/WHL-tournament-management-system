@@ -7,7 +7,7 @@ import { runHistoryBackfill } from "./lib/playerHistory";
 import { runAccountMirror } from "./lib/accountMirror";
 import { healPendingRebuilds } from "./lib/rebuild-guard";
 import { recoverScheduleJobs } from "./lib/schedule-jobs";
-import { sweepInjuryLifecycle } from "./lib/injuryLifecycle";
+import { freezeClosedSeasonInjuries, sweepInjuryLifecycle } from "./lib/injuryLifecycle";
 import { buildAutoFillStmts } from "./routes/admin/schedule";
 import oidcRoutes from "./routes/oidc";
 import authRoutes from "./routes/auth";
@@ -97,13 +97,20 @@ app.onError((err, c) => {
 // 归档报告/逐条清单也会被提前改写的 last_recalc_* 污染。
 export default Object.assign(app, {
   scheduled(_event: ScheduledController, env: Bindings, ctx: ExecutionContext) {
-    ctx.waitUntil(syncRosterThenBackfill(env));
+    // 赛季末冻结（spec 2026-12-06 §6）：先把已关闭赛季的展示队写死，并对遗留形态做归属对账。
+    // 必须在 roster sync 与 sweep 之前：sync 可能先改 current_team_id，sweep 会按展示队重算。
+    // 与 legacy 闸门并列——存量回填未完成也照样冻结（冻结只写 season_end_* / current_team_id）。
+    // 用同一个 promise 串联，避免 sync 抢在冻结前改归属。
+    const frozen = freezeClosedSeasonInjuries(env.DB).catch((err) => {
+      console.warn("injury_freeze_failed", err);
+    });
+    ctx.waitUntil(frozen.then(() => syncRosterThenBackfill(env)));
     ctx.waitUntil(runAccountMirror(env));
     ctx.waitUntil(healPendingRebuilds(env, { autoFill: buildAutoFillStmts }));
     // 僵尸任务判死（双循环异步生成的 cron 兜底）：超时的 pending/running 标记 failed，不重跑
     ctx.waitUntil(recoverScheduleJobs(env));
     ctx.waitUntil(
-      (async () => {
+      frozen.then(async () => {
         // §13.6 部署闸门：存量自动登记回填归零前，cron 不得先按新口径重算。
         // 手动登记（auto_expand=0）不参与 sweep，不因缺 out_days 阻塞全局 cron。
         try {
@@ -123,7 +130,7 @@ export default Object.assign(app, {
           limit: 80,
           actorUserId: null,
         });
-      })(),
+      }),
     );
   },
 });

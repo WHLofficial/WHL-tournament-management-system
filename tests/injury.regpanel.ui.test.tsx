@@ -397,6 +397,77 @@ describe("球队页伤停面板", () => {
     expect(seen[0]).toContain("自动登记只改备注时不会改缺阵集合。");
   });
 
+  it("转会后的自动登记：主客按展示队判定，不在候选里的旧队缺阵行也显示", async () => {
+    // 受伤队仍是东城联（10），展示队已转到南港FC（11）：候选与主客都跟展示队
+    const existing = injury({
+      id: 1,
+      state: "active",
+      displayTeamId: 11,
+      displayTeamName: "南港FC",
+      displayTeamLogoUrl: "/media/team/11.png",
+      autoExpand: true,
+      misses: [
+        miss({
+          matchId: 805,
+          status: "finished",
+          round: 1,
+          kickoffWeek: 1,
+          kickoffDay: 1,
+          dayIndex: 1,
+          source: "auto",
+        }),
+      ],
+    });
+    candidates = [
+      candidate({
+        matchId: 800,
+        round: 3,
+        homeTeamId: 11,
+        awayTeamId: 12,
+        homeTeamName: "南港FC",
+        awayTeamName: "西城队",
+      }),
+      candidate({
+        matchId: 804,
+        round: 2,
+        homeTeamId: 12,
+        awayTeamId: 11,
+        homeTeamName: "西城队",
+        awayTeamName: "南港FC",
+      }),
+    ];
+    mount(
+      <InjuryRegPanel
+        eventId={null}
+        teamId={10}
+        severity="minor"
+        playerName="林晓"
+        existing={existing}
+        busy={false}
+        act={async (fn) => {
+          await fn();
+        }}
+        onSaved={() => undefined}
+      />,
+    );
+    await flush();
+
+    expect(calls.some((call) => call.url.includes("/candidates?injuryId=1"))).toBe(true);
+    const rows = $$(".injury-reg-matches label");
+    const home = rows.find((row) => (row.textContent ?? "").includes("第 3 轮"));
+    expect(home?.textContent).toContain("vs 西城队（主）");
+    const away = rows.find((row) => (row.textContent ?? "").includes("第 2 轮"));
+    expect(away?.textContent).toContain("vs 西城队（客）");
+
+    // 旧队场次不在候选里，但必须渲染出来，否则「已勾选」包含看不见的场
+    expect(bodyText()).toContain("另有 1 场已登记，不在当前候选");
+    const extra = rows.find((row) => (row.textContent ?? "").includes("第 1 轮"));
+    expect(extra?.textContent).toContain("城市联赛");
+    expect(extra?.textContent).toContain("已完赛");
+    expect(extra?.textContent).toContain("（补录）");
+    expect((extra!.querySelector("input") as HTMLInputElement).checked).toBe(true);
+  });
+
   it("球队页已伤愈记录显示结案文案，不再显示还缺 N 场", async () => {
     contextInjuries = [
       injury({
