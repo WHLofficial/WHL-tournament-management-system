@@ -7,6 +7,7 @@ import { runHistoryBackfill } from "./lib/playerHistory";
 import { runAccountMirror } from "./lib/accountMirror";
 import { healPendingRebuilds } from "./lib/rebuild-guard";
 import { recoverScheduleJobs } from "./lib/schedule-jobs";
+import { ensureJobRunner } from "./lib/background-jobs";
 import { freezeClosedSeasonInjuries, sweepInjuryLifecycle } from "./lib/injuryLifecycle";
 import { buildAutoFillPlan } from "./routes/admin/schedule";
 import oidcRoutes from "./routes/oidc";
@@ -44,6 +45,7 @@ app.route("/api/media", mediaRoutes);
 app.route("/api/internal", internalRoutes); // v5.0.0：机器间通道（俱乐部平台推建队过来）
 
 export { ComputeDO } from "./durable/compute";
+export { JobRunnerDO } from "./durable/job-runner";
 
 // run_worker_first 只把 /api/* 送进 Worker，其余路径由静态资产处理
 // （未命中按 SPA 规则回退 index.html），这里只兜底 API 的未知路径。
@@ -80,8 +82,9 @@ app.onError((err, c) => {
   return c.json({ error: "internal", message: "服务异常，请稍后重试" }, 500);
 });
 
-// 定时任务（wrangler.jsonc 的 triggers.crons，每小时一次）。用 Object.assign 把 scheduled
-// 挂到同一个 app 上，默认导出仍是这个 Hono 实例——测试里的 `app.request(...)` 因此一行不用改。
+// 定时任务（wrangler.jsonc 的 triggers.crons：每小时整点的重任务 + 每 5 分钟的后台执行器自举）。
+// 用 Object.assign 把 scheduled 挂到同一个 app 上，默认导出仍是这个 Hono 实例——
+// 测试里的 `app.request(...)` 因此一行不用改。
 // 每个任务都自己吞异常并记日志：一次网络抖动不该把这次 cron 记成失败（cron 也没有重试）。
 // runAccountMirror 是登录回调投影账号行的兜底：存量会话、以及建了账号还没登录过的人靠它补。
 // healPendingRebuilds 是积分榜重算的兜底（v5.8.0）：报分/改带入/删场次/生成赛程时后续处理
@@ -96,7 +99,18 @@ app.onError((err, c) => {
 // sweep 会先拿新口径去重算这些存量行，backfill 的「一次性结案」判断就失去意义，
 // 归档报告/逐条清单也会被提前改写的 last_recalc_* 污染。
 export default Object.assign(app, {
-  scheduled(_event: ScheduledController, env: Bindings, ctx: ExecutionContext) {
+  scheduled(event: ScheduledController, env: Bindings, ctx: ExecutionContext) {
+    // Free-first 后台执行器自举（每 5 分钟）：确保 JobRunnerDO 的 alarm 在跑。
+    // 它是唯一的 5 分钟任务，必须直接 return——下面的重任务（名册同步/伤病 sweep 等）
+    // 仍是每小时一次，不能在 5 分钟档里跟着跑。
+    if (event.cron === "*/5 * * * *") {
+      ctx.waitUntil(
+        ensureJobRunner(env).catch((err) => {
+          console.error("job_runner_ensure_failed", err);
+        })
+      );
+      return;
+    }
     // 赛季末冻结（spec 2026-12-06 §6）：先把已关闭赛季的展示队写死，并对遗留形态做归属对账。
     // 必须在 roster sync 与 sweep 之前：sync 可能先改 current_team_id，sweep 会按展示队重算。
     // 与 legacy 闸门并列——存量回填未完成也照样冻结（冻结只写 season_end_* / current_team_id）。

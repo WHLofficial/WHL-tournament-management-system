@@ -7,6 +7,8 @@ export type Bindings = {
   MEDIA: R2Bucket;
   /** 2026-12：DO 计算层 spike。HTTP 路由只转发，重计算在 DO 里跑（Free DO 默认 30s CPU）。 */
   COMPUTE: DurableObjectNamespace;
+  /** Free-first：后台任务执行器（SQLite-backed DO alarm）。未配置时只入队、不消费。 */
+  JOB_RUNNER?: DurableObjectNamespace;
   /** v1.0.0：认证中心库（whl-auth）只读绑定——team 目录/绑定关系派生读；写通道走 lib/authClient */
   AUTH_DB?: D1Database;
   /** v1.0.0：机器通道 HMAC 密钥（与 auth 服务端 BIND_SECRET 同值），发码/烧码/解绑验签用 */

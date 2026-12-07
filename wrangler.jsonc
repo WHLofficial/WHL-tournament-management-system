@@ -36,9 +36,15 @@
   // 2026-12：DO 计算层 spike。Free 的 HTTP invocation 是 10ms CPU，但 SQLite-backed
   // Durable Object 的 request/alarm 默认 30s CPU；把重计算放进来，HTTP 只转发。
   "durable_objects": {
-    "bindings": [{ "name": "COMPUTE", "class_name": "ComputeDO" }]
+    "bindings": [
+      { "name": "COMPUTE", "class_name": "ComputeDO" },
+      { "name": "JOB_RUNNER", "class_name": "JobRunnerDO" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ComputeDO"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ComputeDO"] },
+    { "tag": "v2", "new_sqlite_classes": ["JobRunnerDO"] }
+  ],
   // 队徽/封面图存储；本地 dev 自动模拟，部署前需在 CF dash 创建同名桶 whl-media
   "r2_buckets": [
     {
@@ -63,7 +69,7 @@
   // v4.0.0：每小时拉一次俱乐部平台一线队名册。写库只在真有差异时发生，稳态下这个 cron 是纯读；
   // 立即同步不等下一小时，用 POST /api/admin/sync-rosters（先加 ?dryRun=1 核对预期）。
   "triggers": {
-    "crons": ["0 * * * *"]
+    "crons": ["0 * * * *", "*/5 * * * *"]
   },
   "observability": {
     "enabled": true
