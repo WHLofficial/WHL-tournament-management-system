@@ -1,6 +1,7 @@
 // #13 头版门户：赛事语境公共计算——战报背景段与快讯叙事层共用同一套事实采集，
 // 保证「战报和快讯说的是同一种联赛语言」。
-// 「赛前值」口径 = 当前 standing 表值减去本场贡献后按 积分→净胜→进球→种子位 重排；
+// 「赛前值」口径 = 截至开球时刻的 as-of 快照：当前 standing 表值扣除目标场及其后完赛场的
+// 贡献后按 积分→净胜→进球→种子位 重排；射手总数是整届口径，扣除目标场及其后所有场次。
 // 叙事文案不承担 h2h 决胜链完全体，同分边界差一位不影响故事正确性。
 import { readStandings } from "./standings";
 import type { StandRow } from "./standings";
@@ -294,7 +295,7 @@ export async function fetchScoringEvents(
   return byMatch;
 }
 
-// ---------- 积分榜快照（赛后=standing 表现值，赛前=减本场贡献重排） ----------
+// ---------- 积分榜快照（赛后=standing 表现值，赛前=按开球时刻扣除贡献重排） ----------
 
 export interface StandingSnap {
   rows: StandRow[];
@@ -306,7 +307,7 @@ export async function standingsSnapshot(db: D1Database, stageId: number): Promis
   const rows = await readStandings(db, stageId);
   if (rows.length === 0) return null; // 淘汰赛无积分榜
   const byEntry = new Map(rows.map((r) => [r.entryId, r]));
-  return { rows, byEntry, leader: rows.find((r) => r.rank === 1) ?? rows[0] };
+  return { rows, byEntry, leader: rows.find((r) => r.rank === 1) ?? rows[0] ?? null };
 }
 
 // 简化决胜链排序（积分→净胜→进球→种子位）并赋 rank；叙事口径专用（不承担 h2h 链与扣分）
@@ -372,15 +373,6 @@ export function subtractMatchContribution(rows: StandRow[], m: FinishedMatch): b
   return true;
 }
 
-// 赛前快照：把本场贡献从当前值里减掉再重排。双弃权=各记负 0 分不计球（照 #10 口径）。
-export function standingsBefore(snap: StandingSnap, m: FinishedMatch): StandingSnap | null {
-  const rows = snap.rows.map((r) => ({ ...r }));
-  if (!subtractMatchContribution(rows, m)) return null;
-  rankRowsSimple(rows);
-  const byEntry = new Map(rows.map((r) => [r.entryId, r]));
-  return { rows, byEntry, leader: rows[0] };
-}
-
 // 截至某场开球时刻的快照：扣除该场及之后所有完赛场的贡献再重排。
 // 战报的赛前榜用这个，后续轮次完赛后重建旧战报也不会被改写。
 export function standingsAsOf(snap: StandingSnap, matches: FinishedMatch[]): StandingSnap | null {
@@ -390,7 +382,7 @@ export function standingsAsOf(snap: StandingSnap, matches: FinishedMatch[]): Sta
   }
   rankRowsSimple(rows);
   const byEntry = new Map(rows.map((r) => [r.entryId, r]));
-  return { rows, byEntry, leader: rows[0] };
+  return { rows, byEntry, leader: rows[0] ?? null };
 }
 
 // ---------- 球队近况（streak 叙事的原料） ----------
@@ -451,7 +443,8 @@ export async function fetchScorerTotals(db: D1Database, tid: number): Promise<Sc
        JOIN player p ON p.id = me.player_id
        JOIN entry e ON e.id = me.entry_id
        JOIN team tm ON tm.id = e.team_id
-       WHERE s.tournament_id = ? AND me.type IN ('goal', 'pen_goal') AND me.player_id IS NOT NULL
+       WHERE s.tournament_id = ? AND m.status = 'finished'
+         AND me.type IN ('goal', 'pen_goal') AND me.player_id IS NOT NULL
        GROUP BY me.player_id`
     )
     .bind(tid)

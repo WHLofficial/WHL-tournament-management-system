@@ -35,14 +35,24 @@ function freshDb() {
   ev(904, 501, 101, "pen_goal");
   ev(905, 501, 101, "pen_goal");
   ev(906, 500, 102, "goal");
+  // 进行中比赛（801）的进球不进射手总数：直播中的球随时可能改判/回滚
+  insertPlayer(sqlite, { id: 103, teamId: 10, name: "新援" });
+  sqlite
+    .prepare("INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, score_home, score_away, status, finished_at) VALUES (801, 70, 2, 1, 500, 501, 1, 0, 'live', NULL)")
+    .run();
+  sqlite
+    .prepare("INSERT INTO match_event (id, match_id, entry_id, player_id, type, minute, created_by) VALUES (907, 801, 500, 103, 'goal', 20, 1)")
+    .run();
   return sqlite;
 }
 
 describe("射手榜并列口径（叙事侧对齐）", () => {
-  it("fetchScorerTotals：采集点球数，同球数点球少的排前", async () => {
+  it("fetchScorerTotals：采集点球数，同球数点球少的排前，直播场次进球不计", async () => {
     const db = createTestD1(freshDb());
     const totals = await fetchScorerTotals(db, 7);
     expect(totals.every((t) => Number.isInteger(t.penGoals))).toBe(true);
+    // 新援只在进行中的 801 进球，不能出现在射手总数里（m.status = 'finished' 过滤）
+    expect(totals.some((t) => t.name === "新援")).toBe(false);
     expect(totals.map((t) => [t.name, t.goals, t.penGoals])).toEqual([
       ["安七", 3, 1],
       ["赵六", 3, 3],

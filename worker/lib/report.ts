@@ -712,13 +712,17 @@ export async function buildMatchReport(db: D1Database, mid: number): Promise<Mat
     const beforeList = idx >= 0 ? tFinished.slice(0, idx) : tFinished.slice(0, -1);
     const afterList = idx >= 0 ? tFinished.slice(0, idx + 1) : tFinished;
     // 赛前上下文按开球时刻 as-of：同阶段、同轮或更晚轮次（同轮按 slot）的完赛都要扣除，
-    // 否则后续轮次（如 R3 10:0）会改写旧战报的赛前榜/射手基线。
+    // 否则后续轮次（如 R3 10:0）会改写旧战报的赛前射手基线。
+    // 榜单是阶段内口径，as-of 只看同阶段；射手总数是整届口径（fetchScorerTotals 跨阶段），
+    // 基线必须按 finished_at/id 时序扣掉目标场及其后所有场次，否则后续阶段的进球
+    // （如淘汰赛）会留在「赛前」里，把旧战报的赛前头名算错。
     const asOfMatches = tFinished.filter(
       (f) =>
         f.stageId === m.stageId &&
         (f.round > m.round || (f.round === m.round && f.slot >= m.slot)),
     );
-    const asOfEvents = await fetchScoringEvents(db, asOfMatches.map((f) => f.id));
+    const asOfGoalMatches = idx >= 0 ? tFinished.slice(idx) : [];
+    const asOfEvents = await fetchScoringEvents(db, asOfGoalMatches.map((f) => f.id));
     const asOfGoals = [...asOfEvents.values()]
       .flat()
       .filter((e) => e.player_id != null)
