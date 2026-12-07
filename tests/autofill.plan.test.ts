@@ -431,6 +431,8 @@ describe("buildAutoFillPlan：改判重建", () => {
       }
     );
     expect(res.replacedStageIds).toEqual([91, 92]);
+    // 主写入 + 首段榜 + 重建 + 失败的 restat + 重试首段 + 重试 restat
+    expect(calls).toBe(6);
     expect(
       sqlite.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'stage_autofill_rebuild'").get()
     ).toEqual({ n: 1 });
