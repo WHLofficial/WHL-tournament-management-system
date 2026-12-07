@@ -226,11 +226,16 @@ app.get("/:id", async (c) => {
     else deductionsByEntry.set(d.entry_id, [item]);
   }
 
-  // 名次取人就绪提示：只读查询，null = 无取人规则或名册已与来源一致
+  // 名次取人就绪提示：只读查询，null = 无取人规则/名册已与来源一致/目标是淘汰赛。
+  // 提示是只读附加信息，单阶段失败只跳过该提示，不能让整个详情接口报错
   const hints = new Map<number, string>();
   for (const s of stages.results ?? []) {
-    const hint = await describeAutofill({ DB: c.env.DB }, id, s.id);
-    if (hint) hints.set(s.id, hint.message);
+    try {
+      const hint = await describeAutofill({ DB: c.env.DB }, id, s.id);
+      if (hint) hints.set(s.id, hint.message);
+    } catch (e) {
+      console.error("describeAutofill failed", s.id, e);
+    }
   }
 
   const detail = {

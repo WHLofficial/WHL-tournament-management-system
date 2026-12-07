@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import { applyMigrations, createTestD1, createTestKV } from "./d1";
 import { buildStandingsChainStmts } from "../worker/lib/standings";
+import { runStageRebuildGuard } from "../worker/lib/rebuild-guard";
 import { describeAutofill } from "../worker/routes/admin/schedule";
 
 const ISO = "2026-03-01T00:00:00Z";
@@ -53,6 +54,16 @@ function s9Env() {
     ASSETS: {} as never,
   };
   return { env, sqlite };
+}
+
+async function guardRejudge(env: Env) {
+  const { buildAutoFillPlan } = await import("../worker/routes/admin/schedule");
+  await runStageRebuildGuard(
+    env.DB as D1Database,
+    { stageId: 90, tournamentId: 9, source: "scoring" },
+    [],
+    { autoFill: buildAutoFillPlan }
+  );
 }
 
 describe("describeAutofill", () => {
@@ -142,5 +153,36 @@ describe("describeAutofill", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { stages: Array<{ id: number; autofillHint: string | null }> };
     expect(body.stages.find((s) => s.id === 91)?.autofillHint).toContain("还差");
+  });
+
+  it("改判后目标已有开打场次：stale，需手动重算", async () => {
+    const { env, sqlite } = s9Env();
+    await guardRejudge(env);
+    const flip = sqlite.prepare(
+      "SELECT id FROM match WHERE stage_id = 90 AND home_entry_id = 903 AND away_entry_id = 904"
+    ).get() as { id: number };
+    sqlite.prepare("UPDATE match SET winner_entry_id = 904, score_home = 0, score_away = 1 WHERE id = ?").run(flip.id);
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    sqlite.prepare(
+      "UPDATE match SET status = 'live' WHERE id = (SELECT MIN(id) FROM match WHERE stage_id = 91)"
+    ).run();
+    const hint = await describeAutofill(env as { DB: D1Database }, 9, 91);
+    expect(hint).toEqual({ state: "stale", message: "来源赛果已变，但已有开打/已排期场次，需手动重算" });
+  });
+
+  it("没有取人规则：null", async () => {
+    const { env } = s9Env();
+    expect(await describeAutofill(env as { DB: D1Database }, 9, 90)).toBeNull();
+  });
+
+  it("改判后来源阶段有场次开打：waiting，还差 1 场", async () => {
+    const { env, sqlite } = s9Env();
+    await guardRejudge(env);
+    sqlite.prepare(
+      "UPDATE match SET status = 'live' WHERE id = (SELECT MIN(id) FROM match WHERE stage_id = 90)"
+    ).run();
+    const hint = await describeAutofill(env as { DB: D1Database }, 9, 91);
+    expect(hint?.state).toBe("waiting");
+    expect(hint?.message).toContain("还差 1 场");
   });
 });

@@ -1797,6 +1797,102 @@ app.delete("/:id/matches/:matchId", async (c) => {
 
 // ---------- 名次取人 ----------
 
+type SourceStageRow = {
+  id: number;
+  name: string | null;
+  kind: string;
+  sort_order: number;
+};
+
+type TargetMatchRow = {
+  status: string;
+  kickoff_week: number | null;
+  kickoff_day: number | null;
+  kickoff_time: string | null;
+  kickoff_override: number | null;
+  home_entry_id: number | null;
+  away_entry_id: number | null;
+};
+
+type TargetState = {
+  rows: TargetMatchRow[];
+  hasNonPending: boolean;
+  scheduled: boolean;
+  rebuildable: boolean;
+  sameSet(poolIds: Set<number>): boolean;
+};
+
+// 取人来源阶段：fromStage 指定，或紧邻上一阶段（takeRangePool / describeAutofill /
+// buildAutoFillPlan 共用同一口径，避免提示与实际重建判定漂移）
+async function resolveRangeSource(
+  env: { DB: D1Database },
+  tid: number,
+  currentSortOrder: number,
+  src: { fromStage?: number }
+): Promise<SourceStageRow | null> {
+  if (src.fromStage) {
+    return await env.DB.prepare(
+      "SELECT id, name, kind, sort_order FROM stage WHERE id = ? AND tournament_id = ? AND sort_order < ?"
+    )
+      .bind(src.fromStage, tid, currentSortOrder)
+      .first<SourceStageRow>();
+  }
+  return await env.DB.prepare(
+    `SELECT id, name, kind, sort_order FROM stage
+     WHERE tournament_id = ? AND sort_order < ?
+     ORDER BY sort_order DESC LIMIT 1`
+  )
+    .bind(tid, currentSortOrder)
+    .first<SourceStageRow>();
+}
+
+// 目标阶段现状：describeAutofill 的提示与 buildAutoFillPlan 的重建守卫共用同一判定
+async function readTargetState(
+  env: { DB: D1Database },
+  stageId: number
+): Promise<TargetState> {
+  const rows =
+    (
+      await env.DB.prepare(
+        `SELECT status, kickoff_week, kickoff_day, kickoff_time, kickoff_override,
+                home_entry_id, away_entry_id
+         FROM match WHERE stage_id = ?`
+      )
+        .bind(stageId)
+        .all<TargetMatchRow>()
+    ).results ?? [];
+  const currentIds = new Set<number>();
+  for (const r of rows) {
+    if (r.home_entry_id != null) currentIds.add(r.home_entry_id);
+    if (r.away_entry_id != null) currentIds.add(r.away_entry_id);
+  }
+  return {
+    rows,
+    hasNonPending: rows.some((r) => r.status !== "pending"),
+    scheduled: rows.some(
+      (r) =>
+        r.kickoff_week != null ||
+        r.kickoff_day != null ||
+        r.kickoff_time != null ||
+        (r.kickoff_override ?? 0) !== 0
+    ),
+    rebuildable: rows.every(
+      (r) =>
+        r.status === "pending" &&
+        r.kickoff_week == null &&
+        r.kickoff_day == null &&
+        r.kickoff_time == null &&
+        (r.kickoff_override ?? 0) === 0
+    ),
+    sameSet(poolIds) {
+      return (
+        currentIds.size === poolIds.size &&
+        [...currentIds].every((id) => poolIds.has(id))
+      );
+    },
+  };
+}
+
 // 名次区间取人：从来源阶段（source.fromStage 指定，缺省 = 上一阶段）的积分榜取
 // 第 from..to 名（含端点）。排名读权威 standing 表（含扣分与相互战绩），与积分榜页同序。
 // 返回按名次排列的 EntryRow[]，pool 内 seed = 名次（区间内第 1 名 → seed 1）。
@@ -1811,24 +1907,14 @@ export async function takeRangePool(
     .first<{ sort_order: number }>();
   if (!cur) throw new HttpError(404, "阶段不存在");
 
-  let srcStage: { id: number; kind: string } | null;
-  if (src.fromStage) {
-    srcStage = await env.DB.prepare(
-      "SELECT id, kind FROM stage WHERE id = ? AND tournament_id = ? AND sort_order < ?"
-    )
-      .bind(src.fromStage, tid, cur.sort_order)
-      .first<{ id: number; kind: string }>();
-    if (!srcStage) throw new HttpError(400, "取人来源阶段不存在");
-  } else {
-    srcStage = await env.DB.prepare(
-      `SELECT id, kind FROM stage
-       WHERE tournament_id = ?
-         AND sort_order < (SELECT sort_order FROM stage WHERE id = ?)
-       ORDER BY sort_order DESC LIMIT 1`
-    )
-      .bind(tid, stageId)
-      .first<{ id: number; kind: string }>();
-    if (!srcStage) throw new HttpError(400, "该阶段是第一阶段，不能配置取人规则");
+  const srcStage = await resolveRangeSource(env, tid, cur.sort_order, src);
+  if (!srcStage) {
+    throw new HttpError(
+      400,
+      src.fromStage
+        ? "取人来源阶段不存在"
+        : "该阶段是第一阶段，不能配置取人规则"
+    );
   }
   if (srcStage.kind === "elim") {
     throw new HttpError(400, "取人来源不能是淘汰赛阶段（淘汰赛没有名次）");
@@ -1870,7 +1956,7 @@ export async function takeRangePool(
 }
 
 // 赛程页读路径提示：描述该阶段的名次取人是否就绪，只读不写（不调用 buildAutoFillPlan）。
-// null = 没有取人规则，或目标名册已与来源一致，不需要提示。
+// null = 没有取人规则、目标名册已与来源一致，或目标阶段是淘汰赛，不需要提示。
 export type AutofillHintState = "waiting" | "ready" | "stale" | "blocked";
 export interface AutofillHint {
   state: AutofillHintState;
@@ -1903,22 +1989,15 @@ export async function describeAutofill(
   const srcCfg = cfg.source;
   if (!srcCfg || (srcCfg.from == null && srcCfg.take == null)) return null;
 
-  // 来源阶段：fromStage 指定，或紧邻上一阶段（与 takeRangePool 同口径）
-  type SrcRow = { id: number; name: string | null; kind: string };
-  const src = srcCfg.fromStage
-    ? await env.DB.prepare(
-        "SELECT id, name, kind FROM stage WHERE id = ? AND tournament_id = ? AND sort_order < ?"
-      )
-        .bind(srcCfg.fromStage, tid, stage.sort_order)
-        .first<SrcRow>()
-    : await env.DB.prepare(
-        `SELECT id, name, kind FROM stage
-         WHERE tournament_id = ? AND sort_order < ?
-         ORDER BY sort_order DESC LIMIT 1`
-      )
-        .bind(tid, stage.sort_order)
-        .first<SrcRow>();
-  if (!src) return { state: "blocked", message: "取人来源阶段不存在" };
+  const src = await resolveRangeSource(env, tid, stage.sort_order, srcCfg);
+  if (!src) {
+    return {
+      state: "blocked",
+      message: srcCfg.fromStage
+        ? "取人来源阶段不存在"
+        : "该阶段是第一阶段，不能配置取人规则",
+    };
+  }
   if (src.kind === "elim") {
     return { state: "blocked", message: "取人来源不能是淘汰赛阶段（淘汰赛没有名次）" };
   }
@@ -1945,57 +2024,27 @@ export async function describeAutofill(
   try {
     pool = await takeRangePool(env, tid, stageId, srcCfg);
   } catch (e) {
-    // 区间越界/缺积分榜：原因原样带给页面
-    return { state: "blocked", message: e instanceof Error ? e.message : String(e) };
+    // 取人区间/积分榜问题原样带给页面；基础设施错误不暴露给用户
+    if (e instanceof HttpError) {
+      return { state: "blocked", message: e.message };
+    }
+    console.error("describeAutofill: takeRangePool failed", e);
+    return { state: "blocked", message: "取人失败，请稍后重试" };
   }
   if (pool.length < 2) {
     return { state: "blocked", message: "来源阶段可取队伍不足 2 支，无法生成赛程" };
   }
 
-  const existing =
-    (
-      await env.DB.prepare(
-        `SELECT status, kickoff_week, kickoff_day, kickoff_time, kickoff_override,
-                home_entry_id, away_entry_id
-         FROM match WHERE stage_id = ?`
-      )
-        .bind(stageId)
-        .all<{
-          status: string;
-          kickoff_week: number | null;
-          kickoff_day: number | null;
-          kickoff_time: string | null;
-          kickoff_override: number | null;
-          home_entry_id: number | null;
-          away_entry_id: number | null;
-        }>()
-    ).results ?? [];
-  if (existing.length === 0) {
+  const target = await readTargetState(env, stageId);
+  if (target.rows.length === 0) {
     return {
       state: "ready",
       message: `来源已收官，可取 ${pool.length} 队，点「自动生成赛程」`,
     };
   }
-
-  const currentIds = new Set<number>();
-  for (const r of existing) {
-    if (r.home_entry_id != null) currentIds.add(r.home_entry_id);
-    if (r.away_entry_id != null) currentIds.add(r.away_entry_id);
-  }
   const poolIds = new Set(pool.map((e) => e.id));
-  if (currentIds.size === poolIds.size && [...currentIds].every((id) => poolIds.has(id))) {
-    return null;
-  }
-  // 与 buildAutoFillPlan 的「可安全重建」判定一致：全部 pending 且未排期才能自动清空重写
-  const rebuildable = existing.every(
-    (r) =>
-      r.status === "pending" &&
-      r.kickoff_week == null &&
-      r.kickoff_day == null &&
-      r.kickoff_time == null &&
-      (r.kickoff_override ?? 0) === 0
-  );
-  return rebuildable
+  if (target.sameSet(poolIds)) return null;
+  return target.rebuildable
     ? { state: "stale", message: "来源赛果已变，名册待重建" }
     : { state: "stale", message: "来源赛果已变，但已有开打/已排期场次，需手动重算" };
 }
@@ -2085,9 +2134,7 @@ export async function buildAutoFillPlan(
     }
     // 来源阶段：fromStage 指定，或默认紧邻上一阶段；必须是刚完赛的 prev 才由本次触发
     const srcStage = cfg.source?.fromStage
-      ? stages.find(
-          (s) => s.id === cfg.source!.fromStage && s.sort_order < next.sort_order
-        ) ?? null
+      ? await resolveRangeSource(env, tid, next.sort_order, cfg.source)
       : immediatePrevOf(next.sort_order);
     if (!srcStage) {
       skip(next.id, "not_trigger", "取人来源阶段不存在或不在本阶段之前");
@@ -2130,51 +2177,19 @@ export async function buildAutoFillPlan(
 
     // 目标阶段已有场次：只有「全部 pending 且未排期」才允许按新名册清空重建。
     // 开打/完赛或已排期一律不碰场次——改判不能冲掉赛程日历（spec §4.4）。
-    const existing = await env.DB.prepare(
-      `SELECT status, kickoff_week, kickoff_day, kickoff_time, kickoff_override,
-              home_entry_id, away_entry_id
-       FROM match WHERE stage_id = ?`
-    )
-      .bind(next.id)
-      .all<{
-        status: string;
-        kickoff_week: number | null;
-        kickoff_day: number | null;
-        kickoff_time: string | null;
-        kickoff_override: number | null;
-        home_entry_id: number | null;
-        away_entry_id: number | null;
-      }>();
-    const targetRows = existing.results ?? [];
+    const target = await readTargetState(env, next.id);
     let replaced = false;
-    if (targetRows.length > 0) {
-      if (targetRows.some((r) => r.status !== "pending")) {
+    if (target.rows.length > 0) {
+      if (target.hasNonPending) {
         skip(next.id, "target_started", "目标阶段已有开打或完赛的场次，不自动重建");
         continue;
       }
-      if (
-        targetRows.some(
-          (r) =>
-            r.kickoff_week != null ||
-            r.kickoff_day != null ||
-            r.kickoff_time != null ||
-            (r.kickoff_override ?? 0) !== 0
-        )
-      ) {
+      if (target.scheduled) {
         skip(next.id, "target_scheduled", "目标阶段已有排期，不自动重建");
         continue;
       }
-      const currentIds = new Set<number>();
-      for (const r of targetRows) {
-        if (r.home_entry_id != null) currentIds.add(r.home_entry_id);
-        if (r.away_entry_id != null) currentIds.add(r.away_entry_id);
-      }
-      const poolIds = new Set(pool.map((e) => e.id));
       // 名次变了但参赛集合没变：保留原场次，不重复洗牌
-      if (
-        currentIds.size === poolIds.size &&
-        [...currentIds].every((id) => poolIds.has(id))
-      ) {
+      if (target.sameSet(new Set(pool.map((e) => e.id)))) {
         skip(next.id, "already_current", "目标阶段参赛队伍与取人结果一致，无需重建");
         continue;
       }
