@@ -81,6 +81,14 @@ describe("describeAutofill", () => {
     expect(await describeAutofill(env as { DB: D1Database }, 9, 91)).toBeNull();
   });
 
+  it("目标阶段是淘汰赛：不提示", async () => {
+    const { env, sqlite } = s9Env();
+    sqlite.prepare(
+      "INSERT INTO stage (id, tournament_id, kind, sort_order, name, config_json) VALUES (93, 9, 'elim', 4, '附加赛', ?)"
+    ).run(JSON.stringify({ source: { from: 2, to: 3, fromStage: 91 } }));
+    expect(await describeAutofill(env as { DB: D1Database }, 9, 93)).toBeNull();
+  });
+
   it("来源改判但目标未跟上：stale", async () => {
     const { env, sqlite } = s9Env();
     await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));

@@ -1894,6 +1894,8 @@ export async function describeAutofill(
       config_json: string | null;
     }>();
   if (!stage) return null;
+  // 淘汰赛由手动落位驱动，没有「自动生成赛程」动作，不提示
+  if (stage.kind === "elim") return null;
 
   const cfg = parseStageConfigJson(stage.config_json) as {
     source?: { take?: number; from?: number; to?: number; fromStage?: number };
