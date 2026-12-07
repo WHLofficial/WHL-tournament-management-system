@@ -116,7 +116,7 @@ export async function readModelMiss(c: Context<AppEnv>, query: string): Promise<
     {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
-      "retry-after": "1",
+      "retry-after": "10",
     }
   );
 }

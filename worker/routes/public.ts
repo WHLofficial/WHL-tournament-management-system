@@ -30,6 +30,7 @@ import { fetchMatchLineup, LineupError, parseSlotsJson } from "../lib/lineup";
 import { FORMS } from "../../shared/tactics";
 import type { StoredLineupSlot } from "../../shared/types";
 import { pubCache } from "../lib/cache";
+import { readReadModel, readModelMiss, readModelResponse } from "../lib/read-model";
 import { BYE_NOTE } from "../../shared/matchNotes";
 
 // 公开页接口：无登录墙，游客可看。draft（草稿）赛事不对外——列表不含、详情按 404 处理。
@@ -1419,78 +1420,39 @@ app.get("/tournaments/:id/standings", async (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isFinite(id) || id <= 0) return c.json({ message: "赛事 ID 无效" }, 400);
 
-  // 读模型：DO 把完整响应体物化到 D1 的一行；这里只做一次主键读。
-  // 未命中时不在 Worker 现算：后台触发 DO 重建，返回 503 让客户端重试。
-  // 这样调用方 CPU 不会因为冷读又回到 10ms 以上。
-  const compute = c.env.COMPUTE;
-  if (compute) {
-    const row = await c.env.DB.prepare(
-      "SELECT body FROM public_read_model WHERE kind = 'standings' AND model_key = ?"
-    )
-      .bind(String(id))
-      .first<{ body: string }>();
-    if (row) {
-      return new Response(row.body, {
-        status: 200,
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          "cache-control": "no-store",
-          "x-read-model": "d1",
-        },
-      });
-    }
-
-    const t = await c.env.DB.prepare(
-      "SELECT id FROM tournament WHERE id = ? AND status != 'draft'"
-    )
-      .bind(id)
-      .first<{ id: number }>();
-    if (!t) return c.json({ message: "赛事不存在或未发布" }, 404);
-
-    try {
-      const stub = compute.get(compute.idFromName(`standings:${id}`));
-      const p = stub
-        .fetch(`https://compute.internal/rebuild?rebuild=standings&tid=${id}`)
-        .catch(() => {});
-      c.executionCtx.waitUntil(p);
-    } catch {
-      // 无 executionCtx（测试/本地）：不阻塞
-    }
-    return new Response(JSON.stringify({ message: "积分榜正在生成，请稍后重试" }), {
-      status: 503,
-      headers: {
-        "content-type": "application/json; charset=utf-8",
-        "cache-control": "no-store",
-        "retry-after": "1",
-      },
-    });
-  }
-
-  // 无 COMPUTE（测试/本地）：回退现算
+  // 读模型：DO 把完整响应体物化到 D1 的一行；命中只做一次主键读。
+  // 未命中且有 COMPUTE：只入队后台重建并返回 503，请求路径不调 DO、不现算。
   const t = await c.env.DB.prepare(
     "SELECT id, config_json FROM tournament WHERE id = ? AND status != 'draft'"
   )
     .bind(id)
     .first<{ id: number; config_json: string | null }>();
   if (!t) return c.json({ message: "赛事不存在或未发布" }, 404);
+
+  const body = await readReadModel(c.env.DB, "standings", id);
+  if (body !== null) return readModelResponse(c, body);
+  if (c.env.COMPUTE) return readModelMiss(c, `rebuild=standings&tid=${id}`);
+
+  // 无 COMPUTE（测试/本地）：回退现算
   const standings = await readStageStandings(c.env.DB, id);
-  const body = JSON.stringify({
-    standings,
-    rankZones: parseRankZoneSettings(t.config_json),
-    tiebreakers: tiebreakersFromConfigJson(t.config_json),
-  });
-  return new Response(body, {
-    status: 200,
-    headers: {
+  return c.body(
+    JSON.stringify({
+      standings,
+      rankZones: parseRankZoneSettings(t.config_json),
+      tiebreakers: tiebreakersFromConfigJson(t.config_json),
+    }),
+    200,
+    {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
       "x-read-model": "live",
-    },
-  });
+    }
+  );
 });
 
-// 榜单（球员榜+球队榜）与数据统计：单赛事内；管理端另有不受草稿限制的同名端点
-app.get("/tournaments/:id/toplists", pubCache(300), async (c) => {
+// 榜单（球员榜+球队榜）与数据统计：单赛事内；管理端另有不受草稿限制的同名端点。
+// 与积分榜同口径：命中 D1 读模型直出，未命中只入队重建并 503。
+app.get("/tournaments/:id/toplists", async (c) => {
   const id = Number(c.req.param("id"));
   const t = await c.env.DB.prepare(
     "SELECT id FROM tournament WHERE id = ? AND status != 'draft'"
@@ -1498,6 +1460,13 @@ app.get("/tournaments/:id/toplists", pubCache(300), async (c) => {
     .bind(id)
     .first<{ id: number }>();
   if (!t) return c.json({ message: "赛事不存在或未发布" }, 404);
+
+  const body = await readReadModel(c.env.DB, "toplists", id);
+  if (body !== null) return readModelResponse(c, body);
+  if (c.env.COMPUTE) return readModelMiss(c, `rebuild=toplists&tid=${id}`);
+
+  // 无 COMPUTE（测试/本地）：回退现算
+  c.header("x-read-model", "live");
   return c.json(await buildToplistsWithSuspension(c.env.DB, id));
 });
 
@@ -1514,7 +1483,7 @@ app.get("/tournaments/:id/injuries", pubCache(300), async (c) => {
   return c.json({ groups: await listTournamentActiveInjuries(c.env.DB, id) });
 });
 
-app.get("/tournaments/:id/stats", pubCache(300), async (c) => {
+app.get("/tournaments/:id/stats", async (c) => {
   const id = Number(c.req.param("id"));
   const t = await c.env.DB.prepare(
     "SELECT id FROM tournament WHERE id = ? AND status != 'draft'"
@@ -1522,6 +1491,13 @@ app.get("/tournaments/:id/stats", pubCache(300), async (c) => {
     .bind(id)
     .first<{ id: number }>();
   if (!t) return c.json({ message: "赛事不存在或未发布" }, 404);
+
+  const body = await readReadModel(c.env.DB, "stats", id);
+  if (body !== null) return readModelResponse(c, body);
+  if (c.env.COMPUTE) return readModelMiss(c, `rebuild=stats&tid=${id}`);
+
+  // 无 COMPUTE（测试/本地）：回退现算
+  c.header("x-read-model", "live");
   return c.json(await buildStats(c.env.DB, id));
 });
 

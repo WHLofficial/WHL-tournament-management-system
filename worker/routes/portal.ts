@@ -9,6 +9,7 @@ import type { AppEnv } from "../env";
 import { pubCache } from "../lib/cache";
 import { buildFeed, buildRoundRecap, buildWeekly } from "../lib/feedNews";
 import { buildMatchReport } from "../lib/report";
+import { readReadModel, readModelMiss, readModelResponse } from "../lib/read-model";
 import { buildTournamentList, buildUpcomingList } from "./public";
 import { buildReactionCounts } from "./interact";
 import type { AnnouncementDTO, FeedItemDTO } from "../../shared/news";
@@ -100,9 +101,25 @@ app.get("/weekly", pubCache(300), async (c) => {
   return c.json({ weekly });
 });
 
-// 单场战报文章（仅完赛场；数据预渲染，前端整页直出）
-app.get("/matches/:mid/report", pubCache(60), async (c) => {
+// 单场战报文章（仅完赛场；数据预渲染，前端整页直出）。
+// 与积分榜同口径：先确认场次已完赛，再读 D1 读模型；缺失只入队重建并 503。
+app.get("/matches/:mid/report", async (c) => {
   const mid = Number(c.req.param("mid"));
+  if (!Number.isInteger(mid) || mid <= 0) {
+    return c.json({ error: "not_found", message: "该比赛暂无战报（仅完赛场自动成文）" }, 404);
+  }
+  const m = await c.env.DB.prepare("SELECT status FROM match WHERE id = ?")
+    .bind(mid)
+    .first<{ status: string }>();
+  if (!m || m.status !== "finished") {
+    return c.json({ error: "not_found", message: "该比赛暂无战报（仅完赛场自动成文）" }, 404);
+  }
+
+  const body = await readReadModel(c.env.DB, "report", mid);
+  if (body !== null) return readModelResponse(c, body);
+  if (c.env.COMPUTE) return readModelMiss(c, `rebuild=report&mid=${mid}`);
+
+  // 无 COMPUTE（测试/本地）：回退现算
   const report = await buildMatchReport(c.env.DB, mid);
   if (!report) return c.json({ error: "not_found", message: "该比赛暂无战报（仅完赛场自动成文）" }, 404);
   return c.json({ report });

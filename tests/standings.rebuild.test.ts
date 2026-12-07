@@ -363,33 +363,24 @@ describe("积分榜重建：排序链", () => {
     expect(((await res.json()) as { tiebreakers: string[] }).tiebreakers).toEqual(["sentinel"]);
   });
 
-  it("D1 读模型缺失时 503 并后台触发 DO 重建，不在 Worker 现算", async () => {
-    const { env } = freshEnv();
-    const seen: string[] = [];
-    let waited: Promise<unknown> | null = null;
+  it("D1 读模型缺失时 503 并只入队重建，不在 Worker 调 DO", async () => {
+    const { env, sqlite } = freshEnv();
+    // 请求路径只要碰 DO 就抛错：缺读模型时只允许写一行 background_job。
     env.COMPUTE = {
-      idFromName: (name: string) => name,
-      get: () => ({
-        fetch: async (url: string) => {
-          seen.push(url);
-          return new Response(JSON.stringify({ ok: true }), { status: 200 });
-        },
-      }),
-    } as never;
-    const execCtx = {
-      waitUntil: (p: Promise<unknown>) => {
-        waited = p;
+      idFromName: () => {
+        throw new Error("不应调用 DO");
       },
-      passThroughOnException: () => {},
     } as never;
+    const execCtx = { waitUntil: () => {}, passThroughOnException: () => {} } as never;
     const res = await app.request("/api/public/tournaments/8/standings", {}, env, execCtx);
     expect(res.status).toBe(503);
-    expect(res.headers.get("retry-after")).toBe("1");
+    expect(res.headers.get("retry-after")).toBe("10");
     expect(
-      seen.some((u) => u.includes("rebuild=standings") && u.includes("tid=8"))
-    ).toBe(true);
-    expect(seen.some((u) => u.includes("body=1"))).toBe(false);
-    if (waited) await waited;
+      sqlAll<{ kind: string; payload: string; status: string }>(
+        sqlite,
+        "SELECT kind, payload, status FROM background_job"
+      )
+    ).toEqual([{ kind: "read-model", payload: "rebuild=standings&tid=8", status: "pending" }]);
   });
 
   it("只配 h2h 时，互相咬住的循环小圈回落到种子位", async () => {
