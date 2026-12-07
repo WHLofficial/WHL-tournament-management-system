@@ -37,8 +37,8 @@ npm run build     # 生产构建
 - [BUG_REPORTS.md](BUG_REPORTS.md)：缺陷台账
 - [MOBILE_PLAN.md](MOBILE_PLAN.md) / [PERF_PLAN.md](PERF_PLAN.md)：移动端与性能专项
 
-设计与实施记录在 `docs/`（部分文件按 `.gitignore` 不随仓库分发）。
+设计与实施记录在 `docs/`（部分文件因 `.gitignore` 规则不随仓库分发）。
 
 ## 当前版本
 
-**v5.19.0** —— 阶段自动回填 P0：改判后未排期的下游阶段自动重建、阶段页回填提示、重建上报与审计、重建后伤停重算、建阶段区间重叠/空洞校验。完整条目见 [VERSIONS.md](VERSIONS.md)。
+**v5.19.0** —— 阶段自动回填 P0：改判后未排期的下游阶段自动重建、阶段页回填提示、重建结果返回与审计、重建后伤停重算、建阶段区间重叠/空洞校验。完整条目见 [VERSIONS.md](VERSIONS.md)。

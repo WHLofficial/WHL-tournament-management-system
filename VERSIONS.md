@@ -95,7 +95,7 @@
 
 | 83 | v5.18.0 | 伤停球队归属与快照：`injury.team_id` 保留受伤事实，队名/队徽快照；新增 `current_team_id` 与赛季末展示队冻结；`injury_miss.team_id` 记录缺阵归属；转会同步触发按球员重算（旧队 pending 删除、新队 pending 新增，已完赛/手动冻结）；管理端筛选/搜索/表格按展示队；迁移 `0042_injury_team_snapshot.sql`。另修伤停抽屉滚动、纯球队队徽、candidate 加载闪烁与 cron 冻结顺序。测试 101 文件 / **1423 通过（7 跳过）**，typecheck/build 通过 | minor：伤停归属与转会展示能力 |
 
-| 84 | v5.19.0 | 阶段自动回填 P0：①改判后，尚未开打/未排期的下游阶段自动按新名次清空重建，阶段页用 `stageAutofillHint` 显示「待重建/受阻/可取 N 队」；②重建上报 `rebuiltStageIds` 并写 `stage_autofill_rebuild` 审计，toast 区分「下游阶段已按新名次重建」与「下一阶段赛程已自动生成」；③重建前快照伤停实体、重建后按 `schedule_generate` 重算，离队球队的缺阵登记也能收敛；④建阶段校验同源取人区间重叠（400）与取人空洞（201 warnings），前端 alert 提示；⑤`buildAutoFillPlan` 返回结构化 plan，来源未完赛 COUNT 记忆化。测试 104 文件 / **1469 通过（7 跳过）**，typecheck/build 通过 | minor：改判自动重建、可观测性与伤停收敛；无迁移、无破坏性公开接口变更 |
+| 84 | v5.19.0 | 阶段自动回填 P0：①改判后，若目标阶段全部场次为 `pending` 且未排期，自动按新名次清空重建；阶段页通过 `StageDTO.autofillHint` 显示「待重建 / 受阻 / 可取 N 队」。②重建结果带出 `rebuiltStageIds`，写入 `stage_autofill_rebuild` 审计日志；toast 区分「下游阶段已按新名次重建」与「下一阶段赛程已自动生成」。③重建前快照伤停实体，重建后以 `schedule_generate` 为触发源重算，离队球员的缺阵登记也能收敛。④建阶段时校验同源取人区间：重叠返回 400；取人空洞返回 201 并附带 warnings，前端用 alert 提示。⑤`buildAutoFillPlan` 返回结构化计划，来源未完赛的 COUNT 查询做记忆化。设计与计划见 `docs/superpowers/specs/2026-12-07-stage-roster-and-multi-entry-design.md`（§9 P0）、`docs/superpowers/plans/2026-12-07-stage-autofill-p0.md`。测试 104 文件 / **1469 通过（7 跳过）**，typecheck/build 通过 | minor：改判自动重建、可观测性与伤停收敛；无迁移、无破坏性公开接口变更 |
 
 **当前版本：v5.19.0**
 
