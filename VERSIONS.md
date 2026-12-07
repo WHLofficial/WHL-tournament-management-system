@@ -93,7 +93,9 @@
 
 | 82 | v5.17.1 | 伤病生命周期 cron 闸门只等待自动登记回填（`legacy_lifecycle=1 AND auto_expand=1`），手动登记缺 `out_days` 不再阻塞全局 sweep | patch：上线后回填收敛修正 |
 
-**当前版本：v5.17.1**
+| 83 | v5.18.0 | 伤停球队归属与快照：`injury.team_id` 保留受伤事实，队名/队徽快照；新增 `current_team_id` 与赛季末展示队冻结；`injury_miss.team_id` 记录缺阵归属；转会同步触发按球员重算（旧队 pending 删除、新队 pending 新增，已完赛/手动冻结）；管理端筛选/搜索/表格按展示队；迁移 `0042_injury_team_snapshot.sql`。另修伤停抽屉滚动、纯球队队徽、candidate 加载闪烁与 cron 冻结顺序。测试 101 文件 / **1423 通过（7 跳过）**，typecheck/build 通过 | minor：伤停归属与转会展示能力 |
+
+**当前版本：v5.18.0**
 
 
 ## 落地位置
