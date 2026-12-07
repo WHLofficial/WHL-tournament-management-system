@@ -23,7 +23,13 @@ function env10() {
     "INSERT INTO stage (id, tournament_id, kind, sort_order, name, config_json) VALUES (?, 10, ?, ?, ?, ?)"
   );
   st.run(100, "round_robin", 1, "预赛", "{}");
-  st.run(101, "round_robin", 2, "冲刺组", JSON.stringify({ source: { from: 1, to: 4 } }));
+  st.run(
+    101,
+    "round_robin",
+    2,
+    "冲刺组",
+    JSON.stringify({ source: { from: 1, to: 4, fromStage: 100 } })
+  );
   const env: Env = {
     DB: createTestD1(sqlite),
     KV: createTestKV(new Map([["sess:tok-admin", JSON.stringify({ userId: 1 })]])),
@@ -59,8 +65,37 @@ describe("建阶段：取人区间校验", () => {
     const res = await addStage(env, { kind: "round_robin", source: { from: 6, to: 8, fromStage: 100 } });
     expect(res.status).toBe(201);
     const body = (await res.json()) as { warnings?: string[] };
-    expect(Array.isArray(body.warnings)).toBe(true);
-    expect(body.warnings?.join("")).toContain("第 5 名");
+    expect(body.warnings).toEqual(["第 5 名没有被任何后续阶段取用"]);
+  });
+
+  it("区间紧邻无空洞 → 201 + warnings 为空数组", async () => {
+    const { env } = env10();
+    const res = await addStage(env, { kind: "round_robin", source: { from: 5, to: 8, fromStage: 100 } });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as { warnings?: string[] };
+    expect(body.warnings).toEqual([]);
+  });
+
+  it("多个名次空洞 → warnings 逐段列出（复数模板）", async () => {
+    const { env, sqlite } = env10();
+    sqlite
+      .prepare("UPDATE stage SET config_json = ? WHERE id = 101")
+      .run(JSON.stringify({ source: { from: 3, to: 4, fromStage: 100 } }));
+    const res = await addStage(env, { kind: "round_robin", source: { from: 6, to: 8, fromStage: 100 } });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as { warnings?: string[] };
+    expect(body.warnings).toEqual([
+      "第 1-2 名没有被任何后续阶段取用",
+      "第 5 名没有被任何后续阶段取用",
+    ]);
+  });
+
+  it("take + fromStage：校验口径与落库来源一致（隐式上一阶段），不算重叠", async () => {
+    const { env } = env10();
+    const res = await addStage(env, { kind: "round_robin", source: { take: 4, fromStage: 100 } });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as { warnings?: string[] };
+    expect(body.warnings).toEqual([]);
   });
 
   it("不同来源阶段的相同区间 → 不算重叠", async () => {

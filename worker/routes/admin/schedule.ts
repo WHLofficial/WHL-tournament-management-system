@@ -273,7 +273,7 @@ app.post("/:id/stages", async (c) => {
     }
   }
 
-  const source = cross.length > 0
+  const source: StageSource | undefined = cross.length > 0
     ? { cross }
     : take !== null
       ? { take }
@@ -286,7 +286,7 @@ app.post("/:id/stages", async (c) => {
   let warnings: string[] = [];
   const range = sourceRange({ source });
   if (range && !isFirst) {
-    const check = await validateSourceRange(c.env.DB, tid, sortOrder, fromStage, range);
+    const check = await validateSourceRange(c.env.DB, tid, sortOrder, source?.fromStage ?? null, range);
     if (check.conflict) return fail(c, 400, check.conflict);
     warnings = check.warnings;
   }
