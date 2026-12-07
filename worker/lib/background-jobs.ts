@@ -1,5 +1,4 @@
 import type { Bindings } from "../env";
-import { rebuildReadModel } from "./read-model";
 
 /** 目前只有读模型重建一种任务；新增任务时在这里加 kind，并在 JobRunnerDO 里注册 handler。 */
 export type BackgroundJobKind = "read-model";
@@ -143,22 +142,6 @@ export async function reapStaleBackgroundJobs(
     .bind(staleBeforeIso)
     .run();
   return r.meta.changes ?? 0;
-}
-
-/**
- * read-model 任务的 handler：把载荷原样转给 ComputeDO 的重建分支。
- *
- * 与请求路径的 backgroundRebuild 不同，这里必须把失败抛出去——任务表要记下失败原因，
- * 下一次触发还能重新排一行。缺 COMPUTE 属于部署配置错误（runner 在生产才绑定），直接抛。
- */
-export async function runReadModelJob(env: Bindings, payload: string): Promise<void> {
-  const pending = rebuildReadModel(env, payload);
-  if (!pending) throw new Error("COMPUTE binding missing");
-  const res = await pending;
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`read-model rebuild failed: ${res.status} ${text.slice(0, 200)}`);
-  }
 }
 
 /**

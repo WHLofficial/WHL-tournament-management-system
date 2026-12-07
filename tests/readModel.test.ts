@@ -6,6 +6,7 @@ import {
   writeReadModel,
   deleteTournamentReadModels,
   rebuildReadModel,
+  enqueueReadModelRebuild,
 } from "../worker/lib/read-model";
 import type { Bindings } from "../worker/env";
 
@@ -82,4 +83,24 @@ it("rebuildReadModel 赛事级用 standings:<tid>，缺 tid 落 standings:global
     "get:standings:global",
     "url:https://compute.internal/rebuild?rebuild=stats",
   ]);
+});
+
+it("enqueueReadModelRebuild 只写 pending 行，不调用 DO", async () => {
+  const { db } = fresh();
+  const env = {
+    DB: db,
+    COMPUTE: { idFromName: () => { throw new Error("不应调用 DO"); } },
+  } as unknown as Bindings;
+  await enqueueReadModelRebuild(env, "rebuild=stats&tid=8");
+  const row = await db
+    .prepare("SELECT kind, payload, status FROM background_job")
+    .first();
+  expect(row).toMatchObject({ kind: "read-model", payload: "rebuild=stats&tid=8", status: "pending" });
+});
+
+it("没有 COMPUTE 的本地/测试不入队", async () => {
+  const { db } = fresh();
+  await enqueueReadModelRebuild({ DB: db } as unknown as Bindings, "rebuild=stats&tid=8");
+  const row = await db.prepare("SELECT COUNT(*) AS n FROM background_job").first();
+  expect(row).toMatchObject({ n: 0 });
 });

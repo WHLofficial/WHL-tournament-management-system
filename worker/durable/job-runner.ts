@@ -1,10 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Bindings } from "../env";
-import {
-  processBackgroundJobs,
-  reapStaleBackgroundJobs,
-  runReadModelJob,
-} from "../lib/background-jobs";
+import { processBackgroundJobs, reapStaleBackgroundJobs } from "../lib/background-jobs";
+import { runReadModelJob } from "../lib/read-model-job";
 
 // alarm 自续间隔：Free 的 DO alarm 没有最小粒度限制，10s 足够让重建在秒级追上写路径。
 const ALARM_INTERVAL_MS = 10_000;

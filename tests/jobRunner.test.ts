@@ -1,10 +1,12 @@
-// JobRunnerDO 的两个依赖点（worker/lib/background-jobs.ts）：DO 本身很薄，逻辑落在
-// runReadModelJob（把载荷转成 ComputeDO 重建）与 ensureJobRunner（单例 alarm 自举）。
+// JobRunnerDO 的两个依赖点：DO 本身很薄，逻辑落在
+// runReadModelJob（worker/lib/read-model-job.ts，把载荷转成 ComputeDO 重建）与
+// ensureJobRunner（worker/lib/background-jobs.ts，单例 alarm 自举）。
 // 这里用桩对象钉住二者对绑定的调用面与失败语义，不引入 DO 测试框架。
 import { describe, expect, it } from "vitest";
 import app from "../worker/index";
 import type { Bindings } from "../worker/env";
-import { ensureJobRunner, runReadModelJob } from "../worker/lib/background-jobs";
+import { ensureJobRunner } from "../worker/lib/background-jobs";
+import { runReadModelJob } from "../worker/lib/read-model-job";
 
 // 记录 DO 调用的桩：idFromName/get/fetch 三步都落进 seen，顺序即调用顺序。
 function recordingCompute(response: Response, seen: string[]) {

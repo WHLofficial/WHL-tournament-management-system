@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import type { AppEnv, Bindings } from "../env";
+import { enqueueBackgroundJob } from "./background-jobs";
 
 /** 公开读模型的四类行：赛事级三种 + 单场战报。主键另一半由 model_key 区分。 */
 export type ReadModelKind = "standings" | "toplists" | "stats" | "report";
@@ -61,10 +62,10 @@ export async function deleteTournamentReadModels(
 }
 
 /**
- * 触发读模型的后台重建。
+ * 调用 ComputeDO 重建读模型。
  *
- * 返回 null 表示当前环境没有 COMPUTE 绑定（本地单测/无 DO 部署），调用方直接跳过。
- * 调用方负责把 Promise 交给 waitUntil，并吞掉失败：读模型是派生数据，重建失败不能影响写路径。
+ * 只允许 JobRunnerDO / runReadModelJob 调用；请求路径必须用 enqueueReadModelRebuild，
+ * 否则 Workers Free 的 10ms CPU 会被 DO RPC（实测 9-11ms）吃掉。
  */
 export function rebuildReadModel(env: Bindings, query: string): Promise<Response> | null {
   if (!env.COMPUTE) return null;
@@ -81,28 +82,6 @@ export function rebuildStandingsReadModel(
   return rebuildReadModel(env, `rebuild=standings&tid=${tournamentId}`);
 }
 
-/**
- * 把重建 Promise 挂到请求生命周期。
- *
- * DO 用非 2xx Response 报构建失败（不是 reject），这里必须显式记录，否则只剩公开页一直 503。
- * 读模型是派生数据，重建失败不能影响写路径，所以错误只落日志、不抛。单测/本地没有 executionCtx 时静默跳过。
- */
-export function backgroundRebuild(c: Context<AppEnv>, p: Promise<Response> | null): void {
-  if (!p) return;
-  const handled = p
-    .then((r) => {
-      if (!r.ok) console.error(`read-model rebuild failed: ${r.status} ${r.statusText}`);
-    })
-    .catch((e: unknown) => {
-      console.error("read-model rebuild threw:", e instanceof Error ? e.message : e);
-    });
-  try {
-    c.executionCtx.waitUntil(handled);
-  } catch {
-    // 单测无 executionCtx
-  }
-}
-
 /** 命中读模型：原样返回物化 body，并标记来源为 D1。 */
 export function readModelResponse(c: Context<AppEnv>, body: string): Response {
   return c.body(body, 200, {
@@ -112,13 +91,24 @@ export function readModelResponse(c: Context<AppEnv>, body: string): Response {
   });
 }
 
-/** 未命中：后台触发重建，先回 503 让客户端重试。 */
-export function readModelMiss(c: Context<AppEnv>, query: string): Response {
-  // 触发是尽力而为：DO stub 同步抛错也不能把本应返回的 503 变成请求异常。
+/**
+ * 请求路径唯一允许的读模型触发方式：只写一行 pending job，不调用 DO。
+ *
+ * 没有 COMPUTE 的测试/本地环境直接跳过，保持现有 live 回退。
+ * 不在这里 ensureJobRunner：请求路径不碰 DO，启动由 5 分钟 cron 负责。
+ */
+export async function enqueueReadModelRebuild(env: Bindings, query: string): Promise<void> {
+  if (!env.COMPUTE) return;
+  await enqueueBackgroundJob(env.DB, "read-model", query);
+}
+
+/** 未命中：先入队重建，再回 503 让客户端重试。 */
+export async function readModelMiss(c: Context<AppEnv>, query: string): Promise<Response> {
+  // 入队失败也不能把本应返回的 503 变成请求异常；读模型是派生数据。
   try {
-    backgroundRebuild(c, rebuildReadModel(c.env, query));
+    await enqueueReadModelRebuild(c.env, query);
   } catch (e) {
-    console.error("read-model rebuild trigger failed:", e instanceof Error ? e.message : e);
+    console.error("read-model enqueue failed:", e instanceof Error ? e.message : e);
   }
   return c.body(
     JSON.stringify({ error: "read_model_missing", message: "数据准备中，请稍后重试" }),
