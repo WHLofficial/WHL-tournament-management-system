@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { applyMigrations, createTestD1, createTestKV, insertPlayer } from "./d1";
 import { buildStandingsChainStmts, buildStandingsForStagesStmts } from "../worker/lib/standings";
@@ -275,22 +275,39 @@ describe("runStageRebuildGuard：replacedStageIds", () => {
   });
 });
 
+function seedInjury(sqlite: DatabaseSync) {
+  const evMatch = sqlite.prepare(
+    "SELECT id FROM match WHERE stage_id = 90 AND (home_entry_id = 903 OR away_entry_id = 903) LIMIT 1"
+  ).get() as { id: number };
+  // 事件场次的周次/日给出伤停窗口起点：day 0 受伤、out_days 2 → 归期 day 3
+  sqlite.prepare("UPDATE match SET kickoff_week = 1, kickoff_day = 1 WHERE id = ?").run(evMatch.id);
+  // 伤病事件挂在预赛（90）的完赛场次上：重建只删下游场次，事件不会被级联删掉
+  sqlite.prepare(
+    "INSERT INTO match_event (id, match_id, entry_id, player_id, type, minute, created_by) VALUES (9500, ?, 903, 9300, 'injury_minor', 10, 1)"
+  ).run(evMatch.id);
+  sqlite.prepare(
+    "INSERT INTO injury (id, team_id, player_id, event_id, injury_name, out_days, return_day, calendar_season_id, auto_expand) VALUES (1, 93, 9300, 9500, '踝关节扭伤', 2, 3, 9, 1)"
+  ).run();
+}
+
+function countInjuryRecalc(sqlite: DatabaseSync) {
+  return sqlite.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'injury_recalc'").get();
+}
+
 describe("runStageRebuildGuard：重建后伤停重算", () => {
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    // 未映射的轮次会 warn（快照/重算都会打）：行为已由断言覆盖，这里只静音输出
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    warnSpy.mockRestore();
+  });
+
   it("重建前快照留住离队球队的伤停登记：只为快照里的 (team 93, season 9) 重算一次", async () => {
     const { env, sqlite } = s9InjuryEnv();
     await guardRejudge(env); // 首轮生成 91/92；91 的旧名册是 900-903
-    const evMatch = sqlite.prepare(
-      "SELECT id FROM match WHERE stage_id = 90 AND (home_entry_id = 903 OR away_entry_id = 903) LIMIT 1"
-    ).get() as { id: number };
-    // 事件场次的周次/日给出伤停窗口起点：day 0 受伤、out_days 2 → 归期 day 3
-    sqlite.prepare("UPDATE match SET kickoff_week = 1, kickoff_day = 1 WHERE id = ?").run(evMatch.id);
-    // 伤病事件挂在预赛（90）的完赛场次上：重建只删下游场次，事件不会被级联删掉
-    sqlite.prepare(
-      "INSERT INTO match_event (id, match_id, entry_id, player_id, type, minute, created_by) VALUES (9500, ?, 903, 9300, 'injury_minor', 10, 1)"
-    ).run(evMatch.id);
-    sqlite.prepare(
-      "INSERT INTO injury (id, team_id, player_id, event_id, injury_name, out_days, return_day, calendar_season_id, auto_expand) VALUES (1, 93, 9300, 9500, '踝关节扭伤', 2, 3, 9, 1)"
-    ).run();
+    seedInjury(sqlite);
     flipBoundary(sqlite);
 
     const res = await runStageRebuildGuard(
@@ -300,9 +317,56 @@ describe("runStageRebuildGuard：重建后伤停重算", () => {
       { autoFill: buildAutoFillPlan }
     );
     expect(res.replacedStageIds).toEqual([91, 92]);
-    expect(
-      sqlite.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'injury_recalc'").get()
-    ).toEqual({ n: 1 });
+    expect(countInjuryRecalc(sqlite)).toEqual({ n: 1 });
+    // 钉住实际效果：窗口内仍在 93 的下游待赛（9200）被记为自动缺阵
+    expect(sqlite.prepare("SELECT match_id FROM injury_miss WHERE injury_id = 1").all()).toEqual([
+      { match_id: 9200 },
+    ]);
+  });
+
+  it("restat 失败重试：首次快照不丢，伤停重算与审计仍各一次", async () => {
+    const { env, sqlite } = s9InjuryEnv();
+    await guardRejudge(env);
+    seedInjury(sqlite);
+    // 让旧 91 有一场已完赛并落榜：restat 批次才有内容可失败（否则 restat 为空，走不到重试）
+    const oldMatch = sqlite.prepare("SELECT MIN(id) AS id FROM match WHERE stage_id = 91").get() as { id: number };
+    sqlite.prepare(
+      "UPDATE match SET status='finished', score_home=1, score_away=0, winner_entry_id=home_entry_id, finished_at=? WHERE id=?"
+    ).run(ISO, oldMatch.id);
+    const db = env.DB as D1Database;
+    await db.batch(await buildStandingsForStagesStmts(db, 9, [91]));
+    sqlite.prepare(
+      "UPDATE match SET status='pending', score_home=NULL, score_away=NULL, winner_entry_id=NULL, finished_at=NULL WHERE id=?"
+    ).run(oldMatch.id);
+    flipBoundary(sqlite);
+
+    const realBatch = db.batch.bind(db);
+    let calls = 0;
+    (db as unknown as { batch: (stmts: unknown[]) => Promise<unknown> }).batch = async (stmts: unknown[]) => {
+      calls++;
+      // 第 4 次 batch 是 restat：重建批次（第 3 次）已提交，restat 失败一次后重试
+      if (calls === 4) throw new Error("restat failed once");
+      return realBatch(stmts as Parameters<typeof realBatch>[0]);
+    };
+
+    const res = await runStageRebuildGuard(
+      db,
+      { stageId: 90, tournamentId: 9, source: "scoring" },
+      [],
+      { autoFill: buildAutoFillPlan }
+    );
+    expect(res.replacedStageIds).toEqual([91, 92]);
+    // 主写入 + 首段榜 + 重建 + 失败的 restat + 重试首段榜 + 伤停重算 + 销账。
+    // 重试时 restat 为空（本次没重建任何阶段），所以第 6 次是 recalc、第 7 次才是销账。
+    expect(calls).toBe(7);
+    expect(countInjuryRecalc(sqlite)).toEqual({ n: 1 });
+  });
+
+  it("首次生成（没有重建）不重算伤停", async () => {
+    const { env, sqlite } = s9InjuryEnv();
+    seedInjury(sqlite); // 首次生成之前就已有伤停登记
+    await guardRejudge(env);
+    expect(countInjuryRecalc(sqlite)).toEqual({ n: 0 });
   });
 });
 

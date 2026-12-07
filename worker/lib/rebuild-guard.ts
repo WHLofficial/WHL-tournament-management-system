@@ -2,7 +2,7 @@
 // 下一阶段首轮生成）失败时不再留下静默的半截状态（病根与协议见
 // docs/superpowers/specs/2026-10-15-standings-rebuild-self-heal-design.md）。
 //
-// 依赖方向：本文件只 import lib/standings。下一阶段首轮生成器（buildAutoFillPlan）住在
+// 依赖方向：本文件只 import lib/ 内的 standings 与 injuryTriggers（重建后伤停重算）。下一阶段首轮生成器（buildAutoFillPlan）住在
 // routes/admin/schedule.ts，由调用方以参数注入——否则 lib 与 routes 互相 import 成环。
 import {
   AdvancerError,
@@ -132,13 +132,13 @@ export function stageFollowUpSteps(
     if (!st || st.kind === "elim") return [];
     const plan = await opts.autoFill!({ DB: db }, mark.tournamentId, mark.stageId);
     filledStageIds = plan.filled.map((f) => f.stageId);
-    replacedStageIds = plan.filled.filter((f) => f.replaced).map((f) => f.stageId);
+    const replaced = plan.filled.filter((f) => f.replaced);
+    replacedStageIds = replaced.map((f) => f.stageId);
     // 重建会把旧场次（连同伤停缺阵行）删掉；删除前的名册快照必须现在取——
     // plan.stmts（含 DELETE）要等本步骤返回后才由调用方提交。
-    const rebuilt = plan.filled.filter((f) => f.replaced);
-    if (rebuilt.length > 0) {
+    if (replaced.length > 0) {
       const rows: Array<{ stageId: number; snapshot: EntityKey[] }> = [];
-      for (const f of rebuilt) {
+      for (const f of replaced) {
         rows.push({ stageId: f.stageId, snapshot: await snapshotStageEntities(db, f.stageId) });
       }
       opts?.onRebuilt?.(rows);
@@ -187,7 +187,8 @@ async function runStageFollowUp(
           pendingStageIds = info.replacedStageIds;
           return opts?.autoBatchExtra?.(info) ?? [];
         },
-        // 只认首次成功的快照：重试时旧场次可能已被删，不能再拿新名册覆盖
+        // Map 声明在重试循环外才是保护（重试时旧场次已被删、新名册已没有离队球队）；
+        // 这里的「首次优先」只是 defence-in-depth，避免重试路径把已存的快照覆盖掉。
         onRebuilt: (rows) => {
           for (const { stageId, snapshot } of rows) {
             if (!snapshots.has(stageId)) snapshots.set(stageId, snapshot);
