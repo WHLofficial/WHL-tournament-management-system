@@ -2,6 +2,7 @@
 // runReadModelJob（把载荷转成 ComputeDO 重建）与 ensureJobRunner（单例 alarm 自举）。
 // 这里用桩对象钉住二者对绑定的调用面与失败语义，不引入 DO 测试框架。
 import { describe, expect, it } from "vitest";
+import app from "../worker/index";
 import type { Bindings } from "../worker/env";
 import { ensureJobRunner, runReadModelJob } from "../worker/lib/background-jobs";
 
@@ -95,5 +96,54 @@ describe("ensureJobRunner", () => {
       "get:runner-id",
       "url:https://job-runner.internal/ensure",
     ]);
+  });
+
+  it("/ensure 返回非 2xx（503）→ 抛错，不能把自举失败当成功", async () => {
+    const env = {
+      JOB_RUNNER: {
+        idFromName: () => "runner-id",
+        get: () => ({
+          fetch: () => Promise.resolve(new Response("unavailable", { status: 503 })),
+        }),
+      },
+    } as unknown as Bindings;
+
+    await expect(ensureJobRunner(env)).rejects.toThrow(/503/);
+  });
+});
+
+// cron 布线回归：5 分钟档只自举 JobRunnerDO 并立刻 return，不能顺带跑整点重任务。
+// 用会在访问时抛错的 DB getter 钉住「return 丢了」——那时 scheduled 会同步抛错。
+describe("scheduled 5 分钟档", () => {
+  it("只对 JobRunnerDO 调 /ensure，不触碰整点重任务用的 DB", async () => {
+    const fetched: string[] = [];
+    const pending: Promise<unknown>[] = [];
+    const env = {
+      JOB_RUNNER: {
+        idFromName: () => "runner-id",
+        get: () => ({
+          fetch: (input: string) => {
+            fetched.push(input);
+            return Promise.resolve(Response.json({ ok: true }));
+          },
+        }),
+      },
+      get DB(): D1Database {
+        throw new Error("5 分钟档不应触发整点重任务");
+      },
+    } as unknown as Bindings;
+    const ctx = {
+      waitUntil: (p: Promise<unknown>) => {
+        pending.push(p);
+      },
+      passThroughOnException: () => {},
+    };
+
+    (app as unknown as {
+      scheduled(e: { cron: string }, env: Bindings, ctx: ExecutionContext): void;
+    }).scheduled({ cron: "*/5 * * * *" }, env, ctx as unknown as ExecutionContext);
+    await Promise.all(pending);
+
+    expect(fetched).toEqual(["https://job-runner.internal/ensure"]);
   });
 });

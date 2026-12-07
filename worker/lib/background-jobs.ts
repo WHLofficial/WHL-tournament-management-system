@@ -101,7 +101,9 @@ export async function processBackgroundJobs(
     if (!(await claimBackgroundJob(db, job.id))) continue;
     counts.claimed++;
 
-    const handler = handlers[job.kind];
+    // 必须查自有属性：handlers[job.kind] 会取到 Object.prototype 上的 constructor/toString，
+    // 它们 truthy 且调用不抛，任务会被误标 done 而 handler 根本没跑。
+    const handler = Object.hasOwn(handlers, job.kind) ? handlers[job.kind] : undefined;
     if (!handler) {
       await finishBackgroundJob(db, job.id, "failed", `unknown job kind: ${job.kind}`);
       counts.failed++;
@@ -166,5 +168,7 @@ export async function runReadModelJob(env: Bindings, payload: string): Promise<v
 export async function ensureJobRunner(env: Bindings): Promise<void> {
   if (!env.JOB_RUNNER) return;
   const id = env.JOB_RUNNER.idFromName("read-model-runner");
-  await env.JOB_RUNNER.get(id).fetch("https://job-runner.internal/ensure");
+  const res = await env.JOB_RUNNER.get(id).fetch("https://job-runner.internal/ensure");
+  // 非 2xx 说明 alarm 没挂上：这里必须抛，让 cron 日志留下痕迹；静默成功会掩盖执行器停摆。
+  if (!res.ok) throw new Error(`job-runner ensure failed: ${res.status}`);
 }
