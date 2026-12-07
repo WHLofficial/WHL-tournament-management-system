@@ -1983,14 +1983,6 @@ export async function buildAutoFillPlan(
       skip(next.id, "target_elim", "目标阶段是淘汰赛，需手动落位首轮");
       continue;
     }
-    const hasAny = await env.DB.prepare("SELECT COUNT(*) AS n FROM match WHERE stage_id = ?")
-      .bind(next.id)
-      .first<{ n: number }>();
-    if ((hasAny?.n ?? 0) > 0) {
-      skip(next.id, "target_has_matches", "目标阶段已有场次，不自动生成");
-      continue;
-    }
-
     let pool: EntryRow[];
     try {
       pool = await takeRangePool(env, tid, next.id, cfg.source!);
@@ -2004,6 +1996,61 @@ export async function buildAutoFillPlan(
       skip(next.id, "pool_too_small", "取到的队伍不足 2 支，无法生成赛程");
       continue;
     }
+
+    // 目标阶段已有场次：只有「全部 pending 且未排期」才允许按新名册清空重建。
+    // 开打/完赛或已排期一律不碰场次——改判不能冲掉赛程日历（spec §4.4）。
+    const existing = await env.DB.prepare(
+      `SELECT status, kickoff_week, kickoff_day, kickoff_time, kickoff_override,
+              home_entry_id, away_entry_id
+       FROM match WHERE stage_id = ?`
+    )
+      .bind(next.id)
+      .all<{
+        status: string;
+        kickoff_week: number | null;
+        kickoff_day: number | null;
+        kickoff_time: string | null;
+        kickoff_override: number | null;
+        home_entry_id: number | null;
+        away_entry_id: number | null;
+      }>();
+    const targetRows = existing.results ?? [];
+    let replaced = false;
+    if (targetRows.length > 0) {
+      if (targetRows.some((r) => r.status !== "pending")) {
+        skip(next.id, "target_started", "目标阶段已有开打或完赛的场次，不自动重建");
+        continue;
+      }
+      if (
+        targetRows.some(
+          (r) =>
+            r.kickoff_week != null ||
+            r.kickoff_day != null ||
+            r.kickoff_time != null ||
+            (r.kickoff_override ?? 0) !== 0
+        )
+      ) {
+        skip(next.id, "target_scheduled", "目标阶段已有排期，不自动重建");
+        continue;
+      }
+      const currentIds = new Set<number>();
+      for (const r of targetRows) {
+        if (r.home_entry_id != null) currentIds.add(r.home_entry_id);
+        if (r.away_entry_id != null) currentIds.add(r.away_entry_id);
+      }
+      const poolIds = new Set(pool.map((e) => e.id));
+      // 名次变了但参赛集合没变：保留原场次，不重复洗牌
+      if (
+        currentIds.size === poolIds.size &&
+        [...currentIds].every((id) => poolIds.has(id))
+      ) {
+        skip(next.id, "already_current", "目标阶段参赛队伍与取人结果一致，无需重建");
+        continue;
+      }
+      stmts.push(env.DB.prepare("DELETE FROM match WHERE stage_id = ?").bind(next.id));
+      replaced = true;
+    }
+
     // 自动回填跑在报分同步链路上：显式小预算 + 确定性 seed，不跑 15s 搜索；
     // write-anyway 语义与现状一致（忽略 balanced，单组/整体 unbalanced 照常写入）
     const sched = roundRobinSchedule(pool.length, cfg.loops === 2 ? 2 : 1, {
@@ -2017,7 +2064,7 @@ export async function buildAutoFillPlan(
       sched.matches.map((m) => ({ round: m.round, home: m.home + 1, away: m.away + 1 })),
       mixed
     );
-    filled.push({ stageId: next.id, poolSize: pool.length, replaced: false });
+    filled.push({ stageId: next.id, poolSize: pool.length, replaced });
   }
   return { stmts, filled, skipped };
 }

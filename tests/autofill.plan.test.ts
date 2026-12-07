@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { applyMigrations, createTestD1, createTestKV } from "./d1";
 import { buildStandingsChainStmts } from "../worker/lib/standings";
+import { runStageRebuildGuard } from "../worker/lib/rebuild-guard";
 import { buildAutoFillPlan } from "../worker/routes/admin/schedule";
 
 const ISO = "2026-03-01T00:00:00Z";
@@ -74,10 +75,11 @@ describe("buildAutoFillPlan：结构化原因", () => {
     expect(plan.skipped.find((s) => s.stageId === 91)?.reason).toBe("source_unfinished");
   });
 
-  it("目标已有场次：跳过并给出 target_has_matches", async () => {
-    const { env } = s9Env({ targetMatches: true });
+  it("目标已开打：跳过并给出 target_started", async () => {
+    const { env, sqlite } = s9Env({ targetMatches: true });
+    sqlite.prepare("UPDATE match SET status = 'live' WHERE stage_id = 91").run();
     const plan = await readyPlan(env);
-    expect(plan.skipped.find((s) => s.stageId === 91)?.reason).toBe("target_has_matches");
+    expect(plan.skipped.find((s) => s.stageId === 91)?.reason).toBe("target_started");
     expect(plan.filled.map((f) => f.stageId)).toEqual([92]);
   });
 
@@ -173,5 +175,87 @@ describe("buildAutoFillPlan：结构化原因", () => {
       { stage_id: 91, n: 6 },
       { stage_id: 92, n: 6 },
     ]);
+  });
+});
+
+async function guardRejudge(env: Env) {
+  await runStageRebuildGuard(
+    env.DB as D1Database,
+    { stageId: 90, tournamentId: 9, source: "scoring" },
+    [],
+    { autoFill: buildAutoFillPlan }
+  );
+}
+
+describe("buildAutoFillPlan：改判重建", () => {
+  it("下游未排期：改判末轮后按新名次重建，旧场次被清掉", async () => {
+    const { env, sqlite } = s9Env();
+    await guardRejudge(env);
+    // 900-903 进 91、904-907 进 92
+    const before91 = sqlite.prepare("SELECT home_entry_id, away_entry_id FROM match WHERE stage_id = 91").all();
+    expect(before91).toHaveLength(6);
+
+    // 把 903 vs 904 的胜者从 903（home）改成 904（away）
+    const flip = sqlite.prepare(
+      "SELECT id FROM match WHERE stage_id = 90 AND home_entry_id = 903 AND away_entry_id = 904"
+    ).get() as { id: number };
+    sqlite.prepare("UPDATE match SET winner_entry_id = 904, score_home = 0, score_away = 1 WHERE id = ?")
+      .run(flip.id);
+
+    // 先让榜跟上，再调计划（模拟守卫第一段）
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const rebuilt = await buildAutoFillPlan(env as { DB: D1Database }, 9, 90);
+    expect(rebuilt.filled).toEqual([
+      { stageId: 91, poolSize: 4, replaced: true },
+      { stageId: 92, poolSize: 4, replaced: true },
+    ]);
+    await (env.DB as D1Database).batch(rebuilt.stmts);
+
+    const ids91 = sqlite.prepare("SELECT DISTINCT entry_id FROM (SELECT home_entry_id AS entry_id FROM match WHERE stage_id = 91 UNION SELECT away_entry_id FROM match WHERE stage_id = 91) ORDER BY entry_id").all();
+    expect(ids91.map((r: any) => r.entry_id)).toEqual([900, 901, 902, 904]);
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM match WHERE stage_id = 91").get()).toEqual({ n: 6 });
+  });
+
+  it("目标只有 pending 但已排期：不重建，给出 target_scheduled", async () => {
+    const { env, sqlite } = s9Env();
+    await guardRejudge(env);
+    sqlite.prepare("UPDATE match SET kickoff_week = 3 WHERE stage_id = 91 AND id = (SELECT MIN(id) FROM match WHERE stage_id = 91)").run();
+    const flip = sqlite.prepare(
+      "SELECT id FROM match WHERE stage_id = 90 AND home_entry_id = 903 AND away_entry_id = 904"
+    ).get() as { id: number };
+    sqlite.prepare("UPDATE match SET winner_entry_id = 904, score_home = 0, score_away = 1 WHERE id = ?").run(flip.id);
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const plan = await buildAutoFillPlan(env as { DB: D1Database }, 9, 90);
+    expect(plan.filled.map((f) => f.stageId)).toEqual([92]);
+    expect(plan.skipped.find((s) => s.stageId === 91)?.reason).toBe("target_scheduled");
+    // 场次原样保留
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM match WHERE stage_id = 91").get()).toEqual({ n: 6 });
+  });
+
+  it("参赛集合没变：already_current，不重复洗牌", async () => {
+    const { env, sqlite } = s9Env();
+    await guardRejudge(env);
+    const before = sqlite.prepare("SELECT id, home_entry_id, away_entry_id FROM match WHERE stage_id = 91 ORDER BY id").all();
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const plan = await buildAutoFillPlan(env as { DB: D1Database }, 9, 90);
+    expect(plan.skipped.find((s) => s.stageId === 91)?.reason).toBe("already_current");
+    expect(sqlite.prepare("SELECT id, home_entry_id, away_entry_id FROM match WHERE stage_id = 91 ORDER BY id").all()).toEqual(before);
+  });
+
+  it("重建后第三段清掉旧榜行：91 的 standing 只剩新名册", async () => {
+    const { env, sqlite } = s9Env();
+    await guardRejudge(env);
+    const flip = sqlite.prepare(
+      "SELECT id FROM match WHERE stage_id = 90 AND home_entry_id = 903 AND away_entry_id = 904"
+    ).get() as { id: number };
+    sqlite.prepare("UPDATE match SET winner_entry_id = 904, score_home = 0, score_away = 1 WHERE id = ?").run(flip.id);
+    await runStageRebuildGuard(
+      env.DB as D1Database,
+      { stageId: 90, tournamentId: 9, source: "scoring" },
+      [],
+      { autoFill: buildAutoFillPlan }
+    );
+    const ids = sqlite.prepare("SELECT entry_id FROM standing WHERE stage_id = 91 ORDER BY entry_id").all();
+    expect(ids.map((r: any) => r.entry_id)).toEqual([900, 901, 902, 904]);
   });
 });
