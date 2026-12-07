@@ -5,7 +5,9 @@ import {
   readReadModel,
   writeReadModel,
   deleteTournamentReadModels,
+  rebuildReadModel,
 } from "../worker/lib/read-model";
+import type { Bindings } from "../worker/env";
 
 function fresh() {
   const sqlite = new DatabaseSync(":memory:");
@@ -48,4 +50,36 @@ it("deleteTournamentReadModels 只清该赛事的三种赛事级行和它的战�
   expect(await readReadModel(db, "report", 800)).toBeNull();
   expect(await readReadModel(db, "standings", 9)).toBe("s9");
   expect(await readReadModel(db, "report", 900)).toBe('{"report":{}}');
+});
+
+it("rebuildReadModel 赛事级用 standings:<tid>，缺 tid 落 standings:global", () => {
+  const seen: string[] = [];
+  const stub = {
+    idFromName(name: string) {
+      seen.push(`id:${name}`);
+      return name;
+    },
+    get(id: string) {
+      seen.push(`get:${id}`);
+      return {
+        fetch(url: string) {
+          seen.push(`url:${url}`);
+          return Promise.resolve(new Response("{}"));
+        },
+      };
+    },
+  };
+  const env = { COMPUTE: stub } as unknown as Bindings;
+
+  void rebuildReadModel(env, "rebuild=standings&tid=8");
+  void rebuildReadModel(env, "rebuild=stats");
+
+  expect(seen).toEqual([
+    "id:standings:8",
+    "get:standings:8",
+    "url:https://compute.internal/rebuild?rebuild=standings&tid=8",
+    "id:standings:global",
+    "get:standings:global",
+    "url:https://compute.internal/rebuild?rebuild=stats",
+  ]);
 });

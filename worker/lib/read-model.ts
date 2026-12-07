@@ -38,7 +38,12 @@ export async function writeReadModel(
     .run();
 }
 
-/** 赛事数据变更后清掉该赛事的所有派生读模型（含各场战报）。 */
+/**
+ * 赛事数据变更后清掉该赛事的所有派生读模型（含各场战报）。
+ *
+ * 前置条件：必须在删 stage/match 行之前调用——战报行靠 match 子查询定位，
+ * 级联删除后再调用就找不到它们了（只清得掉赛事级三行，战报行变孤儿）。
+ */
 export async function deleteTournamentReadModels(
   db: D1Database,
   tournamentId: number
@@ -76,11 +81,23 @@ export function rebuildStandingsReadModel(
   return rebuildReadModel(env, `rebuild=standings&tid=${tournamentId}`);
 }
 
-/** 把重建 Promise 挂到请求生命周期；单测/本地没有 executionCtx 时静默跳过。 */
+/**
+ * 把重建 Promise 挂到请求生命周期。
+ *
+ * DO 用非 2xx Response 报构建失败（不是 reject），这里必须显式记录，否则只剩公开页一直 503。
+ * 读模型是派生数据，重建失败不能影响写路径，所以错误只落日志、不抛。单测/本地没有 executionCtx 时静默跳过。
+ */
 export function backgroundRebuild(c: Context<AppEnv>, p: Promise<Response> | null): void {
   if (!p) return;
+  const handled = p
+    .then((r) => {
+      if (!r.ok) console.error(`read-model rebuild failed: ${r.status} ${r.statusText}`);
+    })
+    .catch((e: unknown) => {
+      console.error("read-model rebuild threw:", e instanceof Error ? e.message : e);
+    });
   try {
-    c.executionCtx.waitUntil(p.catch(() => {}));
+    c.executionCtx.waitUntil(handled);
   } catch {
     // 单测无 executionCtx
   }
@@ -97,7 +114,12 @@ export function readModelResponse(c: Context<AppEnv>, body: string): Response {
 
 /** 未命中：后台触发重建，先回 503 让客户端重试。 */
 export function readModelMiss(c: Context<AppEnv>, query: string): Response {
-  backgroundRebuild(c, rebuildReadModel(c.env, query));
+  // 触发是尽力而为：DO stub 同步抛错也不能把本应返回的 503 变成请求异常。
+  try {
+    backgroundRebuild(c, rebuildReadModel(c.env, query));
+  } catch (e) {
+    console.error("read-model rebuild trigger failed:", e instanceof Error ? e.message : e);
+  }
   return c.body(
     JSON.stringify({ error: "read_model_missing", message: "数据准备中，请稍后重试" }),
     503,
