@@ -1,7 +1,8 @@
-// ComputeDO 重建测试的最小夹具：赛事 8（running，循环赛）、阶段 80、报名 600/601、
-// 一场完赛（800，2:1）与一场 pending（801）。fixture 只造读模型构建真正会读到的行：
-// 不造 standing/match_event/player——buildMatchReport 的比分来自 match 列，
-// toplists/stats 对空进球/空事件也有合法空结构（见 tests/readModel.rebuild.test.ts）。
+// ComputeDO 重建测试夹具：赛事 8（running，循环赛）、阶段 80、报名 600/601、
+// 一场完赛（800，2:1，含 3 个进球事件）与一场 pending（801）；另造归档赛事 9
+// （阶段 90、报名 602/603）钉住 active 的 status 过滤。fixture 只造读模型构建
+// 真正会读到的行：player/match_event/standing 给榜单与战报提供内容，
+// 赛事级三件套与单场战报的断言见 tests/readModel.rebuild.test.ts。
 import { DatabaseSync } from "node:sqlite";
 import { ComputeDO } from "../worker/durable/compute";
 import { applyMigrations, createTestD1 } from "./d1";
@@ -42,6 +43,18 @@ export function freshDb(): DatabaseSync {
   team.run(10, "甲队", iso);
   team.run(11, "乙队", iso);
 
+  // 0035 已删 player.team_id：归属走 player_team_history 的开放窗口。
+  const player = sqlite.prepare(
+    "INSERT INTO player (id, name, number, created_at) VALUES (?, ?, ?, ?)",
+  );
+  player.run(900, "甲射手", "9", iso);
+  player.run(901, "乙前锋", "9", iso);
+  const history = sqlite.prepare(
+    "INSERT INTO player_team_history (player_id, team_id, joined_at, source) VALUES (?, ?, ?, 'seed')",
+  );
+  history.run(900, 10, iso);
+  history.run(901, 11, iso);
+
   sqlite
     .prepare(
       "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (?, 1, ?, ?, 'running', 1, ?)",
@@ -50,12 +63,23 @@ export function freshDb(): DatabaseSync {
   sqlite
     .prepare("INSERT INTO stage (id, tournament_id, kind, sort_order, name) VALUES (?, ?, ?, ?, ?)")
     .run(80, 8, "round_robin", 1, "循环赛");
+  // 归档赛事：active 重建必须按 status 过滤掉它。
+  sqlite
+    .prepare(
+      "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (?, 1, ?, ?, 'archived', 1, ?)",
+    )
+    .run(9, "归档联赛", "round_robin", iso);
+  sqlite
+    .prepare("INSERT INTO stage (id, tournament_id, kind, sort_order, name) VALUES (?, ?, ?, ?, ?)")
+    .run(90, 9, "round_robin", 1, "循环赛");
 
   const entry = sqlite.prepare(
     "INSERT INTO entry (id, tournament_id, team_id, seed, group_id) VALUES (?, ?, ?, ?, ?)",
   );
   entry.run(600, 8, 10, 1, null);
   entry.run(601, 8, 11, 2, null);
+  entry.run(602, 9, 10, 1, null);
+  entry.run(603, 9, 11, 2, null);
 
   const match = sqlite.prepare(
     `INSERT INTO match (id, stage_id, round, slot, leg, home_entry_id, away_entry_id,
@@ -64,6 +88,20 @@ export function freshDb(): DatabaseSync {
   );
   match.run(800, 80, 1, 1, 600, 601, 2, 1, "finished", 600, "2026-02-01T00:00:00Z");
   match.run(801, 80, 1, 2, 600, 601, 0, 0, "pending", null, null);
+
+  // 800 的 3 个进球（2:1）：射手榜/统计/战报的内容来源。
+  const event = sqlite.prepare(
+    "INSERT INTO match_event (id, match_id, entry_id, player_id, type, minute, created_by) VALUES (?, ?, ?, ?, 'goal', ?, 1)",
+  );
+  event.run(1, 800, 600, 900, 12);
+  event.run(2, 800, 600, 900, 55);
+  event.run(3, 800, 601, 901, 40);
+
+  const standing = sqlite.prepare(
+    "INSERT INTO standing (stage_id, entry_id, played, won, drawn, lost, pts, gf, ga) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  standing.run(80, 600, 1, 1, 0, 0, 3, 2, 1);
+  standing.run(80, 601, 1, 0, 0, 1, 0, 1, 2);
 
   return sqlite;
 }
@@ -110,6 +148,6 @@ export function freshEnv(): {
 }
 
 /** 以夹具的 DO ctx 构造 ComputeDO；测试直接打 fetch(Request)。 */
-export function computeDo(env: FixtureEnv, ctx: FakeDoCtx = createDoCtx().ctx): ComputeDO {
+export function computeDo(env: FixtureEnv, ctx: FakeDoCtx): ComputeDO {
   return new ComputeDO(ctx as never, env as never);
 }

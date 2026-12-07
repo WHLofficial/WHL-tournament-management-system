@@ -30,10 +30,59 @@ describe("ComputeDO 读模型重建", () => {
     );
 
     expect(res.status).toBe(200);
-    expect(await readReadModel(env.DB, "standings", 8)).not.toBeNull();
-    expect(await readReadModel(env.DB, "toplists", 8)).not.toBeNull();
-    expect(await readReadModel(env.DB, "stats", 8)).not.toBeNull();
-    expect(await readReadModel(env.DB, "report", 800)).not.toBeNull();
+    // kinds 只有赛事级三件套；单场战报由 report 布尔位表达。
+    expect(await res.json()).toMatchObject({
+      ok: true,
+      rebuild: "all",
+      kinds: ["standings", "toplists", "stats"],
+      report: true,
+    });
+
+    type StandingRow = {
+      entryId: number;
+      teamName: string;
+      pts: number;
+      goalsFor: number;
+      goalsAgainst: number;
+    };
+    const standingsBody = JSON.parse((await readReadModel(env.DB, "standings", 8))!) as {
+      standings: { groups: { rows: StandingRow[] }[] }[];
+    };
+    // 单阶段循环赛：body.standings 只有阶段 80 一块；600/601 的行在 groups[].rows。
+    expect(standingsBody.standings).toHaveLength(1);
+    const standings = standingsBody.standings.flatMap((stage) =>
+      stage.groups.flatMap((group) => group.rows),
+    );
+    expect(standings).toHaveLength(2);
+    expect(standings.find((r) => r.entryId === 600)).toMatchObject({
+      teamName: "甲队",
+      pts: 3,
+      goalsFor: 2,
+      goalsAgainst: 1,
+    });
+    expect(standings.find((r) => r.entryId === 601)).toMatchObject({
+      teamName: "乙队",
+      pts: 0,
+      goalsFor: 1,
+      goalsAgainst: 2,
+    });
+
+    const toplists = JSON.parse((await readReadModel(env.DB, "toplists", 8))!) as {
+      scorers: { playerId: number; count: number }[];
+    };
+    expect(toplists.scorers.length).toBeGreaterThan(0);
+    expect(toplists.scorers.find((s) => s.playerId === 900)?.count).toBe(2);
+
+    const stats = JSON.parse((await readReadModel(env.DB, "stats", 8))!) as {
+      goals: { total: number };
+    };
+    expect(stats.goals.total).toBe(3);
+
+    const report = JSON.parse((await readReadModel(env.DB, "report", 800))!) as {
+      report: { scoreHome: number; scoreAway: number };
+    };
+    expect(report.report).toMatchObject({ scoreHome: 2, scoreAway: 1 });
+
     for (const key of ["read:standings:8", "read:toplists:8", "read:stats:8", "read:report:800"]) {
       expect(store.has(key)).toBe(true);
     }
@@ -50,10 +99,45 @@ describe("ComputeDO 读模型重建", () => {
 
     expect(res.status).toBe(200);
     expect(await readReadModel(env.DB, "report", 800)).not.toBeNull();
+    const report = JSON.parse((await readReadModel(env.DB, "report", 800))!) as {
+      report: { scoreHome: number; scoreAway: number };
+    };
+    expect(report.report).toMatchObject({ scoreHome: 2, scoreAway: 1 });
     expect(await readReadModel(env.DB, "standings", 8)).toBeNull();
     expect(await readReadModel(env.DB, "toplists", 8)).toBeNull();
     expect(await readReadModel(env.DB, "stats", 8)).toBeNull();
     expect([...store.keys()]).toEqual(["read:report:800"]);
+  });
+
+  it("rebuild=report 对 pending 场返回 404 且不落行", async () => {
+    const { env, store, ctx } = freshEnv();
+    const doInstance = computeDo(env, ctx);
+
+    const res = await doInstance.fetch(
+      new Request("https://compute.internal/rebuild?rebuild=report&mid=801"),
+    );
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ ok: false, reason: "not_finished" });
+    expect(await readReadModel(env.DB, "report", 801)).toBeNull();
+    expect([...store.keys()]).toEqual([]);
+  });
+
+  it("rebuild=all 遇到 pending 场只跳过战报，赛事三件套照写", async () => {
+    const { env, store, ctx } = freshEnv();
+    const doInstance = computeDo(env, ctx);
+
+    const res = await doInstance.fetch(
+      new Request("https://compute.internal/rebuild?rebuild=all&tid=8&mid=801"),
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, rebuild: "all", report: false });
+    expect(await readReadModel(env.DB, "standings", 8)).not.toBeNull();
+    expect(await readReadModel(env.DB, "toplists", 8)).not.toBeNull();
+    expect(await readReadModel(env.DB, "stats", 8)).not.toBeNull();
+    expect(await readReadModel(env.DB, "report", 801)).toBeNull();
+    expect([...store.keys()].sort()).toEqual(["read:standings:8", "read:stats:8", "read:toplists:8"]);
   });
 
   it("rebuild=reports 只为完赛场成文，pending 场跳过", async () => {
@@ -79,9 +163,12 @@ describe("ComputeDO 读模型重建", () => {
     );
 
     expect(res.status).toBe(200);
-    expect(await readReadModel(env.DB, "standings", 8)).not.toBeNull();
-    expect(await readReadModel(env.DB, "toplists", 8)).not.toBeNull();
-    expect(await readReadModel(env.DB, "stats", 8)).not.toBeNull();
+    // 归档赛事 9 被 status 过滤掉，只重建进行中的赛事 8。
+    expect(await res.json()).toMatchObject({ ok: true, rebuild: "active", tournaments: [8] });
+    for (const kind of ["standings", "toplists", "stats"] as const) {
+      expect(await readReadModel(env.DB, kind, 8)).not.toBeNull();
+      expect(await readReadModel(env.DB, kind, 9)).toBeNull();
+    }
     expect(await readReadModel(env.DB, "report", 800)).toBeNull();
     expect(await readReadModel(env.DB, "report", 801)).toBeNull();
   });
@@ -90,11 +177,10 @@ describe("ComputeDO 读模型重建", () => {
 describe("公开读未命中的 waitUntil 回归", () => {
   it("503 只入队一行 pending job，请求路径不调用 DO、不挂 waitUntil", async () => {
     const { env, sqlite } = freshEnv();
-    env.COMPUTE = {
-      idFromName: () => {
-        throw new Error("请求路径不应调用 DO");
-      },
-    };
+    const idFromName = vi.fn(() => {
+      throw new Error("请求路径不应调用 DO");
+    });
+    env.COMPUTE = { idFromName };
     const waitUntil = vi.fn();
 
     const res = await app.request(
@@ -106,6 +192,7 @@ describe("公开读未命中的 waitUntil 回归", () => {
 
     expect(res.status).toBe(503);
     expect(res.headers.get("retry-after")).toBe("10");
+    expect(idFromName).not.toHaveBeenCalled();
     expect(waitUntil).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=standings&tid=8", status: "pending" },
