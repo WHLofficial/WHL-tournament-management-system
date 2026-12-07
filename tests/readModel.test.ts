@@ -1,0 +1,51 @@
+import { it, expect } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { applyMigrations, createTestD1 } from "./d1";
+import {
+  readReadModel,
+  writeReadModel,
+  deleteTournamentReadModels,
+} from "../worker/lib/read-model";
+
+function fresh() {
+  const sqlite = new DatabaseSync(":memory:");
+  applyMigrations(sqlite);
+  return { sqlite, db: createTestD1(sqlite) };
+}
+
+it("writeReadModel upsert 同 kind+id，readReadModel 返回最新 body", async () => {
+  const { db } = fresh();
+  await writeReadModel(db, "toplists", 8, '{"v":1}');
+  await writeReadModel(db, "toplists", 8, '{"v":2}');
+  expect(await readReadModel(db, "toplists", 8)).toBe('{"v":2}');
+  expect(await readReadModel(db, "stats", 8)).toBeNull();
+});
+
+it("deleteTournamentReadModels 只清该赛事的三种赛事级行和它的战报行", async () => {
+  const { sqlite, db } = fresh();
+  // 造两个赛事、各一场比赛：8 -> 800，9 -> 900
+  sqlite.exec(`
+    INSERT INTO user (id, name, password_hash) VALUES (1, '测试', 'x');
+    INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at)
+      VALUES (8,1,'甲','round_robin','running',1,'2026-01-01T00:00:00Z'),
+             (9,1,'乙','round_robin','running',1,'2026-01-01T00:00:00Z');
+    INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (80,8,'round_robin',1),(90,9,'round_robin',1);
+    INSERT INTO team (id, org_id, name, created_at) VALUES (10,1,'A','2026-01-01T00:00:00Z'),(11,1,'B','2026-01-01T00:00:00Z');
+    INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (600,8,10,1),(601,8,11,2),(610,9,10,1),(611,9,11,2);
+    INSERT INTO match (id, stage_id, round, slot, leg, home_entry_id, away_entry_id, status)
+      VALUES (800,80,1,1,1,600,601,'finished'),(900,90,1,1,1,610,611,'finished');
+  `);
+  await writeReadModel(db, "standings", 8, "s8");
+  await writeReadModel(db, "toplists", 8, "t8");
+  await writeReadModel(db, "stats", 8, "x8");
+  await writeReadModel(db, "report", 800, '{"report":{}}');
+  await writeReadModel(db, "standings", 9, "s9");
+  await writeReadModel(db, "report", 900, '{"report":{}}');
+  await deleteTournamentReadModels(db, 8);
+  expect(await readReadModel(db, "standings", 8)).toBeNull();
+  expect(await readReadModel(db, "toplists", 8)).toBeNull();
+  expect(await readReadModel(db, "stats", 8)).toBeNull();
+  expect(await readReadModel(db, "report", 800)).toBeNull();
+  expect(await readReadModel(db, "standings", 9)).toBe("s9");
+  expect(await readReadModel(db, "report", 900)).toBe('{"report":{}}');
+});
