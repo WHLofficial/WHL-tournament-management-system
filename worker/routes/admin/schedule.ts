@@ -2141,7 +2141,7 @@ export async function describeAutofill(
 // （fromStage 指定，或默认取紧邻上一阶段），就按其名次区间规则生成首轮赛程。
 // 并列下游（如第 1-4 名进 B、第 5-8 名进 C，都取自 A）会在 A 收官时同时处理；
 // 已有 pending 未排期场次的下游按新名册清空重建。cross 模板不走名次取人，不在此路径。
-// 返回计划：stmts 是待执行的 INSERT（调用方并入自己的 batch），filled/skipped 描述每个
+// 返回计划：stmts 是待执行的写入（INSERT，重建时含 DELETE；调用方并入自己的 batch），filled/skipped 描述每个
 // 下游阶段的处理结果。构建过程只读不写；取人失败的守卫原样记进 skipped.message。
 export async function buildAutoFillPlan(
   env: { DB: D1Database },

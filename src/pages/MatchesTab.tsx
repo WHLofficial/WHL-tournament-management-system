@@ -921,6 +921,7 @@ const AUDIT_ACTION: Record<string, string> = {
   match_start: "开赛",
   match_finish: "终场报分",
   match_rescore: "改判",
+  stage_autofill_rebuild: "下游阶段重建",
   match_walkover: "判弃权",
   event_create: "录事件",
   event_update: "改事件",
@@ -1010,6 +1011,10 @@ function AuditPanel({
       return `${label}${who ? ` ${who}` : ""}${min}${extra}`;
     }
     if (a.action === "match_start") return "";
+    if (a.action === "stage_autofill_rebuild") {
+      const ids = Array.isArray(d.stageIds) ? (d.stageIds as number[]) : [];
+      return ids.length > 0 ? `阶段 ${ids.map((id) => `#${id}`).join("、")}` : "";
+    }
     const o = (d.old ?? {}) as Record<string, unknown>;
     const n = (d.new ?? {}) as Record<string, unknown>;
     const from =
