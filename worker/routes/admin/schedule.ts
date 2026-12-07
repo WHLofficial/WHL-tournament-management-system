@@ -1869,6 +1869,135 @@ export async function takeRangePool(
   }));
 }
 
+// 赛程页读路径提示：描述该阶段的名次取人是否就绪，只读不写（不调用 buildAutoFillPlan）。
+// null = 没有取人规则，或目标名册已与来源一致，不需要提示。
+export type AutofillHintState = "waiting" | "ready" | "stale" | "blocked";
+export interface AutofillHint {
+  state: AutofillHintState;
+  message: string;
+}
+
+export async function describeAutofill(
+  env: { DB: D1Database },
+  tid: number,
+  stageId: number
+): Promise<AutofillHint | null> {
+  const stage = await env.DB.prepare(
+    "SELECT id, name, kind, sort_order, config_json FROM stage WHERE id = ? AND tournament_id = ?"
+  )
+    .bind(stageId, tid)
+    .first<{
+      id: number;
+      name: string | null;
+      kind: string;
+      sort_order: number;
+      config_json: string | null;
+    }>();
+  if (!stage) return null;
+
+  const cfg = parseStageConfigJson(stage.config_json) as {
+    source?: { take?: number; from?: number; to?: number; fromStage?: number };
+  };
+  const srcCfg = cfg.source;
+  if (!srcCfg || (srcCfg.from == null && srcCfg.take == null)) return null;
+
+  // 来源阶段：fromStage 指定，或紧邻上一阶段（与 takeRangePool 同口径）
+  type SrcRow = { id: number; name: string | null; kind: string };
+  const src = srcCfg.fromStage
+    ? await env.DB.prepare(
+        "SELECT id, name, kind FROM stage WHERE id = ? AND tournament_id = ? AND sort_order < ?"
+      )
+        .bind(srcCfg.fromStage, tid, stage.sort_order)
+        .first<SrcRow>()
+    : await env.DB.prepare(
+        `SELECT id, name, kind FROM stage
+         WHERE tournament_id = ? AND sort_order < ?
+         ORDER BY sort_order DESC LIMIT 1`
+      )
+        .bind(tid, stage.sort_order)
+        .first<SrcRow>();
+  if (!src) return { state: "blocked", message: "取人来源阶段不存在" };
+  if (src.kind === "elim") {
+    return { state: "blocked", message: "取人来源不能是淘汰赛阶段（淘汰赛没有名次）" };
+  }
+
+  const st = await env.DB.prepare(
+    "SELECT status, COUNT(*) AS n FROM match WHERE stage_id = ? GROUP BY status"
+  )
+    .bind(src.id)
+    .all<{ status: string; n: number }>();
+  const byStatus = new Map((st.results ?? []).map((r) => [r.status, r.n]));
+  let total = 0;
+  for (const n of byStatus.values()) total += n;
+  if (total === 0) return { state: "blocked", message: "来源阶段还没有赛程" };
+  const finished = byStatus.get("finished") ?? 0;
+  const remaining = total - finished;
+  if (remaining > 0) {
+    return {
+      state: "waiting",
+      message: `待「${src.name || "来源阶段"}」收官（还差 ${remaining} 场）`,
+    };
+  }
+
+  let pool: EntryRow[];
+  try {
+    pool = await takeRangePool(env, tid, stageId, srcCfg);
+  } catch (e) {
+    // 区间越界/缺积分榜：原因原样带给页面
+    return { state: "blocked", message: e instanceof Error ? e.message : String(e) };
+  }
+  if (pool.length < 2) {
+    return { state: "blocked", message: "来源阶段可取队伍不足 2 支，无法生成赛程" };
+  }
+
+  const existing =
+    (
+      await env.DB.prepare(
+        `SELECT status, kickoff_week, kickoff_day, kickoff_time, kickoff_override,
+                home_entry_id, away_entry_id
+         FROM match WHERE stage_id = ?`
+      )
+        .bind(stageId)
+        .all<{
+          status: string;
+          kickoff_week: number | null;
+          kickoff_day: number | null;
+          kickoff_time: string | null;
+          kickoff_override: number | null;
+          home_entry_id: number | null;
+          away_entry_id: number | null;
+        }>()
+    ).results ?? [];
+  if (existing.length === 0) {
+    return {
+      state: "ready",
+      message: `来源已收官，可取 ${pool.length} 队，点「自动生成赛程」`,
+    };
+  }
+
+  const currentIds = new Set<number>();
+  for (const r of existing) {
+    if (r.home_entry_id != null) currentIds.add(r.home_entry_id);
+    if (r.away_entry_id != null) currentIds.add(r.away_entry_id);
+  }
+  const poolIds = new Set(pool.map((e) => e.id));
+  if (currentIds.size === poolIds.size && [...currentIds].every((id) => poolIds.has(id))) {
+    return null;
+  }
+  // 与 buildAutoFillPlan 的「可安全重建」判定一致：全部 pending 且未排期才能自动清空重写
+  const rebuildable = existing.every(
+    (r) =>
+      r.status === "pending" &&
+      r.kickoff_week == null &&
+      r.kickoff_day == null &&
+      r.kickoff_time == null &&
+      (r.kickoff_override ?? 0) === 0
+  );
+  return rebuildable
+    ? { state: "stale", message: "来源赛果已变，名册待重建" }
+    : { state: "stale", message: "来源赛果已变，但已有开打/已排期场次，需手动重算" };
+}
+
 // ---------- 收官自动晋级 ----------
 // 某阶段全部完赛时，扫描其后所有尚未生成场次的阶段：凡"生效取人来源"正是刚完赛
 // 这一阶段的（fromStage 指定，或默认取紧邻上一阶段），就按其规则自动生成赛程。

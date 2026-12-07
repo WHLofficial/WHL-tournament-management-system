@@ -861,6 +861,8 @@ export interface StageDTO {
   /** 阶段显示名，空时前端用赛制名兜底 */
   name: string | null;
   config: StageConfig;
+  /** 名次取人就绪提示（仅管理端详情带；null = 无规则或名册已与来源一致） */
+  autofillHint?: string | null;
 }
 
 export interface GroupDTO {

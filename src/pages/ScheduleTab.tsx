@@ -601,6 +601,7 @@ function StageBlock({
           )}
         </div>
       </div>
+      {stage.autofillHint && <p className="stage-hint muted">{stage.autofillHint}</p>}
 
       {stage.kind === "group" && (
         <GroupOverview

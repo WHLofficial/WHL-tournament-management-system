@@ -45,6 +45,7 @@ import { deleteImage, mediaUrl, saveImage } from "../../lib/media";
 import { putDefaultCover } from "../../lib/defaultCover";
 import { buildSnapshot, countUnsyncedPlayers } from "../../lib/tournamentSnapshot";
 import { requireSuperadmin } from "../../middleware/auth";
+import { describeAutofill } from "./schedule";
 
 type Status = TournamentDTO["status"];
 const ALLOWED: Record<Status, Status[]> = {
@@ -225,6 +226,13 @@ app.get("/:id", async (c) => {
     else deductionsByEntry.set(d.entry_id, [item]);
   }
 
+  // 名次取人就绪提示：只读查询，null = 无取人规则或名册已与来源一致
+  const hints = new Map<number, string>();
+  for (const s of stages.results ?? []) {
+    const hint = await describeAutofill({ DB: c.env.DB }, id, s.id);
+    if (hint) hints.set(s.id, hint.message);
+  }
+
   const detail = {
     tournament: {
       id: t.id,
@@ -242,6 +250,7 @@ app.get("/:id", async (c) => {
       sortOrder: s.sort_order,
       name: s.name,
       config: JSON.parse(s.config_json || "{}"),
+      autofillHint: hints.get(s.id) ?? null,
     })),
     groups: groups.results.map((g) => ({
       id: g.id,
