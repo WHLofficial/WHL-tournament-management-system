@@ -230,7 +230,7 @@ feed 周报的 8 周串行回退改成「探针 + 实取」两条查询、修一
 
 | 位置 | 否决理由 |
 |---|---|
-| `worker/routes/admin/schedule.ts` `buildAutoFillStmts` | 每次终场的常见路径只有 1 条固有 `COUNT(*)`（≈133 行）就 `return []`，且这条已计入终场 284 行的拆解；全循环只在阶段收官时跑（每赛事约 4 次）。v5.0.1 A/B 已实测「合并两次 133 行阶段扫描」为 +99.2%（133→265）⇒ 连那条 COUNT 也删不掉 |
+| `worker/routes/admin/schedule.ts` `buildAutoFillPlan` | 每次调用固定 2 条阶段查询（prev 点查 + 阶段列表）；无取人配置的下游到此为止、不查场次；有来源且命中刚收官阶段的才多 1 条 `COUNT(*)`（≈133 行，单次调用内 memoized ⇒ 与并行下游数 k 无关）。全循环只在阶段收官时跑（每赛事约 4 次）。v5.0.1 A/B 已实测「合并两次 133 行阶段扫描」为 +99.2%（133→265）⇒ 连那条 COUNT 也删不掉 |
 | `worker/routes/admin/tournaments.ts` `checkRankZoneScope` | 唯一调用点是排名段设置 PUT，两个循环各一条点查 ⇒ 罕见写路径 |
 | `worker/lib/clubRoster.ts` 逐行 DELETE | 注释已写明故意不批量：外键拦下一条不该回滚整批，且逐条才知道是哪一行被拦 |
 | 合并 `PublicTournament` 的两条 60s 端点 | 行读中性（rounds 158 + summary 876），只省直播观众每 60s 一个请求，代价是多一个与两条既有端点重复的公开端点 |
@@ -244,7 +244,7 @@ v5.0.2 清单里的四项已全部处理完（三项落地、一项实测否决�
 
 | 位置 | 问题 | 量级 | 状态 |
 |---|---|---|---|
-| `worker/routes/admin/schedule.ts` `buildAutoFillStmts` | 阶段收官时每阶段串行 4 条 | 每赛事约 4 次 | 实测否决（见上节） |
+| `worker/routes/admin/schedule.ts` `buildAutoFillPlan` | 阶段收官时 2 条阶段查询 + 1 条 memoized `COUNT(*)`（来源命中时）+ 每个下游候选 1 条目标场次 `COUNT(*)` | 每赛事约 4 次 | 实测否决（见上节） |
 | `worker/routes/admin/tournaments.ts` `checkRankZoneScope` | 逐 stage/group 点查 | 仅保存排名段设置时 | 实测否决 |
 | `worker/lib/clubRoster.ts` 逐行 DELETE | 每小时同步逐行删 | 每小时一次 | 故意不批量 |
 | `src/pages/PublicTournament.tsx` 直播轮询 | 每 60s 4 个请求（rounds + summary + announcement + 当前轮） | 直播观众每 60s | 合并收益太小，不做 |

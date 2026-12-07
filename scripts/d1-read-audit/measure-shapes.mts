@@ -162,7 +162,7 @@ const pairs: Pair[] = [
   },
   {
     name: "终场合并阶段扫描：现状是两条语句，这里量「一条全阶段读」值不值",
-    why: "现状每次终场在相邻两处各扫一遍全阶段：buildStandingsStmts 读 status='finished'（实测 133 行）+ buildAutoFillStmts 读 COUNT(*) ... status!='finished'（实测 133 行）= 266。A 是后者（可被消掉的那条）；B 是一条读全阶段所有列的合并形状（buildAdvanceStmts 已是这个形状）。判据是 B 是否 < 133 + A",
+    why: "现状每次终场先做 2 次阶段查询（prev 点查 + 阶段列表）；只有下游候选的取人来源命中刚收官阶段时才跑 A 这条 COUNT(*) ... status!='finished'（单次调用内 memoized，与并行下游数 k 无关；实测 133 行）。A 是后者（可被消掉的那条，旧实现会在函数顶部无条件跑一次）；B 是一条读全阶段所有列的合并形状（buildAdvanceStmts 已是这个形状）。判据是 B 是否 < 133 + A",
     a: `SELECT COUNT(*) AS n FROM match WHERE stage_id = 1 AND status != 'finished'`,
     b: `SELECT id, round, slot, leg, home_entry_id, away_entry_id, score_home, score_away, pen_home, pen_away, status, winner_entry_id, note FROM match WHERE stage_id = 1 ORDER BY round, slot, leg`,
   },

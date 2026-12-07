@@ -13,6 +13,7 @@ import {
   AdvancerError,
   buildAdvanceStmts,
   getTiebreakers,
+  parseStageConfigJson,
   readStandings,
 } from "../../lib/standings";
 import {
@@ -1873,8 +1874,8 @@ export async function takeRangePool(
 // 这一阶段的（fromStage 指定，或默认取紧邻上一阶段），就按其规则自动生成赛程。
 // 这样并列阶段（如第 1-4 名进 B、第 5-8 名进 C，都取自 A）会在 A 收官时同时生成。
 // cross 模板沿用旧语义：只由紧邻上一阶段收官触发（来源组在 buildCrossStagePlan 内解析）。
-// 返回结构化计划：待执行的 INSERT 语句、已填位的阶段、以及每个未生成阶段的跳过原因。
-// 本任务只产出原因，不改变写入行为（调用方与积分重算合并为一个 batch）。
+// 返回计划：stmts 是待执行的 INSERT（调用方并入自己的 batch），filled/skipped 描述每个
+// 下游阶段的处理结果。构建过程只读不写；取人失败的守卫原样记进 skipped.message。
 export async function buildAutoFillPlan(
   env: { DB: D1Database },
   tid: number,
@@ -1900,6 +1901,18 @@ export async function buildAutoFillPlan(
       .filter((s) => s.sort_order < sortOrder)
       .sort((a, b) => b.sort_order - a.sort_order)[0] ?? null;
 
+  // 来源未完赛计数：候选的来源必须是 prev 这一阶段，故单槽记忆化即可；
+  // 并行下游（同一来源、k 个候选）只查一次，不再让 k 放大成全表扫描。
+  let unfinishedCount: number | null = null;
+  const countUnfinished = async (stageId: number) => {
+    const row = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM match WHERE stage_id = ? AND status != 'finished'"
+    )
+      .bind(stageId)
+      .first<{ n: number }>();
+    return row?.n ?? 0;
+  };
+
   const stmts: D1PreparedStatement[] = [];
   const filled: AutoFillPlan["filled"] = [];
   const skipped: AutoFillPlan["skipped"] = [];
@@ -1910,7 +1923,7 @@ export async function buildAutoFillPlan(
   for (const next of stages) {
     if (next.sort_order <= prev.sort_order) continue;
 
-    const cfg = (JSON.parse(next.config_json || "{}") ?? {}) as {
+    const cfg = parseStageConfigJson(next.config_json) as {
       loops?: number;
       source?: { take?: number; from?: number; to?: number; fromStage?: number };
     };
@@ -1946,7 +1959,7 @@ export async function buildAutoFillPlan(
         ) ?? null
       : immediatePrevOf(next.sort_order);
     if (!srcStage || srcStage.id !== prev.id) {
-      skip(next.id, "not_trigger", "取人来源不是本次刚收官的阶段");
+      skip(next.id, "not_trigger", "取人来源阶段不存在或不在本阶段之前");
       continue;
     }
     // 淘汰赛无名次可取；手动生成按钮会给明确报错
@@ -1954,13 +1967,9 @@ export async function buildAutoFillPlan(
       skip(next.id, "source_elim", "取人来源是淘汰赛阶段，没有名次可取");
       continue;
     }
-    // 来源阶段必须全部完赛（fromStage 指向更早阶段时额外校验）
-    const unfinished = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM match WHERE stage_id = ? AND status != 'finished'"
-    )
-      .bind(srcStage.id)
-      .first<{ n: number }>();
-    const remaining = unfinished?.n ?? 0;
+    // 来源阶段必须全部完赛（fromStage 指向更早阶段时额外校验）；
+    // 计数惰性计算并记忆化，同一来源的并行下游共用一次查询
+    const remaining = (unfinishedCount ??= await countUnfinished(srcStage.id));
     if (remaining !== 0) {
       skip(next.id, "source_unfinished", `来源阶段还剩 ${remaining} 场未完成`);
       continue;
@@ -1982,8 +1991,9 @@ export async function buildAutoFillPlan(
     try {
       pool = await takeRangePool(env, tid, next.id, cfg.source!);
     } catch (e) {
-      // 区间越界等守卫未过：把守卫的中文原因原样带进计划
-      skip(next.id, "range_error", e instanceof Error ? e.message : String(e));
+      // 捕获面是 takeRangePool 的全部抛错：区间越界、缺积分榜、以及基础设施错误都归
+      // source_error，原因原样带进计划；Task 2 可再收窄为只捕获 HttpError
+      skip(next.id, "source_error", e instanceof Error ? e.message : String(e));
       continue;
     }
     if (pool.length < 2) {

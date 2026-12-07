@@ -40,7 +40,7 @@ export type AutoFillSkipReason =
   | "target_elim"
   | "target_has_matches"
   | "pool_too_small"
-  | "range_error";
+  | "source_error";
 
 export interface AutoFillSkip {
   stageId: number;
