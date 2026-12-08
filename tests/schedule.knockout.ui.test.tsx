@@ -118,6 +118,7 @@ function lastCall() {
 function prime(matches: MatchDTO[], qualifiers?: Record<string, number[]>) {
   apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
     apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+    if (path.endsWith("/entries")) return { entries: [], rosterState: "empty" };
     if ((opts?.method ?? "GET") === "GET") return { matches, qualifiers };
     return {};
   });
@@ -618,7 +619,10 @@ describe("ScheduleTab 淘汰阶段接入", () => {
     mount(<ScheduleTab detail={detail()} reload={vi.fn()} />);
     await flush();
 
-    expect(apiCalls[0]).toMatchObject({ path: "/api/admin/tournaments/1/matches", method: "GET" });
+    expect(apiCalls.find((c) => c.path.endsWith("/matches"))).toMatchObject({
+      path: "/api/admin/tournaments/1/matches",
+      method: "GET",
+    });
     expect(labels().some((l) => l.includes("自动生成"))).toBe(false);
     expect(labels()).toContain("〔＋新增场次〕");
     expect(text()).toContain("配置已锁定（要改先清除赛程）");

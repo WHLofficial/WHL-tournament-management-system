@@ -3,8 +3,10 @@ import { api } from "../api";
 import type {
   CarryConfig,
   EntryDTO,
+  EntrySource,
   MatchDTO,
   StageDTO,
+  StageEntryDTO,
   TournamentDetailDTO,
 } from "../../shared/types";
 import KnockoutStageView from "../components/KnockoutStageView";
@@ -51,6 +53,26 @@ const stageTitle: Record<StageDTO["kind"], string> = {
   elim: "淘汰赛",
   round_robin: "循环赛",
   group: "小组赛",
+};
+
+// 阶段名册（P1 Task 4）：GET /stages/:stageId/entries 的 rosterState 与来源文案，
+// 类型暂放前端，等 Task 5 把 entries/rosterState 并进 StageDTO 再收敛。
+type RosterState = "ok" | "empty" | "missing_initial" | "matches_outside_roster";
+
+const ROSTER_SOURCE_LABEL: Record<EntrySource, string> = {
+  initial: "报名默认",
+  manual: "手动",
+  range: "名次区间",
+  cross: "跨组模板",
+  promote: "晋级",
+  backfill: "回填",
+};
+
+const ROSTER_STATE: Record<RosterState, { text: string; tone?: "muted" | "warn" | "danger" }> = {
+  ok: { text: "名册正常" },
+  empty: { text: "还没有名册", tone: "muted" },
+  missing_initial: { text: "第一阶段名册不完整", tone: "warn" },
+  matches_outside_roster: { text: "有场次用了名册外的队", tone: "danger" },
 };
 
 type LoopMode = "mirror" | "asymmetric";
@@ -423,6 +445,31 @@ function StageBlock({
   });
   const [draftSaving, setDraftSaving] = useState(false);
   const [draftErr, setDraftErr] = useState<string | null>(null);
+  // 名册面板：按钮先显示 active 数，点开后再按 entryId 合并报名队与名册行
+  const [roster, setRoster] = useState<StageEntryDTO[] | null>(null);
+  const [rosterState, setRosterState] = useState<RosterState | null>(null);
+  const [rosterErr, setRosterErr] = useState<string | null>(null);
+  const [rosterOpen, setRosterOpen] = useState(false);
+  const rosterSeqRef = useRef(0);
+  const loadRoster = useCallback(async () => {
+    const seq = ++rosterSeqRef.current;
+    try {
+      const body = await api<{ entries: StageEntryDTO[]; rosterState: RosterState }>(
+        `/api/admin/tournaments/${detail.tournament.id}/stages/${stage.id}/entries`
+      );
+      if (seq !== rosterSeqRef.current) return;
+      setRoster(body.entries);
+      setRosterState(body.rosterState);
+      setRosterErr(null);
+    } catch (e) {
+      if (seq !== rosterSeqRef.current) return;
+      setRosterErr(e instanceof Error ? e.message : "加载名册失败");
+    }
+  }, [detail.tournament.id, stage.id]);
+  useEffect(() => {
+    loadRoster();
+  }, [loadRoster]);
+  const rosterCount = roster ? roster.filter((r) => r.status === "active").length : null;
   useEffect(() => {
     if (draft) window.sessionStorage.setItem(draftKey, JSON.stringify(draft));
     else window.sessionStorage.removeItem(draftKey);
@@ -543,6 +590,18 @@ function StageBlock({
           <button
             className="btn btn-ghost"
             onClick={() => {
+              const next = !rosterOpen;
+              setRosterOpen(next);
+              if (next) loadRoster();
+            }}
+            aria-expanded={rosterOpen}
+            title="查看本赛事全部报名队，勾选加入或移出本阶段名册"
+          >
+            名册{rosterCount != null ? ` ${rosterCount}` : ""}
+          </button>
+          <button
+            className="btn btn-ghost"
+            onClick={() => {
               setNameDraft(stage.name ?? "");
               setRenaming(true);
             }}
@@ -602,6 +661,17 @@ function StageBlock({
         </div>
       </div>
       {stage.autofillHint && <p className="stage-hint muted">{stage.autofillHint}</p>}
+
+      {rosterOpen && (
+        <StageRosterPanel
+          detail={detail}
+          stage={stage}
+          roster={roster}
+          rosterState={rosterState}
+          loadErr={rosterErr}
+          onReload={loadRoster}
+        />
+      )}
 
       {stage.kind === "group" && (
         <GroupOverview
@@ -701,6 +771,106 @@ function StageBlock({
         />
       )}
     </section>
+  );
+}
+
+// 阶段名册面板：列表只读 detail.entries（本赛事全部报名队），checkbox 状态取合并后的名册行。
+// 不做乐观勾选：每行独立 pending，成功重新 GET，失败显示服务端 message（409 原文）。
+function StageRosterPanel({
+  detail,
+  stage,
+  roster,
+  rosterState,
+  loadErr,
+  onReload,
+}: {
+  detail: TournamentDetailDTO;
+  stage: StageDTO;
+  roster: StageEntryDTO[] | null;
+  rosterState: RosterState | null;
+  loadErr: string | null;
+  onReload: () => Promise<void>;
+}) {
+  const [pending, setPending] = useState<Set<number>>(new Set());
+  const [rowErr, setRowErr] = useState<Map<number, string>>(new Map());
+  const byEntry = useMemo(() => {
+    const m = new Map<number, StageEntryDTO>();
+    for (const row of roster ?? []) m.set(row.entryId, row);
+    return m;
+  }, [roster]);
+
+  const toggle = async (entryId: number, join: boolean) => {
+    if (pending.has(entryId)) return;
+    setPending((s) => new Set(s).add(entryId));
+    setRowErr((m) => {
+      const next = new Map(m);
+      next.delete(entryId);
+      return next;
+    });
+    try {
+      const base = `/api/admin/tournaments/${detail.tournament.id}/stages/${stage.id}/entries`;
+      if (join) await api(base, { method: "POST", body: { entryIds: [entryId] } });
+      else await api(`${base}/${entryId}`, { method: "DELETE" });
+      await onReload();
+    } catch (e) {
+      setRowErr((m) => new Map(m).set(entryId, e instanceof Error ? e.message : "操作失败"));
+    } finally {
+      setPending((s) => {
+        const next = new Set(s);
+        next.delete(entryId);
+        return next;
+      });
+    }
+  };
+
+  const state = rosterState ? ROSTER_STATE[rosterState] : null;
+  return (
+    <div className="stage-roster">
+      <div className="stage-roster-head">
+        <b>阶段名册</b>
+        {state && (
+          <span className={`stage-roster-state${state.tone ? ` is-${state.tone}` : ""}`}>
+            {state.text}
+          </span>
+        )}
+        {roster === null && !loadErr && <span className="muted">加载中…</span>}
+      </div>
+      {loadErr && <p className="error">{loadErr}</p>}
+      {roster !== null && detail.entries.length === 0 ? (
+        <p className="muted">该赛事还没有报名队，先去「报名」页添加参赛球队。</p>
+      ) : roster !== null ? (
+        <ul className="stage-roster-list">
+          {detail.entries.map((entry) => {
+            const row = byEntry.get(entry.id);
+            const checked = row?.status === "active";
+            const busy = pending.has(entry.id);
+            const err = rowErr.get(entry.id);
+            return (
+              <li key={entry.id} className="stage-roster-row">
+                <label className={busy ? "is-pending" : undefined}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={busy}
+                    onChange={() => toggle(entry.id, !checked)}
+                  />
+                  <span>{entry.teamName}</span>
+                </label>
+                <span className="stage-roster-tag">
+                  {row ? ROSTER_SOURCE_LABEL[row.entrySource] : "未加入"}
+                </span>
+                {row?.status === "withdrawn" && (
+                  <span className="stage-roster-tag is-off">已移除</span>
+                )}
+                <span className="stage-roster-seed">种子 {row?.seed ?? entry.seed}</span>
+                {busy && <span className="stage-roster-pending">处理中…</span>}
+                {err && <span className="error">{err}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 
