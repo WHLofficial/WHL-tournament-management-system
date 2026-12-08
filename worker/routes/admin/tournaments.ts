@@ -11,7 +11,6 @@ import { defaultCrossTemplate } from "../../lib/seeding";
 import { TOURNAMENT_SQUAD_PLAYERS_SQL } from "../../lib/squad";
 import { pushError, pushTeamToClub } from "../../lib/clubSync";
 import { BULK_MAX, parseBulkLine } from "../../lib/teamBulk";
-import { ensureInitialStageEntries } from "../../lib/stageEntry";
 import { rebuildStandingsReadModel } from "../../lib/read-model";
 import {
   getTiebreakers,
@@ -745,6 +744,21 @@ app.delete("/:id", async (c) => {
 
 // ---------- 报名 ----------
 
+// 首阶段名册行：与 entry 写入放在同一个 batch，避免「有报名、无名册」的中间态。
+// ?1 = tournamentId、?2 = teamId。首阶段按「同赛事没有更早阶段」判定，不写死
+// sort_order = 1（未开打的阶段可被删除且删除时不重排 sort_order）。
+const INITIAL_ROSTER_SQL = `INSERT OR IGNORE INTO stage_entry (tournament_id, stage_id, entry_id, group_id, entry_source, seed, status)
+       SELECT e.tournament_id, s.id, e.id,
+              (SELECT g.id FROM "group" g WHERE g.stage_id = s.id AND g.id = e.group_id),
+              'initial', e.seed, 'active'
+       FROM entry e
+       JOIN stage s ON s.tournament_id = e.tournament_id
+       WHERE e.tournament_id = ?1 AND e.team_id = ?2
+         AND NOT EXISTS (
+           SELECT 1 FROM stage s2
+           WHERE s2.tournament_id = s.tournament_id AND s2.sort_order < s.sort_order
+         )`;
+
 async function guardRegistration(env: Bindings, id: number) {
   const t = await env.DB.prepare(
     "SELECT status FROM tournament WHERE id = ?"
@@ -786,24 +800,11 @@ app.post("/:id/entries", async (c) => {
     .first<{ next: number }>();
   // 报名与首阶段名册写在同一 batch：后一条 INSERT ... SELECT 能看到前一条插入的 entry，
   // 任一条失败整批回滚，不会留下「有报名、无名册」的中间态。
-  // 首阶段按「同赛事没有更早阶段」判定，不写死 sort_order = 1（阶段删除不重排）。
   await c.env.DB.batch([
     c.env.DB.prepare(
       "INSERT INTO entry (tournament_id, team_id, seed) VALUES (?, ?, ?)"
     ).bind(id, teamId, seedRow!.next),
-    c.env.DB.prepare(
-      `INSERT OR IGNORE INTO stage_entry (tournament_id, stage_id, entry_id, group_id, entry_source, seed, status)
-       SELECT e.tournament_id, s.id, e.id,
-              (SELECT g.id FROM "group" g WHERE g.stage_id = s.id AND g.id = e.group_id),
-              'initial', e.seed, 'active'
-       FROM entry e
-       JOIN stage s ON s.tournament_id = e.tournament_id
-       WHERE e.tournament_id = ?1 AND e.team_id = ?2
-         AND NOT EXISTS (
-           SELECT 1 FROM stage s2
-           WHERE s2.tournament_id = s.tournament_id AND s2.sort_order < s.sort_order
-         )`
-    ).bind(id, teamId),
+    c.env.DB.prepare(INITIAL_ROSTER_SQL).bind(id, teamId),
   ]);
   return c.json({ ok: true }, 201);
 });
@@ -891,25 +892,11 @@ app.post("/:id/entries/bulk", async (c) => {
     entryStmts.push(
       c.env.DB.prepare("INSERT INTO entry (tournament_id, team_id, seed) VALUES (?, ?, ?)").bind(id, p.id, seed),
     );
+    // 名册写入与 entry 同批：任一条失败整批回滚，重试不会再留下「有报名、无名册」的赛事。
+    entryStmts.push(c.env.DB.prepare(INITIAL_ROSTER_SQL).bind(id, p.id));
     created.push(p.id);
   }
   if (entryStmts.length > 0) await c.env.DB.batch(entryStmts);
-
-  // 新报名补齐首阶段 initial 行；还没有阶段时跳过，建第一阶段时再补（见 schedule.ts）。
-  if (created.length > 0) {
-    const head = await c.env.DB.prepare(
-      `SELECT s.id FROM stage s
-       WHERE s.tournament_id = ?
-         AND NOT EXISTS (
-           SELECT 1 FROM stage s2
-           WHERE s2.tournament_id = s.tournament_id AND s2.sort_order < s.sort_order
-         )
-       ORDER BY s.sort_order, s.id LIMIT 1`
-    )
-      .bind(id)
-      .first<{ id: number }>();
-    if (head) await ensureInitialStageEntries(c.env.DB, id, head.id);
-  }
 
   // 新建的队推给俱乐部平台建档（并行；失败只回报，不回滚已建的队与报名）
   const pushed = await Promise.all(

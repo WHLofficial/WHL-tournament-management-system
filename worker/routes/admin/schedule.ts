@@ -9,7 +9,6 @@ import {
   roundRobinSchedule,
   shuffle,
 } from "../../lib/seeding";
-import { ensureInitialStageEntries } from "../../lib/stageEntry";
 import {
   AdvancerError,
   buildAdvanceStmts,
@@ -336,13 +335,27 @@ app.post("/:id/stages", async (c) => {
       );
     }
   }
+  // 首阶段建好即在同一 batch 补 initial 名册（报名时还没有阶段的队）；后续阶段不自动补。
+  // 名册写入失败（如 0043 未迁移）随 stage 整批回滚，不会留下没有名册的首阶段。
+  if (isFirst) {
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO stage_entry (tournament_id, stage_id, entry_id, group_id, entry_source, seed, status)
+         SELECT e.tournament_id, s.id, e.id,
+                (SELECT g.id FROM "group" g WHERE g.stage_id = s.id AND g.id = e.group_id),
+                'initial', e.seed, 'active'
+         FROM entry e
+         JOIN stage s ON s.tournament_id = e.tournament_id
+         WHERE s.tournament_id = ?1
+           AND NOT EXISTS (
+             SELECT 1 FROM stage s2
+             WHERE s2.tournament_id = s.tournament_id AND s2.sort_order < s.sort_order
+           )`
+      ).bind(tid),
+    );
+  }
   const results = await c.env.DB.batch(stmts);
   const stageId = Number(results[0].meta.last_row_id);
-  // 首阶段建好即补 initial 名册（报名时还没有阶段的队）；后续阶段不自动补。
-  // 放在映射之前：映射失败会回滚 stage，名册行随 stage 级联删除。
-  if (isFirst && Number.isInteger(stageId)) {
-    await ensureInitialStageEntries(c.env.DB, tid, stageId);
-  }
   // 0039 之后映射随阶段结构走：删 stage 会级联清掉它的映射行，重建/补建阶段就在这里
   // 按该赛事既有窗口补回（规则与 kickoffCalendar.buildCalendarSql 的导赛历同步反向同构，
   // 两条路都 INSERT OR IGNORE，互不覆盖）。赛事还没导赛历 → 0 行不报错，导赛历时再补；

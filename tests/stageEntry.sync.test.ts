@@ -174,4 +174,47 @@ describe("报名/建第一阶段时同步首阶段名册", () => {
     ).toBe(201);
     expect(entriesOfStage(sqlite, 81)).toHaveLength(2);
   });
+
+  it("无阶段赛事批量报名：报名只写 entry，建第一阶段时补 initial 名册", async () => {
+    const { env, sqlite } = freshEnv();
+
+    const bulk = await post(env, "/api/admin/tournaments/7/entries/bulk", {
+      lines: ["10 红队", "11 蓝队"],
+    });
+    expect(bulk.status).toBe(201);
+    expect(((await bulk.json()) as { createdEntries: number }).createdEntries).toBe(2);
+    expect(sqlAll(sqlite, "SELECT 1 FROM stage_entry WHERE tournament_id = 7")).toHaveLength(0);
+
+    const created = await post(env, "/api/admin/tournaments/7/stages", { kind: "round_robin", loops: 2 });
+    expect(created.status).toBe(201);
+    const { stageId } = (await created.json()) as { stageId: number };
+    const rows = entriesOfStage(sqlite, stageId);
+    expect(rows).toHaveLength(2);
+    expect(rows.every((r) => r.entry_source === "initial")).toBe(true);
+  });
+
+  it("删阶段级联清名册", async () => {
+    const { env, sqlite } = freshEnv();
+    for (const teamId of [10, 11]) {
+      expect((await post(env, "/api/admin/tournaments/8/entries", { teamId })).status).toBe(201);
+    }
+    expect(entriesOfStage(sqlite, 80)).toHaveLength(2);
+
+    expect((await del(env, "/api/admin/tournaments/8/stages/80")).status).toBe(200);
+    expect(sqlAll(sqlite, "SELECT 1 FROM stage_entry WHERE stage_id = 80")).toHaveLength(0);
+  });
+
+  it("建第一阶段名册写入失败：整批回滚 stage", async () => {
+    const { env, sqlite } = freshEnv();
+    for (const teamId of [10, 11, 12]) {
+      expect((await post(env, "/api/admin/tournaments/7/entries", { teamId })).status).toBe(201);
+    }
+    sqlite.exec("DROP TABLE stage_entry");
+
+    const created = await post(env, "/api/admin/tournaments/7/stages", { kind: "round_robin", loops: 2 });
+    expect(created.status).toBe(500);
+    expect(
+      sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM stage WHERE tournament_id = 7")!.n,
+    ).toBe(0);
+  });
 });
