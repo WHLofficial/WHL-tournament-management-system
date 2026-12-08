@@ -5,6 +5,7 @@ import { useAuth } from "../auth";
 import { TeamLogo } from "../components/TeamLogo";
 import { ShareButton } from "../components/ShareButton";
 import { drawNewsCard } from "../lib/share";
+import { withReadModelRetry } from "../lib/retry";
 import { useTimeFmt } from "../lib/datetime";
 import type { MatchReportDTO } from "../../shared/news";
 
@@ -31,7 +32,10 @@ export default function ReportPage() {
     if (!Number.isInteger(midNum)) return;
     setReport(null);
     setErr(null);
-    api<{ report: MatchReportDTO | null }>(`/api/public/matches/${midNum}/report`)
+    // 战报是读模型：遇到 503 跨一个 alarm 周期重试；MOTM 不是读模型，不重试
+    withReadModelRetry(() =>
+      api<{ report: MatchReportDTO | null }>(`/api/public/matches/${midNum}/report`),
+    )
       .then((d) => {
         setReport(d.report);
         if (!d.report) setErr("该比赛暂无战报（仅完赛场自动成文）");

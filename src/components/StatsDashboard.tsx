@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { withReadModelRetry } from "../lib/retry";
 
 interface MatchHighlight {
   matchId: number;
@@ -47,7 +48,12 @@ export function StatsDashboard({ tid, base }: { tid: number; base: string }) {
 
   useEffect(() => {
     let on = true;
-    api<StatsData>(`${base}/tournaments/${tid}/stats`)
+    // 数据仪表盘是读模型：公开页遇到 503 要跨一个 alarm 周期重试；admin 同组件复用，admin 不重试
+    const req =
+      base === "/api/public"
+        ? withReadModelRetry(() => api<StatsData>(`${base}/tournaments/${tid}/stats`))
+        : api<StatsData>(`${base}/tournaments/${tid}/stats`);
+    req
       .then((d) => {
         if (on) setData(d);
       })

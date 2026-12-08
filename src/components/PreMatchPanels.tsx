@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useAuth } from "../auth";
+import { withReadModelRetry } from "../lib/retry";
 import { TeamLogo } from "./TeamLogo";
 import { AssignList } from "./LineupView";
 import { CardIcon } from "./Cards";
@@ -61,14 +62,22 @@ const MINE_TAB: { key: TabKey; label: string } = { key: "mine", label: "已提�
 
 // 挂载即拉一次、不进 30 秒轮询；失败只影响这一块、不挡页面——但也不能一声不吭，
 // 所以把失败原因带出来交给面板显示
-function useFetch<T>(url: string | null): { data: T | null; fail: string | null } {
+// retryReadModel：只有读模型端点（榜单）才值得跨 alarm 周期重试 503；伤停/交锋/阵容等普通查询不重试
+function useFetch<T>(
+  url: string | null,
+  opts?: { retryReadModel?: boolean },
+): { data: T | null; fail: string | null } {
   const [data, setData] = useState<T | null>(null);
   const [fail, setFail] = useState<string | null>(null);
+  const retryReadModel = opts?.retryReadModel ?? false;
   useEffect(() => {
     if (!url) return;
     let dead = false;
     setFail(null);
-    api<T>(url)
+    const req = retryReadModel
+      ? withReadModelRetry(() => api<T>(url))
+      : api<T>(url);
+    req
       .then((b) => {
         if (!dead) setData(b);
       })
@@ -78,7 +87,7 @@ function useFetch<T>(url: string | null): { data: T | null; fail: string | null 
     return () => {
       dead = true;
     };
-  }, [url]);
+  }, [url, retryReadModel]);
   return { data, fail };
 }
 
@@ -267,7 +276,10 @@ function PlayersPanel({
   match: MatchDTO;
   absences?: MatchAbsencesResp | null;
 }) {
-  const { data: d, fail } = useFetch<ToplistsData>(`/api/public/tournaments/${tid}/toplists`);
+  const { data: d, fail } = useFetch<ToplistsData>(
+    `/api/public/tournaments/${tid}/toplists`,
+    { retryReadModel: true },
+  );
   if (fail) return <PanelFail msg={fail} />;
   if (!d) return <Loading />;
   const hn = match.homeTeamName ?? "";

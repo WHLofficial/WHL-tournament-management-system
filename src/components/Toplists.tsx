@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { withReadModelRetry } from "../lib/retry";
 import { ShareButton } from "./ShareButton";
 import { TeamLogo } from "./TeamLogo";
 import { drawTableCard } from "../lib/share";
@@ -128,7 +129,12 @@ export function Toplists({
 
   useEffect(() => {
     let on = true;
-    api<ToplistsData>(`${base}/tournaments/${tid}/toplists`)
+    // 榜单是读模型：公开页遇到 503 要跨一个 alarm 周期重试；admin 同组件复用，admin 不重试
+    const req =
+      base === "/api/public"
+        ? withReadModelRetry(() => api<ToplistsData>(`${base}/tournaments/${tid}/toplists`))
+        : api<ToplistsData>(`${base}/tournaments/${tid}/toplists`);
+    req
       .then((d) => {
         if (on) setData(d);
       })
