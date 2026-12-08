@@ -193,6 +193,7 @@ function prime() {
     }
     if (path.includes("/entries/") && method === "DELETE") {
       const id = Number(path.split("/").pop());
+      if (failEntryId === id) throw new Error("该队在本阶段已有场次，不能移除");
       const existing = roster.find((r) => r.entryId === id);
       if (!existing || existing.status !== "active") throw new Error("名册行不存在");
       existing.status = "withdrawn";
@@ -254,15 +255,15 @@ describe("ScheduleTab 阶段名册面板", () => {
     expect(text()).toContain("已加入 1 / 4");
   });
 
-  it("409 原文显示在行内，失败不改 checkbox", async () => {
+  it("DELETE 409 原文显示在行内，失败不改 checkbox", async () => {
     await renderTab();
     await click(buttonStartingWith("名册"));
-    failEntryId = 14;
+    failEntryId = 11;
 
-    await click(checkbox("丁队"));
+    await click(checkbox("甲队"));
 
     expect(text()).toContain("该队在本阶段已有场次，不能移除");
-    expect(checkbox("丁队").checked).toBe(false);
+    expect(checkbox("甲队").checked).toBe(true);
   });
 
   it("批量加入全部报名队、清空名册，计数跟随刷新", async () => {
