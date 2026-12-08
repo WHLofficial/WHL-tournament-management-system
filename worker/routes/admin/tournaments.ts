@@ -414,8 +414,7 @@ app.patch("/:id", async (c) => {
     await c.env.DB.prepare("UPDATE tournament SET name = ? WHERE id = ?")
       .bind(name, id)
       .run();
-    // 赛事名变更后异步重建该赛事的 toplists/stats（best-effort，不影响本次响应）
-    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists,stats&tid=${id}`);
+    // 读模型 body 不嵌赛事名：改名对 standings/toplists/stats 都不是输入，无需重建
   }
   if (body?.description !== undefined) {
     await c.env.DB.prepare(
@@ -445,9 +444,13 @@ app.patch("/:id", async (c) => {
       cfg = {};
     }
     cfg.tiebreakers = chain;
-    await c.env.DB.prepare("UPDATE tournament SET config_json = ? WHERE id = ?")
+    const upd = await c.env.DB.prepare("UPDATE tournament SET config_json = ? WHERE id = ?")
       .bind(JSON.stringify(cfg), id)
       .run();
+    // 同分规则直接决定积分榜排序：standings 读模型必须重建
+    if ((upd.meta.changes ?? 0) > 0) {
+      await enqueueReadModelRebuildSafe(c.env, `rebuild=standings&tid=${id}`);
+    }
   }
   // 排名段标记：只动 tournament.config_json.rankZones / rankZoneStyle，不经 syncStageConfigs——
   // 纯展示配置，开赛后也允许改
@@ -470,9 +473,13 @@ app.patch("/:id", async (c) => {
     }
     cfg.rankZoneStyle = zones.style;
     cfg.rankZones = zones.zones;
-    await c.env.DB.prepare("UPDATE tournament SET config_json = ? WHERE id = ?")
+    const upd = await c.env.DB.prepare("UPDATE tournament SET config_json = ? WHERE id = ?")
       .bind(JSON.stringify(cfg), id)
       .run();
+    // 排名段标记随积分榜下发：standings 读模型必须重建
+    if ((upd.meta.changes ?? 0) > 0) {
+      await enqueueReadModelRebuildSafe(c.env, `rebuild=standings&tid=${id}`);
+    }
   }
   return c.json({ ok: true });
 });
@@ -1195,9 +1202,13 @@ app.put(
       yellowResetAt: typeof prev.yellowResetAt === "string" ? prev.yellowResetAt : null,
     };
     cfg.suspension = next;
-    await c.env.DB.prepare("UPDATE tournament SET config_json = ? WHERE id = ?")
+    const upd = await c.env.DB.prepare("UPDATE tournament SET config_json = ? WHERE id = ?")
       .bind(JSON.stringify(cfg), id)
       .run();
+    // toplists body 嵌 suspended：停赛参数变更后必须重建
+    if ((upd.meta.changes ?? 0) > 0) {
+      await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${id}`);
+    }
     return c.json({ ok: true, config: next });
   }
 );
@@ -1222,9 +1233,13 @@ app.post(
     // 保留毫秒：与 match_event.created_at（毫秒精度）做字典序比较，截秒会同秒内误判先后
     const now = new Date().toISOString();
     cfg.suspension = { ...prev, yellowResetAt: now };
-    await c.env.DB.prepare("UPDATE tournament SET config_json = ? WHERE id = ?")
+    const upd = await c.env.DB.prepare("UPDATE tournament SET config_json = ? WHERE id = ?")
       .bind(JSON.stringify(cfg), id)
       .run();
+    // 黄牌锚点变化会改变 suspended 判定：toplists 必须重建
+    if ((upd.meta.changes ?? 0) > 0) {
+      await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${id}`);
+    }
     return c.json({ ok: true, yellowResetAt: now });
   }
 );

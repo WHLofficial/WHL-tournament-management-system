@@ -416,6 +416,8 @@ app.delete("/:id/stages/:stageId", async (c) => {
     await recalcInjuriesForStage(c.env.DB, stage.id, "stage_delete", injurySnapshot, {
       actorUserId: c.get("user")!.id,
     });
+    // 删阶段会改伤停表 → toplists 的 injured 需重建
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
     throw e;
@@ -740,14 +742,16 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
     // 伤停触发（spec 2026-12-05 §9.1 #3）：删除前快照实体，提交后同请求重算；
     // 快照/重算失败只记日志，不回滚赛程（§9.4）。
     const injurySnapshot = await snapshotStageEntities(env.DB, stageId);
-    // 赛程生成成功后异步重建该赛事的 toplists/stats；守卫失败（后续步骤已降级）就不排。
     const followUpOk = await writeAndRebuild(env.DB, tid, stageId, "generate", stmts);
-    if (followUpOk) {
-      await enqueueReadModelRebuildSafe(env, `rebuild=toplists,stats&tid=${tid}`);
-    }
+    // 伤停重算必须在入队之前：toplists 的 injured 直接读 injury 表，JobRunnerDO 的
+    // alarm 可能在任何时刻领走 job；recalc 内部 catch，不会改变成功路径。
     await recalcInjuriesForStage(env.DB, stageId, "schedule_generate", injurySnapshot, {
       actorUserId: c.get("user")!.id,
     });
+    // 赛程生成成功后异步重建该赛事的 toplists/stats；守卫失败（后续步骤已降级）就不排。
+    if (followUpOk) {
+      await enqueueReadModelRebuildSafe(env, `rebuild=toplists,stats&tid=${tid}`);
+    }
     // loops=2 响应增加 balanced/warnings（spec §7.3）；loops=1 响应保持现状不新增字段
     return loops === 2
       ? c.json({ created, rounds, skippedGroups: skipped, balanced: groupsBalanced, warnings: groupWarnings })
@@ -756,12 +760,13 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
 
   const injurySnapshot = await snapshotStageEntities(env.DB, stageId);
   const followUpOk = await writeAndRebuild(env.DB, tid, stageId, "generate", stmts);
-  if (followUpOk) {
-    await enqueueReadModelRebuildSafe(env, `rebuild=toplists,stats&tid=${tid}`);
-  }
+  // 伤停重算必须在入队之前（同单循环分支）：toplists 的 injured 直接读 injury 表。
   await recalcInjuriesForStage(env.DB, stageId, "schedule_generate", injurySnapshot, {
     actorUserId: c.get("user")!.id,
   });
+  if (followUpOk) {
+    await enqueueReadModelRebuildSafe(env, `rebuild=toplists,stats&tid=${tid}`);
+  }
   return c.json({ created, rounds, balanced });
 });
 
@@ -1111,6 +1116,8 @@ app.post("/:id/stages/:stageId/slots", async (c) => {
     const nextSlot = Math.max(0, ...placements.map((p) => p.slot)) + 1;
     const desired: Round1Slot[] = [...placements, { slot: nextSlot, home: null, away: null }];
     await applyBracketChange(c.env.DB, stage.id, placements.length + 1, cfg, desired, rows, [], c.get("user")!.id);
+    // 落位会改伤停表 → toplists 的 injured 需重建（helper 内已重算）
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
     return c.json({ ok: true, slot: nextSlot, count: placements.length + 1 });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1164,6 +1171,8 @@ app.put("/:id/stages/:stageId/slots/:slot", async (c) => {
     }
     const desired: Round1Slot[] = placements.map((p) => (p.slot === slot ? { slot, home, away } : p));
     await applyBracketChange(c.env.DB, stage.id, placements.length, cfg, desired, rows, [], c.get("user")!.id);
+    // 落位会改伤停表 → toplists 的 injured 需重建（helper 内已重算）
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
     return c.json({ ok: true, slot, home, away });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1204,6 +1213,8 @@ app.delete("/:id/stages/:stageId/slots/:slot", async (c) => {
       );
     }
     await applyBracketChange(c.env.DB, stage.id, placements.length - 1, cfg, desired, virtual, head, c.get("user")!.id);
+    // 落位会改伤停表 → toplists 的 injured 需重建（helper 内已重算）
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
     return c.json({ ok: true, count: placements.length - 1 });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1284,6 +1295,8 @@ app.put("/:id/stages/:stageId/slots", async (c) => {
       if (ids.some((id) => !have.has(id))) return fail(c, 400, "参赛队伍不存在");
     }
     await applyBracketChange(c.env.DB, stage.id, slots.length, cfg, slots, rows, [], c.get("user")!.id);
+    // 落位会改伤停表 → toplists 的 injured 需重建（helper 内已重算）
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
     return c.json({ ok: true, count: slots.length });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1450,6 +1463,8 @@ app.patch("/:id/stages/:stageId/entries/:entryId/group", async (c) => {
   await recalcInjuriesForStage(c.env.DB, stageId, "group_move", injurySnapshot, {
     actorUserId: c.get("user")!.id,
   });
+  // 挪组会改伤停表 → toplists 的 injured 需重建
+  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true, groupId, groupName });
 });
 
@@ -1640,6 +1655,8 @@ app.post("/:id/stages/:stageId/matches/bulk", async (c) => {
   await recalcInjuriesForStage(c.env.DB, stageId, "schedule_bulk", [], {
     actorUserId: c.get("user")!.id,
   });
+  // 批量落场会改伤停表 → toplists 的 injured 需重建
+  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true, created: clean.length, round });
 });
 
@@ -1774,6 +1791,8 @@ app.put("/:id/stages/:stageId/matches/batch", async (c) => {
   await recalcInjuriesForStage(c.env.DB, stageId, "schedule_bulk", injurySnapshot, {
     actorUserId: c.get("user")!.id,
   });
+  // 批量保存会改伤停表 → toplists 的 injured 需重建
+  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true, created: adds.length, deleted: deleteIds.length });
 });
 
@@ -1910,6 +1929,8 @@ app.delete("/:id/matches/:matchId", async (c) => {
   await recalcInjuriesForStage(c.env.DB, m.stage_id, "schedule_delete", injurySnapshot, {
     actorUserId: c.get("user")!.id,
   });
+  // 删场次会改伤停表 → toplists 的 injured 需重建
+  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true });
 });
 
@@ -2361,6 +2382,8 @@ app.delete("/:id/stages/:stageId/matches", async (c) => {
     await recalcInjuriesForStage(c.env.DB, stage.id, "schedule_clear", injurySnapshot, {
       actorUserId: c.get("user")!.id,
     });
+    // 清空阶段会改伤停表 → toplists 的 injured 需重建
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
     return c.json({ ok: true });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -2503,6 +2526,8 @@ app.post("/:id/stages/:stageId/complete-double", async (c) => {
     await recalcInjuriesForStage(c.env.DB, stage.id, "complete_double", injurySnapshot, {
       actorUserId: c.get("user")!.id,
     });
+    // 补全双循环会改伤停表 → toplists 的 injured 需重建
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
     return c.json({
       ok: true,
       created: first.length,

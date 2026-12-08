@@ -10,6 +10,22 @@ import { applyMigrations, createTestD1, createTestKV, insertPlayer, sqlAll, sqlG
 
 type Env = Record<string, unknown>;
 
+// 顺序证据：generate 的读模型入队必须发生在伤病重算完成之后——toplists 的 injured
+// 直接读 injury 表，JobRunnerDO 的 alarm 可能在任何时刻领走 job。
+// 重算模块包一层：真实执行完后把计数加一；入队语句 prepare 时对计数取快照。
+const recalcMarks = vi.hoisted(() => ({ done: 0 }));
+vi.mock("../worker/lib/injuryTriggers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../worker/lib/injuryTriggers")>();
+  return {
+    ...actual,
+    recalcInjuriesForStage: async (...args: Parameters<typeof actual.recalcInjuriesForStage>) => {
+      const result = await actual.recalcInjuriesForStage(...args);
+      recalcMarks.done += 1;
+      return result;
+    },
+  };
+});
+
 const AUTH = { Cookie: "whl_session=tok-admin", "Content-Type": "application/json" };
 
 // 赛事 7：循环赛阶段 70（含一场轮空、一场对阵未定）+ 淘汰赛阶段 72（两场首轮 + 决赛壳场）
@@ -183,6 +199,24 @@ function failingEnqueueEnv(env: Env): Env {
       },
     } as unknown as D1Database,
   };
+}
+
+// 入队顺序探针：background_job INSERT prepare 的瞬间，记录伤病重算已完成的次数。
+// prepare 在 run 之前同步发生，快照即「入队那一刻」recalc 是否已经跑完。
+function enqueueOrderEnv(env: Env): { env: Env; snapshots: number[] } {
+  const base = env.DB as unknown as Record<string, unknown>;
+  const prepare = base.prepare as (sql: string) => unknown;
+  const snapshots: number[] = [];
+  const wrapped = {
+    ...base,
+    prepare(sql: string) {
+      if (sql.includes("INSERT OR IGNORE INTO background_job")) {
+        snapshots.push(recalcMarks.done);
+      }
+      return prepare(sql);
+    },
+  };
+  return { env: { ...env, DB: wrapped as unknown as D1Database }, snapshots };
 }
 
 // 赛事 8：draft 状态的独立小赛事。报名只在 draft/registering 可改，赛程生成也要求
@@ -565,7 +599,7 @@ describe("读模型触发：赛事/报名/赛程", () => {
     ]);
   });
 
-  it("赛事改名 PATCH 入队 rebuild=toplists,stats&tid=8", async () => {
+  it("赛事改名 PATCH 不入队：读模型 body 不嵌赛事名", async () => {
     const { env, sqlite } = freshEnv();
     seedTournament8(sqlite);
     const compute = stubCompute(env);
@@ -583,9 +617,162 @@ describe("读模型触发：赛事/报名/赛程", () => {
     });
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([]);
+  });
+
+  it("同分规则 PATCH 入队 rebuild=standings&tid=8（影响积分榜排序）", async () => {
+    const { env, sqlite } = freshEnv();
+    seedTournament8(sqlite);
+    const compute = stubCompute(env);
+
+    const ctx = execCtx();
+    const res = await request(
+      env,
+      "/api/admin/tournaments/8",
+      { method: "PATCH", headers: AUTH, body: JSON.stringify({ tiebreakers: ["h2h", "gd"] }) },
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect(
+      JSON.parse(
+        sqlGet<{ config_json: string }>(sqlite, "SELECT config_json FROM tournament WHERE id = 8")!
+          .config_json,
+      ),
+    ).toMatchObject({ tiebreakers: ["h2h", "gd"] });
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=toplists,stats&tid=8", status: "pending" },
+      { kind: "read-model", payload: "rebuild=standings&tid=8", status: "pending" },
     ]);
+  });
+
+  it("排名段标记 PATCH 入队 rebuild=standings&tid=8", async () => {
+    const { env, sqlite } = freshEnv();
+    seedTournament8(sqlite);
+    const compute = stubCompute(env);
+
+    const ctx = execCtx();
+    const res = await request(
+      env,
+      "/api/admin/tournaments/8",
+      {
+        method: "PATCH",
+        headers: AUTH,
+        body: JSON.stringify({
+          rankZones: {
+            style: "strip",
+            zones: [
+              { id: "a", name: "升级区", from: 1, to: 2, color: "#16a34a", scope: { kind: "all" } },
+            ],
+          },
+        }),
+      },
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=standings&tid=8", status: "pending" },
+    ]);
+  });
+
+  it("非法排名段标记 PATCH 返回 400，不入队", async () => {
+    const { env, sqlite } = freshEnv();
+    seedTournament8(sqlite);
+    const compute = stubCompute(env);
+
+    const res = await request(env, "/api/admin/tournaments/8", {
+      method: "PATCH",
+      headers: AUTH,
+      body: JSON.stringify({ rankZones: { style: "strip", zones: [{ name: "", from: 1, to: 2 }] } }),
+    });
+    expect(res.status).toBe(400);
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([]);
+  });
+
+  it("停赛参数 PUT 入队 rebuild=toplists&tid=8（toplists 嵌 suspended）", async () => {
+    const { env, sqlite } = freshEnv();
+    seedTournament8(sqlite);
+    const compute = stubCompute(env);
+
+    const ctx = execCtx();
+    const res = await request(
+      env,
+      "/api/admin/tournaments/8/suspensions",
+      {
+        method: "PUT",
+        headers: AUTH,
+        body: JSON.stringify({ redBan: 2, red2yBan: 1, yellowThreshold: 3 }),
+      },
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists&tid=8", status: "pending" },
+    ]);
+  });
+
+  it("重置黄牌 POST 入队 rebuild=toplists&tid=8", async () => {
+    const { env, sqlite } = freshEnv();
+    seedTournament8(sqlite);
+    const compute = stubCompute(env);
+
+    const ctx = execCtx();
+    const res = await post(env, "/api/admin/tournaments/8/suspensions/reset-yellows", {}, ctx);
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists&tid=8", status: "pending" },
+    ]);
+  });
+
+  it("批量落场成功入队 rebuild=toplists&tid=8（伤停重算后）", async () => {
+    const { env, sqlite } = freshEnv();
+    seedTournament8(sqlite);
+    const compute = stubCompute(env);
+
+    const ctx = execCtx();
+    const res = await post(
+      env,
+      "/api/admin/tournaments/8/stages/80/matches/bulk",
+      {
+        round: 1,
+        pairs: [
+          { homeEntryId: 600, awayEntryId: 601 },
+          { homeEntryId: 602, awayEntryId: 603 },
+        ],
+      },
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect((await res.json()).created).toBe(2);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists&tid=8", status: "pending" },
+    ]);
+  });
+
+  it("不存在的赛事 PATCH 返回 404，不入队", async () => {
+    const { env, sqlite } = freshEnv();
+    const compute = stubCompute(env);
+
+    const ctx = execCtx();
+    const res = await request(
+      env,
+      "/api/admin/tournaments/999",
+      { method: "PATCH", headers: AUTH, body: JSON.stringify({ tiebreakers: ["gd"] }) },
+      ctx,
+    );
+    expect(res.status).toBe(404);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([]);
   });
 
   it("仅改 description 的 PATCH 不入队", async () => {
@@ -660,6 +847,23 @@ describe("读模型触发：赛事/报名/赛程", () => {
     const res = await post(env, "/api/admin/tournaments/8/stages/80/generate", {});
     expect(res.status).toBe(200);
     expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists,stats&tid=8", status: "pending" },
+    ]);
+  });
+
+  it("赛程生成先完成伤病重算，再入队 rebuild=toplists,stats&tid=8", async () => {
+    const { env, sqlite } = freshEnv();
+    seedTournament8(sqlite);
+    const compute = stubCompute(env);
+    recalcMarks.done = 0;
+    const ordered = enqueueOrderEnv(env);
+
+    const res = await post(ordered.env, "/api/admin/tournaments/8/stages/80/generate", {});
+    expect(res.status).toBe(200);
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    // 入队时重算至少已完成一次（顺序错了这里会是 0）
+    expect(ordered.snapshots).toEqual([1]);
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=toplists,stats&tid=8", status: "pending" },
     ]);
