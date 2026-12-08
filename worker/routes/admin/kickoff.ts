@@ -9,6 +9,7 @@ import { auditStmt } from "../../lib/audit";
 import { sha256Hex } from "../../lib/crypto";
 import { phaseForWeek, type Competition, type Stream } from "../../lib/kickoffCalendar";
 import { recalcInjuriesForMatches } from "../../lib/injuryTriggers";
+import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
 import {
   absHours,
   parseTime,
@@ -681,6 +682,8 @@ app.post("/:id/windows/:wid/schedule/commit", async (c) => {
   await recalcInjuriesForMatches(c.env.DB, places.map((p) => p.matchId), "kickoff_commit", {
     actorUserId: user.id,
   });
+  // 伤停变了，榜单的 injured 就要重算（best-effort：入队失败只记日志，不回滚已落库的排期）
+  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true, count: places.length, conflicts, revision });
 });
 
@@ -757,6 +760,7 @@ app.delete("/:id/windows/:wid/schedule", async (c) => {
   }
   // 伤停触发（§9.1 #12）：清空开球时刻会让场次掉出窗口，重算受影响的自动登记
   await recalcInjuriesForMatches(c.env.DB, ids, "kickoff_clear", { actorUserId: user.id });
+  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true, cleared: ids.length, revision });
 });
 
@@ -928,6 +932,7 @@ app.post("/:id/windows/:wid/restore/:snapshotId", async (c) => {
   await recalcInjuriesForMatches(c.env.DB, places.map((p) => p.matchId), "kickoff_restore", {
     actorUserId: user.id,
   });
+  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true, restored: places.length, snapshotAt: snap.created_at, revision });
 });
 
@@ -1018,6 +1023,7 @@ app.patch("/:id/matches/:matchId/kickoff", async (c) => {
     await recalcInjuriesForMatches(c.env.DB, [matchId], "kickoff_clear", {
       actorUserId: user.id,
     });
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
     return c.json({ ok: true, cleared: true, warnings: [], revision: clearedRevision });
   }
 
@@ -1127,6 +1133,7 @@ app.patch("/:id/matches/:matchId/kickoff", async (c) => {
   }
   // 伤停触发（§9.1 #14）：单场改期可能把比赛移进/移出自动登记窗口
   await recalcInjuriesForMatches(c.env.DB, [matchId], "kickoff_patch", { actorUserId: user.id });
+  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true, warnings, revision: patchedRevision });
 });
 

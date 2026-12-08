@@ -37,8 +37,29 @@ import {
   type SeasonViolation,
 } from "../../lib/kickoffSeason";
 import { recalcInjuriesForMatches } from "../../lib/injuryTriggers";
+import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
+import type { Bindings } from "../../env";
 
 const app = new Hono<AppEnv>();
+
+/**
+ * 赛季路由的 :id 是赛季 id，而 toplists 的模型键是赛事 id（rebuild=toplists&tid=）。
+ * 一次赛季提交可能跨多个赛事，按窗口归属逐个入队；入队是 best-effort，失败只记日志。
+ */
+async function enqueueSeasonToplistsRebuilds(env: Bindings, seasonId: number) {
+  try {
+    const { results } = await env.DB.prepare(
+      "SELECT DISTINCT tournament_id AS tid FROM round_window WHERE season_id = ? ORDER BY tournament_id"
+    )
+      .bind(seasonId)
+      .all<{ tid: number }>();
+    for (const row of results) {
+      await enqueueReadModelRebuildSafe(env, `rebuild=toplists&tid=${row.tid}`);
+    }
+  } catch (err) {
+    console.error("read-model enqueue failed:", err instanceof Error ? err.message : err);
+  }
+}
 
 /**
  * 部分提交只 gate「本次选中段 + 选中场次直接相关」的硬冲突。
@@ -479,6 +500,7 @@ app.post("/:id/schedule/commit", async (c) => {
         "season_commit",
         { actorUserId: user.id },
       );
+      await enqueueSeasonToplistsRebuilds(c.env, seasonId);
     }
     return c.json({
       ok: true,
@@ -637,6 +659,7 @@ app.post("/:id/schedule/restore/:rid", async (c) => {
       "restore",
       { actorUserId: user.id },
     );
+    await enqueueSeasonToplistsRebuilds(c.env, seasonId);
     return c.json({
       ok: true,
       revision: result.revision,

@@ -7,6 +7,7 @@ import { afterEach, describe, it, expect, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import { applyMigrations, createTestD1, createTestKV, insertPlayer, sqlAll, sqlGet } from "./d1";
+import { fullEnv as fullSeasonEnv, routeEnvOf } from "./kickoff-season.fixtures";
 
 type Env = Record<string, unknown>;
 
@@ -983,5 +984,159 @@ describe("读模型触发：赛事/报名/赛程", () => {
     } finally {
       errSpy.mockRestore();
     }
+  });
+});
+
+// 开球时刻链路：窗口/单场时刻一变，伤停窗口归属就重算，toplists 的 injured 随之变化。
+// 夹具只给 7 号赛事的第 1 轮铺一条窗口（700），够窗口清空与单场改期两种落点。
+function seedWindow7(sqlite: DatabaseSync) {
+  sqlite.prepare("INSERT INTO season (id, name, weeks) VALUES (1, 'S9', 31)").run();
+  sqlite
+    .prepare(
+      `INSERT INTO round_window (id, season_id, tournament_id, stream, round, leg, week, day_start, day_end)
+       VALUES (700, 1, 7, 'league', 1, NULL, 1, 1, 7)`
+    )
+    .run();
+  sqlite
+    .prepare(
+      "INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round) VALUES (70, 1, 0, 700, 1)"
+    )
+    .run();
+}
+
+const patchKickoff = (
+  env: Env,
+  matchId: number,
+  body: unknown,
+  ctx?: ReturnType<typeof execCtx>,
+) =>
+  request(
+    env,
+    `/api/admin/tournaments/7/matches/${matchId}/kickoff`,
+    { method: "PATCH", headers: AUTH, body: JSON.stringify(body) },
+    ctx,
+  );
+
+describe("读模型触发：开球时刻变更", () => {
+  it("窗口清空时刻成功入队 rebuild=toplists&tid=7，请求路径不调用 DO", async () => {
+    const { env, sqlite } = freshEnv();
+    seedWindow7(sqlite);
+    const compute = stubCompute(env);
+
+    const ctx = execCtx();
+    const res = await request(
+      env,
+      "/api/admin/tournaments/7/windows/700/schedule",
+      { method: "DELETE", headers: AUTH },
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists&tid=7", status: "pending" },
+    ]);
+  });
+
+  it("单场改期成功入队 rebuild=toplists&tid=7，请求路径不调用 DO", async () => {
+    const { env, sqlite } = freshEnv();
+    seedWindow7(sqlite);
+    const compute = stubCompute(env);
+
+    const ctx = execCtx();
+    const res = await patchKickoff(
+      env,
+      800,
+      { week: 1, day: 1, time: "20:00", reason: "转播调整" },
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists&tid=7", status: "pending" },
+    ]);
+  });
+
+  it("单场清空时刻成功入队 rebuild=toplists&tid=7", async () => {
+    const { env, sqlite } = freshEnv();
+    seedWindow7(sqlite);
+    stubCompute(env);
+
+    const ctx = execCtx();
+    const res = await patchKickoff(env, 801, {}, ctx);
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists&tid=7", status: "pending" },
+    ]);
+  });
+
+  it("单场改期参数非法 400，不入队", async () => {
+    const { env, sqlite } = freshEnv();
+    seedWindow7(sqlite);
+    const compute = stubCompute(env);
+
+    const ctx = execCtx();
+    const res = await patchKickoff(env, 800, { week: 1, day: 1, time: "25:00" }, ctx);
+    expect(res.status).toBe(400);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([]);
+  });
+
+  it("单场改期入队失败不影响落库：仍 200、无 job、console.error 一次", async () => {
+    const { env, sqlite } = freshEnv();
+    seedWindow7(sqlite);
+    stubCompute(env);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await patchKickoff(failingEnqueueEnv(env), 800, {
+        week: 1,
+        day: 1,
+        time: "20:00",
+        reason: "转播调整",
+      });
+      expect(res.status).toBe(200);
+      expect(jobs(sqlite)).toEqual([]);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy).toHaveBeenCalledWith("read-model enqueue failed:", "模拟入队失败");
+      // 场次时刻本身照常落库：只有读模型入队失败
+      expect(
+        sqlGet<{ kickoff_time: string }>(sqlite, "SELECT kickoff_time FROM match WHERE id = 800")!
+          .kickoff_time,
+      ).toBe("20:00");
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("赛季提交按受影响赛事分别入队 toplists（13/14）", async () => {
+    // 赛季路由的 :id 是赛季 id，toplists 的 tid 是赛事 id：不能拿赛季 id 当 tid 入队。
+    const { sqlite } = fullSeasonEnv();
+    const env = routeEnvOf(sqlite);
+    const compute = stubCompute(env);
+
+    const previewRes = await post(env, "/api/admin/seasons/1/schedule/preview");
+    expect(previewRes.status).toBe(200);
+    const preview = (await previewRes.json()) as {
+      candidates: Array<{ key: string; hash: string }>;
+    };
+    const pick = preview.candidates[0];
+
+    const ctx = execCtx();
+    const res = await post(
+      env,
+      "/api/admin/seasons/1/schedule/commit",
+      { key: pick.key, hash: pick.hash },
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists&tid=13", status: "pending" },
+      { kind: "read-model", payload: "rebuild=toplists&tid=14", status: "pending" },
+    ]);
   });
 });
