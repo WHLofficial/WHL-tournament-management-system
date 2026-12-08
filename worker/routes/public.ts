@@ -132,7 +132,13 @@ app.get("/tournaments/:id", pubCache(300), async (c) => {
       kind: s.kind,
       sortOrder: s.sort_order,
       config: JSON.parse(s.config_json || "{}"),
-      entries: (await listStageEntries(c.env.DB, s.id)).filter((e) => e.status === "active"),
+      entries: await listStageEntries(c.env.DB, s.id)
+        .then((rows) => rows.filter((e) => e.status === "active"))
+        .catch((e) => {
+          // 单个阶段名册查失败（如 0043 尚未部署）不应拖垮整个公开详情
+          console.error("public stage roster failed", s.id, e);
+          return [];
+        }),
     })),
   );
 

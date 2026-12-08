@@ -414,6 +414,37 @@ describe("公开赛程页整页", () => {
     expect(host!.textContent).not.toContain("赛程还没排出来");
   });
 
+  it("零场次小组阶段也显示名册，且不显示「赛程待编排」", async () => {
+    mockApi({
+      "/api/public/tournaments/1": {
+        ...detail,
+        stages: detail.stages.map((s) =>
+          s.id === 10
+            ? {
+                ...s,
+                entries: [
+                  { entryId: 1, teamId: 101, teamName: "北京", seed: 1, entrySource: "initial", status: "active", groupId: null, fromStageId: null },
+                  { entryId: 2, teamId: 102, teamName: "上海", seed: 2, entrySource: "initial", status: "active", groupId: null, fromStageId: null },
+                ],
+              }
+            : s,
+        ),
+      },
+    });
+    mountPage();
+    await flush();
+
+    const groupBlock = [...host!.querySelectorAll(".stage-block")].find((b) =>
+      b.textContent?.includes("A 组"),
+    );
+    expect(groupBlock).toBeTruthy();
+    const roster = groupBlock!.querySelector(".stage-roster-public") as HTMLDetailsElement | null;
+    expect(roster).not.toBeNull();
+    expect(roster!.querySelector("summary")?.textContent).toBe("参赛 2 队");
+    expect(groupBlock!.textContent).toContain("北京");
+    expect(groupBlock!.textContent).not.toContain("赛程待编排");
+  });
+
   it("有轮次时按两回合分块渲染，并显示总比分", async () => {
     mockApi({
       "/api/public/tournaments/1/matches?stageId=9&round=1": {

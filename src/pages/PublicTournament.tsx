@@ -83,10 +83,15 @@ export function matchupWinnerId(leg1: MatchDTO | null, leg2: MatchDTO | null): n
   return null;
 }
 
-/** 淘汰阶段尚无任何场次（rounds 元信息按 match 内连接聚合，零场次阶段不会出现） */
-export function emptyElimStages(stages: StageDTO[], meta: StageRoundsDTO[]): StageDTO[] {
+/** 尚未排任何场次的阶段（rounds 元信息按 match 内连接聚合，零场次阶段不会出现） */
+export function emptyStages(stages: StageDTO[], meta: StageRoundsDTO[]): StageDTO[] {
   const laid = new Set(meta.map((s) => s.stageId));
-  return stages.filter((s) => s.kind === "elim" && !laid.has(s.id));
+  return stages.filter((s) => !laid.has(s.id));
+}
+
+/** 淘汰阶段零场次（保留旧导出，兼容既有测试与调用方） */
+export function emptyElimStages(stages: StageDTO[], meta: StageRoundsDTO[]): StageDTO[] {
+  return emptyStages(stages, meta).filter((s) => s.kind === "elim");
 }
 
 export default function PublicTournament() {
@@ -278,7 +283,7 @@ export default function PublicTournament() {
   const liveElsewhere = chips.filter(
     (c) => c.live > 0 && (!sel || roundKey(c) !== roundKey(sel)),
   );
-  const emptyElims = emptyElimStages(detail.stages, meta);
+  const empty = emptyStages(detail.stages, meta);
   const stageById = new Map(detail.stages.map((s) => [s.id, s]));
   const selectedStage = selChip ? stageById.get(selChip.stageId) : undefined;
 
@@ -354,7 +359,7 @@ export default function PublicTournament() {
 
       {tab === "schedule" && (
         <div className="matches-tab">
-          {chips.length === 0 && emptyElims.length === 0 && (
+          {chips.length === 0 && empty.length === 0 && (
             <p className="muted card">赛程还没排出来，排好后会显示在这里。</p>
           )}
           {chips.length > 0 && (
@@ -414,13 +419,15 @@ export default function PublicTournament() {
               </div>
             </section>
           )}
-          {emptyElims.map((st) => (
+          {empty.map((st) => (
             <section className="stage-block" key={st.id}>
               <h3 className="stage-head">{st.name || stageTitle[st.kind]}</h3>
               <PublicStageRoster stage={st} />
-              <div className="round-block">
-                <p className="muted">赛程待编排</p>
-              </div>
+              {st.kind === "elim" && (
+                <div className="round-block">
+                  <p className="muted">赛程待编排</p>
+                </div>
+              )}
             </section>
           ))}
         </div>

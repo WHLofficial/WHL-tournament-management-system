@@ -468,6 +468,12 @@ function StageBlock({
   useEffect(() => {
     if (stage.entries === undefined) loadRoster();
   }, [loadRoster, stage.entries]);
+  // 父详情 reload（如别处改了名册）后同步一次；本页写操作走 onReload，不会被这条覆盖
+  useEffect(() => {
+    if (stage.entries === undefined) return;
+    setRoster(stage.entries);
+    setRosterState(stage.rosterState ?? null);
+  }, [stage.entries, stage.rosterState]);
   const rosterCount = roster ? roster.filter((r) => r.status === "active").length : null;
   useEffect(() => {
     if (draft) window.sessionStorage.setItem(draftKey, JSON.stringify(draft));
