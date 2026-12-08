@@ -87,9 +87,9 @@ function lastCall() {
   return apiCalls[apiCalls.length - 1];
 }
 
-// 名册按钮挂载时会额外 GET 一次阶段名册；草稿态断言只数赛程请求
-function matchGets() {
-  return apiCalls.filter((c) => c.method === "GET" && c.path.endsWith("/matches"));
+// 名册按钮挂载时会额外 GET 一次阶段名册；这里排除名册请求，保留原来的「只有初始赛程 GET」断言强度
+function scheduleCalls() {
+  return apiCalls.filter((c) => !c.path.endsWith("/entries"));
 }
 
 function prime(matches: MatchDTO[]) {
@@ -189,14 +189,14 @@ describe("ScheduleTab 小组/循环排赛草稿态", () => {
 
     await click(teamButton("丙队"));
     await click(teamButton("丁队"));
-    expect(matchGets()).toHaveLength(1); // 只有初始 GET /matches
+    expect(scheduleCalls()).toHaveLength(1); // 只有初始 GET /matches
     expect(text()).toContain("新增 1 场 · 删除 0 场");
     expect(text()).toContain("第 1 轮：丙队 vs 丁队");
 
     // 同一场草稿不能重复排：已在本批的队不能作主队
     await click(teamButton("丙队"));
     expect(text()).toContain("丙队 已在本批中，不能作主队");
-    expect(matchGets()).toHaveLength(1);
+    expect(scheduleCalls()).toHaveLength(1);
 
     await click(button("保存"));
     const put1 = apiCalls.find((c) => c.method === "PUT");
@@ -214,7 +214,7 @@ describe("ScheduleTab 小组/循环排赛草稿态", () => {
     await renderTab(MATCHES);
 
     await click(button("删除"));
-    expect(matchGets()).toHaveLength(1); // 只有初始 GET
+    expect(scheduleCalls()).toHaveLength(1); // 只有初始 GET
     expect(text()).toContain("待删除");
     expect(hasButtonName("撤销")).toBe(true);
 

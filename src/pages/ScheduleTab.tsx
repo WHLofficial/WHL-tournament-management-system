@@ -595,9 +595,14 @@ function StageBlock({
               if (next) loadRoster();
             }}
             aria-expanded={rosterOpen}
-            title="查看本赛事全部报名队，勾选加入或移出本阶段名册"
+            title={
+              rosterErr && !rosterOpen
+                ? `名册加载失败：${rosterErr}`
+                : "查看本赛事全部报名队，勾选加入或移出本阶段名册"
+            }
           >
             名册{rosterCount != null ? ` ${rosterCount}` : ""}
+            {rosterErr && !rosterOpen ? " ⚠" : ""}
           </button>
           <button
             className="btn btn-ghost"
@@ -793,14 +798,30 @@ function StageRosterPanel({
 }) {
   const [pending, setPending] = useState<Set<number>>(new Set());
   const [rowErr, setRowErr] = useState<Map<number, string>>(new Map());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkErr, setBulkErr] = useState<string | null>(null);
+  // 所有写请求共用一条队列：批量与单队串行，避免并发分配 seed 撞号
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const serialize = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    const run = queueRef.current.then(fn, fn);
+    queueRef.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }, []);
   const byEntry = useMemo(() => {
     const m = new Map<number, StageEntryDTO>();
     for (const row of roster ?? []) m.set(row.entryId, row);
     return m;
   }, [roster]);
 
+  const base = `/api/admin/tournaments/${detail.tournament.id}/stages/${stage.id}/entries`;
+  const activeEntries = detail.entries.filter((e) => byEntry.get(e.id)?.status === "active");
+  const inactiveEntries = detail.entries.filter((e) => byEntry.get(e.id)?.status !== "active");
+
   const toggle = async (entryId: number, join: boolean) => {
-    if (pending.has(entryId)) return;
+    if (pending.has(entryId) || bulkBusy) return;
     setPending((s) => new Set(s).add(entryId));
     setRowErr((m) => {
       const next = new Map(m);
@@ -808,10 +829,11 @@ function StageRosterPanel({
       return next;
     });
     try {
-      const base = `/api/admin/tournaments/${detail.tournament.id}/stages/${stage.id}/entries`;
-      if (join) await api(base, { method: "POST", body: { entryIds: [entryId] } });
-      else await api(`${base}/${entryId}`, { method: "DELETE" });
-      await onReload();
+      await serialize(async () => {
+        if (join) await api(base, { method: "POST", body: { entryIds: [entryId] } });
+        else await api(`${base}/${entryId}`, { method: "DELETE" });
+        await onReload();
+      });
     } catch (e) {
       setRowErr((m) => new Map(m).set(entryId, e instanceof Error ? e.message : "操作失败"));
     } finally {
@@ -823,18 +845,76 @@ function StageRosterPanel({
     }
   };
 
+  // 批量：加入走 POST 多队（按 100 分块），移除只有单队 DELETE，逐队串行
+  const applyToAll = async (join: boolean) => {
+    if (bulkBusy || roster === null) return;
+    const targets = join ? inactiveEntries : activeEntries;
+    if (targets.length === 0) {
+      setBulkErr(join ? "所有报名队都已在名册中" : "名册已经是空的");
+      return;
+    }
+    setBulkBusy(true);
+    setBulkErr(null);
+    try {
+      await serialize(async () => {
+        try {
+          if (join) {
+            for (let i = 0; i < targets.length; i += 100) {
+              await api(base, {
+                method: "POST",
+                body: { entryIds: targets.slice(i, i + 100).map((e) => e.id) },
+              });
+            }
+          } else {
+            for (const e of targets) await api(`${base}/${e.id}`, { method: "DELETE" });
+          }
+        } finally {
+          // 中途失败也刷新，避免界面停在半完成状态
+          await onReload();
+        }
+      });
+    } catch (e) {
+      setBulkErr(e instanceof Error ? e.message : "批量操作失败");
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const state = rosterState ? ROSTER_STATE[rosterState] : null;
   return (
     <div className="stage-roster">
       <div className="stage-roster-head">
         <b>阶段名册</b>
+        <span className="muted">
+          已加入 {activeEntries.length} / {detail.entries.length}
+        </span>
         {state && (
           <span className={`stage-roster-state${state.tone ? ` is-${state.tone}` : ""}`}>
             {state.text}
           </span>
         )}
         {roster === null && !loadErr && <span className="muted">加载中…</span>}
+        <div className="stage-roster-actions">
+          <button
+            className="btn btn-ghost"
+            onClick={() => applyToAll(true)}
+            disabled={bulkBusy || roster === null || inactiveEntries.length === 0}
+            title="把本赛事所有未加入的报名队一次加入本阶段名册"
+          >
+            加入全部报名队
+          </button>
+          <button
+            className="btn btn-ghost"
+            onClick={() => applyToAll(false)}
+            disabled={bulkBusy || roster === null || activeEntries.length === 0}
+            title="把本阶段名册里的队全部移出（保留可撤销记录）"
+          >
+            清空名册
+          </button>
+        </div>
       </div>
+      {bulkErr && <p className="error">{bulkErr}</p>}
+      {bulkBusy && <p className="muted">批量处理中…</p>}
       {loadErr && <p className="error">{loadErr}</p>}
       {roster !== null && detail.entries.length === 0 ? (
         <p className="muted">该赛事还没有报名队，先去「报名」页添加参赛球队。</p>
@@ -843,7 +923,7 @@ function StageRosterPanel({
           {detail.entries.map((entry) => {
             const row = byEntry.get(entry.id);
             const checked = row?.status === "active";
-            const busy = pending.has(entry.id);
+            const busy = pending.has(entry.id) || bulkBusy;
             const err = rowErr.get(entry.id);
             return (
               <li key={entry.id} className="stage-roster-row">
