@@ -1582,6 +1582,8 @@ app.post("/:id/stages/:stageId/matches", async (c) => {
   await recalcInjuriesForMatches(c.env.DB, [Number(r.meta.last_row_id)], "schedule_add", {
     actorUserId: c.get("user")!.id,
   });
+  // 单场落场同样改伤停表 → toplists 的 injured 需重建
+  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ id: r.meta.last_row_id }, 201);
 });
 

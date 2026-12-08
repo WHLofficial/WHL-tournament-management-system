@@ -245,6 +245,20 @@ function seedTournament8(sqlite: DatabaseSync, opts: { loops?: 2 } = {}) {
   e.run(603, 13, 4);
 }
 
+// 小组赛生成分支：把 80 号阶段改成 group 并抽好 A/B 两组（每组 2 队）。
+// 该分支与单循环分支各自入队，两边都要有「先重算、再入队」的顺序证据。
+function seedGroupStage8(sqlite: DatabaseSync) {
+  sqlite.prepare("UPDATE stage SET kind = 'group' WHERE id = 80").run();
+  const g = sqlite.prepare('INSERT INTO "group" (id, stage_id, name, sort_order) VALUES (?, 80, ?, ?)');
+  g.run(900, "A", 1);
+  g.run(901, "B", 2);
+  const e = sqlite.prepare("UPDATE entry SET group_id = ? WHERE id = ?");
+  e.run(900, 600);
+  e.run(900, 601);
+  e.run(901, 602);
+  e.run(901, 603);
+}
+
 describe("读模型触发：终场报分", () => {
   it("终场成功入队 rebuild=all（含 report），请求路径不调用 DO", async () => {
     const { env, sqlite } = freshEnv();
@@ -731,7 +745,7 @@ describe("读模型触发：赛事/报名/赛程", () => {
     ]);
   });
 
-  it("批量落场成功入队 rebuild=toplists&tid=8（伤停重算后）", async () => {
+  it("单场落场成功入队 rebuild=toplists&tid=8，请求路径不调用 DO", async () => {
     const { env, sqlite } = freshEnv();
     seedTournament8(sqlite);
     const compute = stubCompute(env);
@@ -739,6 +753,28 @@ describe("读模型触发：赛事/报名/赛程", () => {
     const ctx = execCtx();
     const res = await post(
       env,
+      "/api/admin/tournaments/8/stages/80/matches",
+      { round: 1, homeEntryId: 600, awayEntryId: 601 },
+      ctx,
+    );
+    expect(res.status).toBe(201);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists&tid=8", status: "pending" },
+    ]);
+  });
+
+  it("批量落场先完成伤停重算，再入队 rebuild=toplists&tid=8", async () => {
+    const { env, sqlite } = freshEnv();
+    seedTournament8(sqlite);
+    const compute = stubCompute(env);
+    recalcMarks.done = 0;
+    const ordered = enqueueOrderEnv(env);
+
+    const ctx = execCtx();
+    const res = await post(
+      ordered.env,
       "/api/admin/tournaments/8/stages/80/matches/bulk",
       {
         round: 1,
@@ -753,9 +789,35 @@ describe("读模型触发：赛事/报名/赛程", () => {
     expect((await res.json()).created).toBe(2);
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
+    // 入队时重算至少已完成一次（顺序错了这里会是 0）
+    expect(ordered.snapshots).toEqual([1]);
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=toplists&tid=8", status: "pending" },
     ]);
+  });
+
+  it("单场落场入队失败不影响落库：仍 201、无 job、console.error 一次", async () => {
+    const { env, sqlite } = freshEnv();
+    seedTournament8(sqlite);
+    stubCompute(env);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await post(failingEnqueueEnv(env), "/api/admin/tournaments/8/stages/80/matches", {
+        round: 1,
+        homeEntryId: 600,
+        awayEntryId: 601,
+      });
+      expect(res.status).toBe(201);
+      expect(jobs(sqlite)).toEqual([]);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy).toHaveBeenCalledWith("read-model enqueue failed:", "模拟入队失败");
+      // 场次本身照常落库：只有读模型入队失败
+      expect(
+        sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM match WHERE stage_id = 80")!.n,
+      ).toBe(1);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 
   it("不存在的赛事 PATCH 返回 404，不入队", async () => {
@@ -863,6 +925,24 @@ describe("读模型触发：赛事/报名/赛程", () => {
     expect(res.status).toBe(200);
     expect(compute.idFromName).not.toHaveBeenCalled();
     // 入队时重算至少已完成一次（顺序错了这里会是 0）
+    expect(ordered.snapshots).toEqual([1]);
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists,stats&tid=8", status: "pending" },
+    ]);
+  });
+
+  it("小组赛程生成先完成伤病重算，再入队 rebuild=toplists,stats&tid=8", async () => {
+    const { env, sqlite } = freshEnv();
+    seedTournament8(sqlite);
+    seedGroupStage8(sqlite);
+    const compute = stubCompute(env);
+    recalcMarks.done = 0;
+    const ordered = enqueueOrderEnv(env);
+
+    const res = await post(ordered.env, "/api/admin/tournaments/8/stages/80/generate", {});
+    expect(res.status).toBe(200);
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    // group 分支的入队也必须在重算之后（顺序错了这里会是 0）
     expect(ordered.snapshots).toEqual([1]);
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=toplists,stats&tid=8", status: "pending" },
