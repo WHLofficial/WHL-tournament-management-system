@@ -24,6 +24,7 @@ import { buildStats } from "../lib/topstats";
 import { buildToplistsWithSuspension } from "../lib/suspension";
 import { listMatchAbsences, listTournamentActiveInjuries } from "../lib/injury";
 import { mediaUrl } from "../lib/media";
+import { listStageEntries } from "../lib/stageEntry";
 import { shanghaiDateOf } from "../lib/time";
 import { fetchMatchLineup, LineupError, parseSlotsJson } from "../lib/lineup";
 import { FORMS } from "../../shared/tactics";
@@ -123,6 +124,18 @@ app.get("/tournaments/:id", pubCache(300), async (c) => {
       }>(),
   ]);
 
+  // 公开端名册只取 active（withdrawn 不露出）；不返回 rosterState（诊断只在管理端）。
+  // 阶段数通常个位数，pubCache(300) 兜住逐阶段查询的成本；不新增公开端点。
+  const stagesWithRoster = await Promise.all(
+    stages.results.map(async (s) => ({
+      id: s.id,
+      kind: s.kind,
+      sortOrder: s.sort_order,
+      config: JSON.parse(s.config_json || "{}"),
+      entries: (await listStageEntries(c.env.DB, s.id)).filter((e) => e.status === "active"),
+    })),
+  );
+
   return c.json({
     tournament: {
       id: t.id,
@@ -134,12 +147,7 @@ app.get("/tournaments/:id", pubCache(300), async (c) => {
       entryCount: t.entry_count,
       coverUrl: mediaUrl(t.cover_key),
     } satisfies TournamentDTO,
-    stages: stages.results.map((s) => ({
-      id: s.id,
-      kind: s.kind,
-      sortOrder: s.sort_order,
-      config: JSON.parse(s.config_json || "{}"),
-    })),
+    stages: stagesWithRoster,
     groups: groups.results.map((g) => ({
       id: g.id,
       stageId: g.stage_id,

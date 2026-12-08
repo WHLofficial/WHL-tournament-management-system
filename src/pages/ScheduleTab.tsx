@@ -7,6 +7,7 @@ import type {
   MatchDTO,
   StageDTO,
   StageEntryDTO,
+  StageRosterState,
   TournamentDetailDTO,
 } from "../../shared/types";
 import KnockoutStageView from "../components/KnockoutStageView";
@@ -55,10 +56,8 @@ const stageTitle: Record<StageDTO["kind"], string> = {
   group: "小组赛",
 };
 
-// 阶段名册（P1 Task 4）：GET /stages/:stageId/entries 的 rosterState 与来源文案，
-// 类型暂放前端，等 Task 5 把 entries/rosterState 并进 StageDTO 再收敛。
-type RosterState = "ok" | "empty" | "missing_initial" | "matches_outside_roster";
-
+// 阶段名册（P1 Task 4/5）：管理详情已带 entries/rosterState（含 withdrawn），面板首屏直接用；
+// 只有旧接口没带 entries（undefined）时才回退 GET /stages/:stageId/entries。
 const ROSTER_SOURCE_LABEL: Record<EntrySource, string> = {
   initial: "报名默认",
   manual: "手动",
@@ -68,7 +67,7 @@ const ROSTER_SOURCE_LABEL: Record<EntrySource, string> = {
   backfill: "回填",
 };
 
-const ROSTER_STATE: Record<RosterState, { text: string; tone?: "muted" | "warn" | "danger" }> = {
+const ROSTER_STATE: Record<StageRosterState, { text: string; tone?: "muted" | "warn" | "danger" }> = {
   ok: { text: "名册正常" },
   empty: { text: "还没有名册", tone: "muted" },
   missing_initial: { text: "第一阶段名册不完整", tone: "warn" },
@@ -445,16 +444,16 @@ function StageBlock({
   });
   const [draftSaving, setDraftSaving] = useState(false);
   const [draftErr, setDraftErr] = useState<string | null>(null);
-  // 名册面板：按钮先显示 active 数，点开后再按 entryId 合并报名队与名册行
-  const [roster, setRoster] = useState<StageEntryDTO[] | null>(null);
-  const [rosterState, setRosterState] = useState<RosterState | null>(null);
+  // 名册面板：管理详情已带全量名册（含 withdrawn）与健康度；旧接口缺 entries 时才在挂载时补拉
+  const [roster, setRoster] = useState<StageEntryDTO[] | null>(stage.entries ?? null);
+  const [rosterState, setRosterState] = useState<StageRosterState | null>(stage.rosterState ?? null);
   const [rosterErr, setRosterErr] = useState<string | null>(null);
   const [rosterOpen, setRosterOpen] = useState(false);
   const rosterSeqRef = useRef(0);
   const loadRoster = useCallback(async () => {
     const seq = ++rosterSeqRef.current;
     try {
-      const body = await api<{ entries: StageEntryDTO[]; rosterState: RosterState }>(
+      const body = await api<{ entries: StageEntryDTO[]; rosterState: StageRosterState }>(
         `/api/admin/tournaments/${detail.tournament.id}/stages/${stage.id}/entries`
       );
       if (seq !== rosterSeqRef.current) return;
@@ -467,8 +466,8 @@ function StageBlock({
     }
   }, [detail.tournament.id, stage.id]);
   useEffect(() => {
-    loadRoster();
-  }, [loadRoster]);
+    if (stage.entries === undefined) loadRoster();
+  }, [loadRoster, stage.entries]);
   const rosterCount = roster ? roster.filter((r) => r.status === "active").length : null;
   useEffect(() => {
     if (draft) window.sessionStorage.setItem(draftKey, JSON.stringify(draft));
@@ -792,7 +791,7 @@ function StageRosterPanel({
   detail: TournamentDetailDTO;
   stage: StageDTO;
   roster: StageEntryDTO[] | null;
-  rosterState: RosterState | null;
+  rosterState: StageRosterState | null;
   loadErr: string | null;
   onReload: () => Promise<void>;
 }) {

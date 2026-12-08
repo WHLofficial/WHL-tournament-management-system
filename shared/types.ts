@@ -149,6 +149,9 @@ export interface StageEntryDTO {
   fromStageId: number | null;
 }
 
+/** 名册健康度：空 → 首阶段缺报名队 → 场次引用名册外 entry → ok（仅管理端详情带） */
+export type StageRosterState = "ok" | "empty" | "missing_initial" | "matches_outside_roster";
+
 // 同分决胜链的可用比较项（积分永远第一，种子位永远兜底）
 export type TiebreakerKey = "gd" | "gf" | "h2h";
 
@@ -879,6 +882,10 @@ export interface StageDTO {
   config: StageConfig;
   /** 名次取人就绪提示（仅管理端详情带；null = 无取人规则、名册已与来源一致，或目标阶段是淘汰赛） */
   autofillHint?: string | null;
+  /** 阶段名册（详情接口带；公开端只含 active，管理端含 withdrawn） */
+  entries?: StageEntryDTO[];
+  /** 名册健康度（仅管理端详情带） */
+  rosterState?: StageRosterState;
 }
 
 export interface GroupDTO {

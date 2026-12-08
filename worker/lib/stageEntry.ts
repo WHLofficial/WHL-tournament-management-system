@@ -1,9 +1,7 @@
 // 阶段名册读取层（migrations/0043_stage_entry.sql）。
 // 一行 stage_entry = 一支队参加一个阶段；P1 只读与补第一阶段的 initial 行，
 // 生成/抽签/积分榜仍走旧路径（P2 才切换）。
-import type { EntrySource, StageEntryDTO } from "../../shared/types";
-
-export type StageRosterState = "ok" | "empty" | "missing_initial" | "matches_outside_roster";
+import type { EntrySource, StageEntryDTO, StageRosterState } from "../../shared/types";
 
 // 与 D1 schema 一一对应的内部行类型；SELECT 只取部分列时用 StageEntryJoinedRow。
 interface StageEntryRow {

@@ -12,7 +12,13 @@ import PublicTournament, {
   matchupWinnerId,
   seatLabel,
 } from "../src/pages/PublicTournament";
-import type { MatchDTO, StageDTO, StageRoundsDTO, TournamentDetailDTO } from "../shared/types";
+import type {
+  MatchDTO,
+  StageDTO,
+  StageEntryDTO,
+  StageRoundsDTO,
+  TournamentDetailDTO,
+} from "../shared/types";
 
 const { apiMock, authMock } = vi.hoisted(() => ({ apiMock: vi.fn(), authMock: vi.fn() }));
 vi.mock("../src/api", async (importOriginal) => {
@@ -541,5 +547,60 @@ describe("公开赛程页整页", () => {
       expect(host!.querySelector("a.pub-manage-btn")).toBeNull();
       expect(host!.querySelectorAll('.pub-head-side a[href^="/admin"]')).toHaveLength(0);
     }
+  });
+
+  it("阶段卡显示「参赛 N 队」：默认折叠、展开看队名，withdrawn 不露出", async () => {
+    const roster: StageEntryDTO[] = [
+      {
+        entryId: 1,
+        teamId: 101,
+        teamName: "北京",
+        seed: 1,
+        entrySource: "initial",
+        status: "active",
+        groupId: null,
+        fromStageId: null,
+      },
+      {
+        entryId: 2,
+        teamId: 102,
+        teamName: "上海",
+        seed: 2,
+        entrySource: "initial",
+        status: "active",
+        groupId: null,
+        fromStageId: null,
+      },
+      {
+        entryId: 3,
+        teamId: 103,
+        teamName: "退赛队",
+        seed: 3,
+        entrySource: "manual",
+        status: "withdrawn",
+        groupId: null,
+        fromStageId: null,
+      },
+    ];
+    mockApi({
+      "/api/public/tournaments/1": {
+        ...detail,
+        stages: detail.stages.map((s) => (s.id === 9 ? { ...s, entries: roster } : s)),
+      },
+    });
+    mountPage();
+    await flush();
+
+    const box = host!.querySelector(".stage-roster-public") as HTMLDetailsElement | null;
+    expect(box).not.toBeNull();
+    expect(box!.open).toBe(false);
+    expect(box!.querySelector("summary")?.textContent).toBe("参赛 2 队");
+    expect(box!.textContent).toContain("北京");
+    expect(box!.textContent).not.toContain("退赛队");
+
+    await act(async () => {
+      box!.querySelector("summary")!.click();
+    });
+    expect(box!.open).toBe(true);
   });
 });

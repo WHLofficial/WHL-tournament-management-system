@@ -279,6 +279,8 @@ export default function PublicTournament() {
     (c) => c.live > 0 && (!sel || roundKey(c) !== roundKey(sel)),
   );
   const emptyElims = emptyElimStages(detail.stages, meta);
+  const stageById = new Map(detail.stages.map((s) => [s.id, s]));
+  const selectedStage = selChip ? stageById.get(selChip.stageId) : undefined;
 
   return (
     <>
@@ -386,6 +388,7 @@ export default function PublicTournament() {
           {selChip && (
             <section className="stage-block">
               <h3 className="stage-head">{stageDisplayName(selChip.stage)}</h3>
+              {selectedStage && <PublicStageRoster stage={selectedStage} />}
               <div className="round-block">
                 <h4 className="round-head">
                   <span>{roundLabel(selChip)}</span>
@@ -414,6 +417,7 @@ export default function PublicTournament() {
           {emptyElims.map((st) => (
             <section className="stage-block" key={st.id}>
               <h3 className="stage-head">{st.name || stageTitle[st.kind]}</h3>
+              <PublicStageRoster stage={st} />
               <div className="round-block">
                 <p className="muted">赛程待编排</p>
               </div>
@@ -462,6 +466,25 @@ export default function PublicTournament() {
       {tab === "stats" && <StatsDashboard tid={tid} base="/api/public" />}
       </main>
     </>
+  );
+}
+
+// 阶段名册（P1 Task 5）：公开端只显示 active；默认折叠，点开看队名（移动端同一交互）。
+export function PublicStageRoster({ stage }: { stage: StageDTO }) {
+  const entries = (stage.entries ?? []).filter((e) => e.status === "active");
+  if (entries.length === 0) return null;
+  return (
+    <details className="stage-roster-public">
+      <summary>参赛 {entries.length} 队</summary>
+      <ul className="team-list">
+        {entries.map((e) => (
+          <li key={e.entryId}>
+            <span className="team-seed">#{e.seed}</span>
+            {e.teamName}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

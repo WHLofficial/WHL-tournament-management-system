@@ -288,6 +288,44 @@ describe("ScheduleTab 阶段名册面板", () => {
     expect(checkbox("甲队").checked).toBe(false);
   });
 
+  it("详情已带 entries/rosterState 时首屏不再 GET 名册（无 N+1），计数与状态直接可用", async () => {
+    const preloaded: StageEntryDTO[] = [
+      {
+        entryId: 11,
+        teamId: 101,
+        teamName: "甲队",
+        seed: 1,
+        entrySource: "initial",
+        status: "active",
+        groupId: null,
+        fromStageId: null,
+      },
+      {
+        entryId: 12,
+        teamId: 102,
+        teamName: "乙队",
+        seed: 2,
+        entrySource: "manual",
+        status: "withdrawn",
+        groupId: null,
+        fromStageId: null,
+      },
+    ];
+    const d = detail();
+    d.stages = [{ ...STAGE, entries: preloaded, rosterState: "ok" }];
+    prime();
+    mount(<ScheduleTab detail={d} reload={vi.fn()} />);
+    await flush();
+
+    expect(apiCalls.filter((c) => c.path.endsWith("/entries") && c.method === "GET")).toHaveLength(0);
+    expect((buttonStartingWith("名册").textContent ?? "").trim()).toBe("名册 1");
+
+    await click(buttonStartingWith("名册"));
+    expect(text()).toContain("阶段名册");
+    expect(text()).toContain("已加入 1 / 4");
+    expect(text()).toContain("名册正常");
+  });
+
   it("挂载加载失败时按钮提示，打开面板显示错误", async () => {
     failLoad = true;
     await renderTab();

@@ -768,6 +768,11 @@ button.btn-ghost:hover:not(:disabled) {
 .stage-roster-tag.is-off { background: #fef2f2; color: #b91c1c; }
 .stage-roster-seed { color: var(--muted); font-size: 12px; }
 .stage-roster-pending { color: var(--muted); font-size: 12px; }
+/* 公开阶段卡：参赛队名册（默认折叠，移动端同一 <details> 交互） */
+.stage-roster-public { margin: 6px 0 12px; font-size: 13px; }
+.stage-roster-public summary { cursor: pointer; color: var(--muted); user-select: none; }
+.stage-roster-public summary:hover { color: var(--ink); }
+.stage-roster-public .team-list { display: flex; flex-wrap: wrap; gap: 6px 14px; list-style: none; margin: 6px 0 0; padding: 0; }
 .stage-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cfg-editor { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-right: 8px; max-width: 100%; }
 .cfg-editor label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); max-width: 100%; }

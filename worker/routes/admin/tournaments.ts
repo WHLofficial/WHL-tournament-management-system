@@ -5,6 +5,8 @@ import {
   type DeductionDTO,
   type EntryDTO,
   type PlayerDTO,
+  type StageEntryDTO,
+  type StageRosterState,
   type TournamentDTO,
 } from "../../../shared/types";
 import { defaultCrossTemplate } from "../../lib/seeding";
@@ -46,6 +48,7 @@ import { putDefaultCover } from "../../lib/defaultCover";
 import { buildSnapshot, countUnsyncedPlayers } from "../../lib/tournamentSnapshot";
 import { requireSuperadmin } from "../../middleware/auth";
 import { describeAutofill } from "./schedule";
+import { listStageEntries, stageRosterState } from "../../lib/stageEntry";
 
 type Status = TournamentDTO["status"];
 const ALLOWED: Record<Status, Status[]> = {
@@ -238,6 +241,23 @@ app.get("/:id", async (c) => {
     }
   }
 
+  // 名册随详情一次带回（含 withdrawn + 健康度），面板首屏不再 N+1 查 /entries。
+  // 与提示同口径：单阶段查询失败只跳过该阶段名册，不让整个详情接口报错
+  const rosters = new Map<number, { entries: StageEntryDTO[]; rosterState: StageRosterState }>();
+  await Promise.all(
+    (stages.results ?? []).map(async (s) => {
+      try {
+        const [entries, rosterState] = await Promise.all([
+          listStageEntries(c.env.DB, s.id),
+          stageRosterState(c.env.DB, s.id),
+        ]);
+        rosters.set(s.id, { entries, rosterState });
+      } catch (e) {
+        console.error("stage roster failed", s.id, e);
+      }
+    }),
+  );
+
   const detail = {
     tournament: {
       id: t.id,
@@ -256,6 +276,8 @@ app.get("/:id", async (c) => {
       name: s.name,
       config: JSON.parse(s.config_json || "{}"),
       autofillHint: hints.get(s.id) ?? null,
+      entries: rosters.get(s.id)?.entries,
+      rosterState: rosters.get(s.id)?.rosterState,
     })),
     groups: groups.results.map((g) => ({
       id: g.id,
