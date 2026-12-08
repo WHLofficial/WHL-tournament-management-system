@@ -133,6 +133,22 @@ export interface MatchEventRow {
   created_at: string;
 }
 
+// ---------- 阶段名册（stage_entry，migrations/0043） ----------
+/** 名册行来源：第一阶段补齐 / 手动指定 / 区间取人 / 交叉对阵 / 上游晋级 / 存量回填 */
+export type EntrySource = "initial" | "manual" | "range" | "cross" | "promote" | "backfill";
+
+/** 一支队在一个阶段的报名视图（含队伍名，管理端与公开页共用） */
+export interface StageEntryDTO {
+  entryId: number;
+  teamId: number;
+  teamName: string;
+  seed: number;
+  entrySource: EntrySource;
+  status: "active" | "withdrawn";
+  groupId: number | null;
+  fromStageId: number | null;
+}
+
 // 同分决胜链的可用比较项（积分永远第一，种子位永远兜底）
 export type TiebreakerKey = "gd" | "gf" | "h2h";
 
