@@ -20,6 +20,7 @@ import { requirePermission, requirePwChanged } from "../middleware/auth";
 import teamsRoutes from "./admin/teams";
 import tournamentsRoutes from "./admin/tournaments";
 import scheduleRoutes from "./admin/schedule";
+import stageEntriesRoutes from "./admin/stageEntries";
 import scoringRoutes from "./admin/scoring";
 import computeRoutes from "./admin/compute";
 import accountsRoutes from "./admin/accounts";
@@ -43,6 +44,7 @@ app.use("*", requirePwChanged);
 app.route("/teams", teamsRoutes);
 app.route("/tournaments", tournamentsRoutes);
 app.route("/tournaments", scheduleRoutes);
+app.route("/tournaments", stageEntriesRoutes);
 app.route("/tournaments", kickoffRoutes);
 // 赛季级排期（S1）：总览 / 版本列表 / 基线归档；旧窗口接口仍挂在 /tournaments 下
 app.route("/seasons", kickoffSeasonRoutes);
