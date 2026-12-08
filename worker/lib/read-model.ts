@@ -102,6 +102,18 @@ export async function enqueueReadModelRebuild(env: Bindings, query: string): Pro
   await enqueueBackgroundJob(env.DB, "read-model", query);
 }
 
+/**
+ * 写路径的 best-effort 入队：写入已经成功，读模型是派生数据，
+ * 入队失败只记日志，不能把成功的写入变成 500。
+ */
+export async function enqueueReadModelRebuildSafe(env: Bindings, query: string): Promise<void> {
+  try {
+    await enqueueReadModelRebuild(env, query);
+  } catch (e) {
+    console.error("read-model enqueue failed:", e instanceof Error ? e.message : e);
+  }
+}
+
 /** 未命中：先入队重建，再回 503 让客户端重试。 */
 export async function readModelMiss(c: Context<AppEnv>, query: string): Promise<Response> {
   // 入队失败也不能把本应返回的 503 变成请求异常；读模型是派生数据。

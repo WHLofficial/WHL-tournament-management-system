@@ -14,6 +14,7 @@ import { metaSyncLog, syncPlayerMeta } from "../../lib/clubMeta";
 import { fetchClubSquads, syncRosters } from "../../lib/clubRoster";
 import { afterRosterSync } from "../../lib/injuryTriggers";
 import { rebuildPlayerHistory, runHistoryBackfill } from "../../lib/playerHistory";
+import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
 
 const app = new Hono<AppEnv>();
 
@@ -110,6 +111,10 @@ app.post("/sync-rosters", async (c) => {
         `[sync-player-meta] 意外失败：${e instanceof Error ? e.message : String(e)}`
       );
     }
+
+    // 名册是 toplists/stats 的输入（球员归属/姓名/号码）：同步落库后入队一次重建。
+    // best-effort：入队失败只记日志，同步响应照常 200。
+    await enqueueReadModelRebuildSafe(c.env, "rebuild=active&kinds=toplists,stats");
   }
   return c.json({ ok: true, ...summary });
 });

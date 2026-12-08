@@ -6,6 +6,7 @@ import { pushError, pushTeamToClub } from "../../lib/clubSync";
 import { BULK_MAX, NAME_MAX, parseBulkLine } from "../../lib/teamBulk";
 import { teamCodes, teamMembers } from "../../lib/authClient";
 import { listTeamInjuries } from "../../lib/injury";
+import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
 import { SQUAD_PLAYERS_SQL } from "../../lib/squad";
 
 const app = new Hono<AppEnv>();
@@ -193,6 +194,8 @@ app.patch("/:id", async (c) => {
   } catch {
     return c.json({ message: "同名球队已存在" }, 409);
   }
+  // 队名会进 toplists/stats 的展示口径：改名成功后入队一次全局重建。
+  await enqueueReadModelRebuildSafe(c.env, "rebuild=active&kinds=toplists,stats");
   return c.json({ ok: true });
 });
 
@@ -240,6 +243,7 @@ app.put("/:id/logo", async (c) => {
   if (!res.ok) return c.json({ message: res.message }, res.status);
   await c.env.DB.prepare("UPDATE team SET logo_key = ? WHERE id = ?").bind(res.key, id).run();
   await deleteImage(c, team.logo_key);
+  await enqueueReadModelRebuildSafe(c.env, "rebuild=active&kinds=toplists,stats");
   return c.json({ logoUrl: mediaUrl(res.key) });
 });
 
@@ -252,6 +256,7 @@ app.delete("/:id/logo", async (c) => {
   if (!team) return c.json({ message: "球队不存在" }, 404);
   await c.env.DB.prepare("UPDATE team SET logo_key = NULL WHERE id = ?").bind(id).run();
   await deleteImage(c, team.logo_key);
+  await enqueueReadModelRebuildSafe(c.env, "rebuild=active&kinds=toplists,stats");
   return c.json({ ok: true });
 });
 

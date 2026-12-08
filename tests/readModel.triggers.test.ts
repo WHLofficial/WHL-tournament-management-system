@@ -3,7 +3,7 @@
 // 也不为读模型挂 waitUntil——重建由 JobRunnerDO 的 alarm 消费（Free CPU 预算）。
 // 终场仍有缓存 purge 的 waitUntil（out of scope），所以 finish 用例不断言 waitUntil 未被调用，
 // 只断言 DO 没被调用 + 队列里恰好一行。
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import { applyMigrations, createTestD1, createTestKV, insertPlayer, sqlAll, sqlGet } from "./d1";
@@ -138,6 +138,17 @@ function insertFinishedEvent(sqlite: DatabaseSync): number {
     )
     .run(800, 500, 1, "goal", 12);
   return sqlGet<{ id: number }>(sqlite, "SELECT id FROM match_event WHERE match_id = 800")!.id;
+}
+
+// 已完赛场上补一条伤病事件：登记路由只认已存在的事件，事件本身不经过 scoring POST
+// （POST 会顺带入队 toplists/stats/report，干扰断言）。
+function insertInjuryEvent(sqlite: DatabaseSync): number {
+  sqlite
+    .prepare(
+      "INSERT INTO match_event (match_id, entry_id, player_id, type, minute, created_by) VALUES (800, 500, 1, 'injury_minor', 30, 1)"
+    )
+    .run();
+  return sqlGet<{ id: number }>(sqlite, "SELECT MAX(id) AS id FROM match_event")!.id;
 }
 
 // flakyEnv：第 N 次 batch 调用抛错（与 tests/rebuild.selfheal.test.ts 同一手法）。
@@ -364,5 +375,148 @@ describe("读模型触发：已完赛场事件修正", () => {
     expect((await res.json()).message).toBe("比赛还没开打，开赛后才能录事件");
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([]);
+  });
+});
+
+describe("读模型触发：伤病/名单/球队", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // 伤病变更只影响 toplists（伤病状态会进球员榜单的展示口径），
+  // 且只有挂靠的比赛已完赛才入队——live/pending 的伤停不进读模型。
+  const injurySetup = async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayers(sqlite);
+    const compute = stubCompute(env);
+    await finish(env, 800, { scoreHome: 2, scoreAway: 1 });
+    const eventId = insertInjuryEvent(sqlite);
+    return { env, sqlite, compute, eventId };
+  };
+
+  const createInjury = async (env: Env, eventId: number): Promise<void> => {
+    const res = await post(env, "/api/admin/injuries", { eventId });
+    expect(res.status).toBe(200);
+  };
+
+  it("伤病登记 POST 入队 rebuild=toplists&tid=7，请求路径不调用 DO/waitUntil", async () => {
+    const { env, sqlite, compute, eventId } = await injurySetup();
+    clearJobs(sqlite);
+
+    const ctx = execCtx();
+    const res = await post(env, "/api/admin/injuries", { eventId }, ctx);
+    expect(res.status).toBe(200);
+    expect((await res.json()).ok).toBe(true);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists&tid=7", status: "pending" },
+    ]);
+  });
+
+  it("伤病 DELETE 先解析再删除，成功入队 rebuild=toplists&tid=7", async () => {
+    const { env, sqlite, compute, eventId } = await injurySetup();
+    await createInjury(env, eventId);
+    const injuryId = sqlGet<{ id: number }>(sqlite, "SELECT id FROM injury WHERE event_id = ?", eventId)!.id;
+    clearJobs(sqlite);
+
+    const ctx = execCtx();
+    const res = await request(env, `/api/admin/injuries/${injuryId}`, { method: "DELETE", headers: AUTH }, ctx);
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists&tid=7", status: "pending" },
+    ]);
+    expect(sqlGet(sqlite, "SELECT id FROM injury WHERE id = ?", injuryId)).toBeUndefined();
+  });
+
+  it("伤愈 heal 成功入队 rebuild=toplists&tid=7", async () => {
+    const { env, sqlite, compute, eventId } = await injurySetup();
+    await createInjury(env, eventId);
+    const injuryId = sqlGet<{ id: number }>(sqlite, "SELECT id FROM injury WHERE event_id = ?", eventId)!.id;
+    clearJobs(sqlite);
+
+    const ctx = execCtx();
+    const res = await post(env, `/api/admin/injuries/${injuryId}/heal`, {}, ctx);
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=toplists&tid=7", status: "pending" },
+    ]);
+  });
+
+  it("名单同步成功入队 rebuild=active&kinds=toplists,stats", async () => {
+    const { env, sqlite } = freshEnv();
+    const compute = stubCompute(env);
+    env.CLUB_API_BASE = "https://club.example.com";
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          JSON.stringify({
+            squads: [
+              { clubId: 10, clubName: "甲队", players: [{ fcId: 239085, name: "哈兰德", number: "9" }] },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+
+    const ctx = execCtx();
+    const res = await request(env, "/api/admin/sync-rosters", { method: "POST", headers: AUTH }, ctx);
+    expect(res.status).toBe(200);
+    expect((await res.json()).ok).toBe(true);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=active&kinds=toplists,stats", status: "pending" },
+    ]);
+  });
+
+  it("球队改名 PATCH 成功入队 rebuild=active&kinds=toplists,stats", async () => {
+    const { env, sqlite } = freshEnv();
+    const compute = stubCompute(env);
+
+    const ctx = execCtx();
+    const res = await request(
+      env,
+      "/api/admin/teams/10",
+      { method: "PATCH", headers: AUTH, body: JSON.stringify({ name: "甲队改名" }) },
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect(sqlGet<{ name: string }>(sqlite, "SELECT name FROM team WHERE id = 10")).toEqual({
+      name: "甲队改名",
+    });
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=active&kinds=toplists,stats", status: "pending" },
+    ]);
+  });
+
+  it("入队失败不影响球队改名：仍 200、无 job、console.error 一次", async () => {
+    const { env, sqlite } = freshEnv();
+    stubCompute(env);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await request(failingEnqueueEnv(env), "/api/admin/teams/10", {
+        method: "PATCH",
+        headers: AUTH,
+        body: JSON.stringify({ name: "甲队改名" }),
+      });
+      expect(res.status).toBe(200);
+      // 改名本身照常落库：只有读模型入队失败
+      expect(sqlGet<{ name: string }>(sqlite, "SELECT name FROM team WHERE id = 10")).toEqual({
+        name: "甲队改名",
+      });
+      expect(jobs(sqlite)).toEqual([]);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy).toHaveBeenCalledWith("read-model enqueue failed:", "模拟入队失败");
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

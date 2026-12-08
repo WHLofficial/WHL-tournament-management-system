@@ -5,7 +5,7 @@
 //   auto   = 服务端按「同赛季 + 开球日落在 [D+1, D+N]（D < day < R，R=D+N+1）」展开；
 //   manual = 手勾（跨赛事/补录），不自动增删。
 import { Hono } from "hono";
-import type { AppEnv } from "../../env";
+import type { AppEnv, Bindings } from "../../env";
 import { auditStmt } from "../../lib/audit";
 import {
   listAllInjuries,
@@ -33,6 +33,7 @@ import {
   drawInjuryWithRandomSource,
   type RandomSourceEnv,
 } from "../../lib/randomSource";
+import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
 import {
   INJURY_CATALOG_VERSION,
   INJURY_HARD_MAX_OUT_DAYS,
@@ -87,6 +88,49 @@ async function loadInjuryEvent(
     )
     .bind(eventId)
     .first<InjuryEventRef>();
+}
+
+/** 挂靠比赛已完赛才返回赛事 id：live/pending 的伤停不进读模型（与事件触发同一口径）。 */
+async function tournamentIdOfFinishedMatch(
+  db: D1Database,
+  matchId: number
+): Promise<number | null> {
+  const row = await db
+    .prepare(
+      `SELECT s.tournament_id AS tid
+       FROM match m JOIN stage s ON s.id = m.stage_id
+       WHERE m.id = ? AND m.status = 'finished'`
+    )
+    .bind(matchId)
+    .first<{ tid: number }>();
+  return row?.tid ?? null;
+}
+
+/** heal/unheal 的登记在变更前还有效：先取挂靠比赛，变更后再解析赛事。 */
+async function loadInjuryMatchId(db: D1Database, injuryId: number): Promise<number | null> {
+  const row = await db
+    .prepare(
+      `SELECT me.match_id AS mid FROM injury i
+       JOIN match_event me ON me.id = i.event_id WHERE i.id = ?`
+    )
+    .bind(injuryId)
+    .first<{ mid: number }>();
+  return row?.mid ?? null;
+}
+
+/**
+ * 伤停变更后的读模型触发：只有挂靠比赛已完赛才入队 toplists。
+ * 入队失败只记日志（safe helper），不改变已经成功的写入响应。
+ */
+async function enqueueInjuryReadModels(
+  env: Bindings,
+  db: D1Database,
+  matchId: number | null
+): Promise<void> {
+  if (matchId == null) return;
+  const tid = await tournamentIdOfFinishedMatch(db, matchId);
+  if (tid != null)
+    await enqueueReadModelRebuildSafe(env, `rebuild=toplists&tid=${tid}`);
 }
 
 /** 手勾模式的日历信息：只做「尽量算」，解析不到就留空（不阻断保存）。 */
@@ -566,6 +610,8 @@ app.post("/", async (c) => {
   }
   const misses = id ? await listInjuryMissesById(c.env.DB, id) : [];
   const snapshot = id ? await loadInjuryLifecycleSnapshot(c.env.DB, id) : null;
+  // 登记写入成功（含自动展开的首轮快照）后才入队；batch 抛错不会走到这里。
+  await enqueueInjuryReadModels(c.env, c.env.DB, ev.match_id);
   return c.json({
     ok: true,
     id,
@@ -832,6 +878,7 @@ app.put("/:id", async (c) => {
       { clearPause: explicitAuto, actorUserId: c.get("user")!.id }
     );
     if (!outcome.ok) console.warn("injury_update_recalc_failed", id, outcome.code);
+    await enqueueInjuryReadModels(c.env, c.env.DB, row.match_id);
     const misses = await listInjuryMissesById(c.env.DB, id);
     const snapshot = await loadInjuryLifecycleSnapshot(c.env.DB, id);
     return c.json({
@@ -914,6 +961,7 @@ app.put("/:id", async (c) => {
     );
   }
   await c.env.DB.batch(batch);
+  await enqueueInjuryReadModels(c.env, c.env.DB, row.match_id);
   const misses = await listInjuryMissesById(c.env.DB, id);
   const snapshot = await loadInjuryLifecycleSnapshot(c.env.DB, id);
   return c.json({
@@ -1071,12 +1119,14 @@ app.post("/:id/heal", async (c) => {
   const note = typeof body?.note === "string" ? body.note.trim() || undefined : undefined;
   if (note && note.length > 200) return c.json({ message: "备注最多 200 字" }, 400);
 
+  const matchId = await loadInjuryMatchId(c.env.DB, id);
   const outcome = await healInjury(c.env.DB, id, new Date().toISOString(), {
     note,
     actorUserId: c.get("user")!.id,
   });
   if (!outcome.ok)
     return c.json({ message: outcome.message, code: outcome.code }, outcome.code === "injury_not_found" ? 404 : 409);
+  await enqueueInjuryReadModels(c.env, c.env.DB, matchId);
   return c.json(outcome, 200);
 });
 
@@ -1085,11 +1135,13 @@ app.post("/:id/unheal", async (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isInteger(id) || id <= 0) return c.json({ message: "登记 ID 不合法" }, 400);
 
+  const matchId = await loadInjuryMatchId(c.env.DB, id);
   const outcome = await unhealInjury(c.env.DB, id, new Date().toISOString(), {
     actorUserId: c.get("user")!.id,
   });
   if (!outcome.ok)
     return c.json({ message: outcome.message, code: outcome.code }, outcome.code === "injury_not_found" ? 404 : 409);
+  await enqueueInjuryReadModels(c.env, c.env.DB, matchId);
   return c.json(outcome, 200);
 });
 
@@ -1103,6 +1155,8 @@ app.delete("/:id", async (c) => {
     .bind(id)
     .first<{ id: number; event_id: number; player_id: number | null; match_id: number }>();
   if (!row) return c.json({ message: "登记不存在" }, 404);
+  // tid 必须在删除前解析：删除后 injury→event 的挂靠链就断了。
+  const tid = await tournamentIdOfFinishedMatch(c.env.DB, row.match_id);
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM injury WHERE id = ?").bind(id),
     auditStmt(c.env.DB, c.get("user")!.id, "injury_delete", row.match_id, {
@@ -1111,6 +1165,8 @@ app.delete("/:id", async (c) => {
       playerId: row.player_id,
     }),
   ]);
+  if (tid != null)
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true });
 });
 
