@@ -22,6 +22,7 @@ import {
   type AutoFillSkipReason,
   type RebuildSource,
 } from "../../lib/rebuild-guard";
+import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
 import {
   claimScheduleJob,
   createOrReuseScheduleJob,
@@ -739,7 +740,11 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
     // 伤停触发（spec 2026-12-05 §9.1 #3）：删除前快照实体，提交后同请求重算；
     // 快照/重算失败只记日志，不回滚赛程（§9.4）。
     const injurySnapshot = await snapshotStageEntities(env.DB, stageId);
-    await writeAndRebuild(env.DB, tid, stageId, "generate", stmts);
+    // 赛程生成成功后异步重建该赛事的 toplists/stats；守卫失败（后续步骤已降级）就不排。
+    const followUpOk = await writeAndRebuild(env.DB, tid, stageId, "generate", stmts);
+    if (followUpOk) {
+      await enqueueReadModelRebuildSafe(env, `rebuild=toplists,stats&tid=${tid}`);
+    }
     await recalcInjuriesForStage(env.DB, stageId, "schedule_generate", injurySnapshot, {
       actorUserId: c.get("user")!.id,
     });
@@ -750,7 +755,10 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
   }
 
   const injurySnapshot = await snapshotStageEntities(env.DB, stageId);
-  await writeAndRebuild(env.DB, tid, stageId, "generate", stmts);
+  const followUpOk = await writeAndRebuild(env.DB, tid, stageId, "generate", stmts);
+  if (followUpOk) {
+    await enqueueReadModelRebuildSafe(env, `rebuild=toplists,stats&tid=${tid}`);
+  }
   await recalcInjuriesForStage(env.DB, stageId, "schedule_generate", injurySnapshot, {
     actorUserId: c.get("user")!.id,
   });
@@ -852,7 +860,7 @@ async function preflightGenerateDouble(
 // 任务执行器（spec §6.3）：claim → 重新预检 → 生成 → 失败只标记（旧赛程保留）/
 // 成功与场次写入同批提交完成标记。放在本文件以复用 loadStage/takeRangePool/writeAndRebuild，
 // 避免循环依赖。任何异常 failScheduleJob + 记日志，不抛出到请求链（waitUntil 无接收方）。
-async function runScheduleJob(env: { DB: D1Database }, jobId: number): Promise<void> {
+async function runScheduleJob(env: AppEnv["Bindings"], jobId: number): Promise<void> {
   try {
     // 1) 抢任务：changes=0 说明已被别的执行器领走
     if (!(await claimScheduleJob(env.DB, jobId))) return;
@@ -945,7 +953,11 @@ async function runScheduleJob(env: { DB: D1Database }, jobId: number): Promise<v
       );
     }
     stmts.push(scheduleJobDoneStmt(env.DB, jobId, JSON.stringify(result)));
-    await writeAndRebuild(env.DB, job.tid, job.stageId, "generate", stmts);
+    // 双循环生成成功后同样异步重建 toplists/stats（失败只记日志，任务仍算完成）
+    const followUpOk = await writeAndRebuild(env.DB, job.tid, job.stageId, "generate", stmts);
+    if (followUpOk) {
+      await enqueueReadModelRebuildSafe(env, `rebuild=toplists,stats&tid=${job.tid}`);
+    }
   } catch (e) {
     // 7) 任何异常：任务标失败 + 记日志，不抛出
     await failScheduleJob(

@@ -13,7 +13,7 @@ import { defaultCrossTemplate } from "../../lib/seeding";
 import { TOURNAMENT_SQUAD_PLAYERS_SQL } from "../../lib/squad";
 import { pushError, pushTeamToClub } from "../../lib/clubSync";
 import { BULK_MAX, parseBulkLine } from "../../lib/teamBulk";
-import { rebuildStandingsReadModel } from "../../lib/read-model";
+import { enqueueReadModelRebuildSafe, rebuildStandingsReadModel } from "../../lib/read-model";
 import {
   getTiebreakers,
   normalizeTiebreakers,
@@ -390,6 +390,8 @@ app.post("/:id/rebuild-standings", async (c) => {
   await c.env.DB.batch([
     auditStmt(c.env.DB, c.get("user")!.id, "standings_rebuild", id, detail, "tournament"),
   ]);
+  // 手动重算已经把积分榜写回 D1；再排一次全量重建，让 toplists/stats 也跟上。
+  await enqueueReadModelRebuildSafe(c.env, `rebuild=all&tid=${id}`);
   return c.json({ ok: true, statements: stmts.length, cleared });
 });
 
@@ -412,6 +414,8 @@ app.patch("/:id", async (c) => {
     await c.env.DB.prepare("UPDATE tournament SET name = ? WHERE id = ?")
       .bind(name, id)
       .run();
+    // 赛事名变更后异步重建该赛事的 toplists/stats（best-effort，不影响本次响应）
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists,stats&tid=${id}`);
   }
   if (body?.description !== undefined) {
     await c.env.DB.prepare(
@@ -828,6 +832,7 @@ app.post("/:id/entries", async (c) => {
     ).bind(id, teamId, seedRow!.next),
     c.env.DB.prepare(INITIAL_ROSTER_SQL).bind(id, teamId),
   ]);
+  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists,stats&tid=${id}`);
   return c.json({ ok: true }, 201);
 });
 
@@ -919,6 +924,9 @@ app.post("/:id/entries/bulk", async (c) => {
     created.push(p.id);
   }
   if (entryStmts.length > 0) await c.env.DB.batch(entryStmts);
+  if (created.length > 0) {
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists,stats&tid=${id}`);
+  }
 
   // 新建的队推给俱乐部平台建档（并行；失败只回报，不回滚已建的队与报名）
   const pushed = await Promise.all(
@@ -957,9 +965,12 @@ app.delete("/:id/entries/:entryId", async (c) => {
   if (ref) {
     return c.json({ message: "该球队已有比赛记录，不能移除" }, 409);
   }
-  await c.env.DB.prepare("DELETE FROM entry WHERE id = ? AND tournament_id = ?")
+  const removed = await c.env.DB.prepare("DELETE FROM entry WHERE id = ? AND tournament_id = ?")
     .bind(entryId, id)
     .run();
+  if ((removed.meta.changes ?? 0) > 0) {
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists,stats&tid=${id}`);
+  }
   return c.json({ ok: true });
 });
 
