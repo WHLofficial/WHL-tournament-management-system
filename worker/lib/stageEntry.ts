@@ -54,22 +54,27 @@ export async function listStageEntries(db: D1Database, stageId: number): Promise
   }));
 }
 
-// 名册健康度：空 → 第一阶段缺报名队 → 场次引用名册外 entry → ok（按此顺序判定）。
+// 名册健康度：空 → 首阶段（同赛事没有更早阶段）缺报名队 → 场次引用名册外 entry → ok。
+// 首阶段不能写死 sort_order = 1：未开打的阶段可被删除且不重排 sort_order。
 export async function stageRosterState(
   db: D1Database,
   stageId: number,
 ): Promise<StageRosterState> {
   const head = await db
     .prepare(
-      `SELECT s.tournament_id, s.sort_order,
-              (SELECT COUNT(*) FROM stage_entry se WHERE se.stage_id = s.id) AS roster_count
+      `SELECT s.tournament_id,
+              (SELECT COUNT(*) FROM stage_entry se WHERE se.stage_id = s.id) AS roster_count,
+              NOT EXISTS (
+                SELECT 1 FROM stage s2
+                WHERE s2.tournament_id = s.tournament_id AND s2.sort_order < s.sort_order
+              ) AS is_first
        FROM stage s WHERE s.id = ?`,
     )
     .bind(stageId)
-    .first<{ tournament_id: number; sort_order: number; roster_count: number }>();
+    .first<{ tournament_id: number; roster_count: number; is_first: number }>();
   if (!head || head.roster_count === 0) return "empty";
 
-  if (head.sort_order === 1) {
+  if (head.is_first === 1) {
     const missing = await db
       .prepare(
         `SELECT 1 AS found FROM entry e
@@ -108,7 +113,8 @@ export async function stageRosterState(
   return "ok";
 }
 
-// 补第一阶段的 initial 名册：幂等，返回新插入行数（已齐全时 0）。
+// 补首阶段的 initial 名册：幂等，返回新插入行数（已齐全时 0）。
+// group_id 与 0043 回填 1 的 group 子查询一致；tournamentId 用于校验阶段归属。
 export async function ensureInitialStageEntries(
   db: D1Database,
   tournamentId: number,
@@ -116,9 +122,12 @@ export async function ensureInitialStageEntries(
 ): Promise<number> {
   const r = await db
     .prepare(
-      `INSERT OR IGNORE INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status)
-       SELECT e.tournament_id, ?2, e.id, 'initial', e.seed, 'active'
-       FROM entry e WHERE e.tournament_id = ?1`,
+      `INSERT OR IGNORE INTO stage_entry (tournament_id, stage_id, entry_id, group_id, entry_source, seed, status)
+       SELECT s.tournament_id, s.id, e.id,
+              (SELECT g.id FROM "group" g WHERE g.stage_id = s.id AND g.id = e.group_id),
+              'initial', e.seed, 'active'
+       FROM stage s JOIN entry e ON e.tournament_id = s.tournament_id
+       WHERE s.id = ?2 AND s.tournament_id = ?1`,
     )
     .bind(tournamentId, stageId)
     .run();

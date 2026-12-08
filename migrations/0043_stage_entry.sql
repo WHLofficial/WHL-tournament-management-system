@@ -19,14 +19,20 @@ CREATE INDEX IF NOT EXISTS idx_stage_entry_stage ON stage_entry(stage_id, status
 CREATE INDEX IF NOT EXISTS idx_stage_entry_entry ON stage_entry(entry_id);
 CREATE INDEX IF NOT EXISTS idx_stage_entry_tournament ON stage_entry(tournament_id);
 
--- 回填 1：第一阶段补全部报名队（match 里只有实际打过的队，bye/未用队会漏）
--- 先做这步，再让 match 回填 OR IGNORE 跳过已有行，第一阶段的行才是 initial 而不是 backfill。
+-- 回填 1：首阶段补全部报名队（match 里只有实际打过的队，bye/未用队会漏）。
+-- 首阶段按「同赛事没有更早阶段」判定，不能写死 sort_order = 1：未开打的阶段可被删除且
+-- 删除时不重排 sort_order，原第一阶段删掉后最早幸存阶段的 sort_order 可能不是 1。
+-- 先做这步，再让 match 回填 OR IGNORE 跳过已有行，首阶段的行才是 initial 而不是 backfill。
 INSERT OR IGNORE INTO stage_entry (tournament_id, stage_id, entry_id, group_id, entry_source, seed, status)
 SELECT e.tournament_id, s.id, e.id,
        (SELECT g.id FROM "group" g WHERE g.stage_id = s.id AND g.id = e.group_id),
        'initial', e.seed, 'active'
 FROM entry e JOIN stage s ON s.tournament_id = e.tournament_id
-WHERE s.sort_order = 1;
+WHERE NOT EXISTS (
+  SELECT 1 FROM stage s2
+  WHERE s2.tournament_id = s.tournament_id
+    AND s2.sort_order < s.sort_order
+);
 
 -- 回填 2：每个阶段已出现在 match 里的 entry（含 bye/未打的空位不补）
 INSERT OR IGNORE INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status)
@@ -50,9 +56,12 @@ WHERE group_id IS NULL
     WHERE e.id = stage_entry.entry_id AND g.stage_id = stage_entry.stage_id
   );
 
--- 回填 4：历史 source.entries（旧「手动编排」死配置）转 manual
+-- 回填 4：历史 source.entries（旧「手动编排」死配置）转 manual。
+-- 脏数据容错：config_json 不是合法 JSON 时视为空配置；只插本赛事真实存在的报名，
+-- 不存在的 / 别的赛事的 id 直接跳过（否则整条迁移会因外键失败而中止）。
 INSERT OR IGNORE INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status)
-SELECT s.tournament_id, s.id, CAST(je.value AS INTEGER), 'manual', 0, 'active'
-FROM stage s, json_each(json_extract(s.config_json, '$.source.entries')) je
-WHERE json_extract(s.config_json, '$.source.entries') IS NOT NULL
-  AND CAST(je.value AS INTEGER) > 0;
+SELECT s.tournament_id, s.id, e.id, 'manual', 0, 'active'
+FROM stage s
+JOIN json_each(CASE WHEN json_valid(s.config_json) THEN json_extract(s.config_json, '$.source.entries') END) je
+JOIN entry e ON e.id = CAST(je.value AS INTEGER) AND e.tournament_id = s.tournament_id
+WHERE CAST(je.value AS INTEGER) > 0;

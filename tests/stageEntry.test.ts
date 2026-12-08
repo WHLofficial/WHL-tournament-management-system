@@ -29,18 +29,23 @@ function runStageEntryMigration(sqlite: DatabaseSync): void {
   sqlite.exec(readFileSync(dir + MIGRATION, "utf8"));
 }
 
-// 夹具：赛事 7 —— 阶段 70（第一阶段 round_robin）、71（分组阶段，group 110）、
-// 72（历史 source.entries）、73（空阶段）；报名 500-503 = 队 10-13（seed 1-4），
-// 502 挂在阶段 71 的 group 110；阶段 70 场次 800（500 vs 501），阶段 71 场次 810（502 vs 503）。
-function legacyDb(): DatabaseSync {
+function freshSqlite(): DatabaseSync {
   const sqlite = new DatabaseSync(":memory:");
   applyUpToStageEntry(sqlite);
-  const iso = "2026-01-01T00:00:00Z";
   sqlite
     .prepare(
       "INSERT INTO user (id, name, email, password_hash, role, locked, must_change_pw) VALUES (1, '管理员', '', 'x', 'admin', 0, 0)",
     )
     .run();
+  return sqlite;
+}
+
+// 夹具：赛事 7 —— 阶段 70（第一阶段 round_robin）、71（分组阶段，group 110）、
+// 72（历史 source.entries）、73（空阶段）；报名 500-503 = 队 10-13（seed 1-4），
+// 502 挂在阶段 71 的 group 110；阶段 70 场次 800（500 vs 501），阶段 71 场次 810（502 vs 503）。
+function legacyDb(): DatabaseSync {
+  const sqlite = freshSqlite();
+  const iso = "2026-01-01T00:00:00Z";
   sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (10, 1, '红队', ?)").run(iso);
   sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (11, 1, '蓝队', ?)").run(iso);
   sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (12, 1, '绿队', ?)").run(iso);
@@ -77,10 +82,105 @@ function legacyDb(): DatabaseSync {
   return sqlite;
 }
 
-function migratedDb(): { sqlite: DatabaseSync; db: D1Database } {
-  const sqlite = legacyDb();
+// 夹具：赛事 10 —— 原第一阶段已被删，最早幸存阶段 sort_order=2（没有 sort_order=1 的阶段）；
+// 报名 600-602 = 队 30-32（seed 1-3），600/601 已在阶段 100 的场次 900 打过。
+function noSortOneDb(): DatabaseSync {
+  const sqlite = freshSqlite();
+  sqlite.prepare("INSERT INTO team (id, org_id, name) VALUES (30, 1, '甲队')").run();
+  sqlite.prepare("INSERT INTO team (id, org_id, name) VALUES (31, 1, '乙队')").run();
+  sqlite.prepare("INSERT INTO team (id, org_id, name) VALUES (32, 1, '丙队')").run();
+  sqlite
+    .prepare(
+      "INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (10, 1, '残阵赛', 'round_robin', 'running', 1)",
+    )
+    .run();
+  sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (100, 10, 'round_robin', 2)").run();
+  sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (600, 10, 30, 1)").run();
+  sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (601, 10, 31, 2)").run();
+  sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (602, 10, 32, 3)").run();
+  sqlite
+    .prepare(
+      "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status) VALUES (900, 100, 1, 1, 600, 601, 'pending')",
+    )
+    .run();
+  return sqlite;
+}
+
+// 夹具：赛事 11 —— 首阶段本身就是分组阶段（kind='group'），group 120 挂在首阶段；
+// 报名 700（seed 1，group 120）、701（seed 2）= 队 40/41。
+function groupFirstStageDb(): DatabaseSync {
+  const sqlite = freshSqlite();
+  sqlite.prepare("INSERT INTO team (id, org_id, name) VALUES (40, 1, '丁队')").run();
+  sqlite.prepare("INSERT INTO team (id, org_id, name) VALUES (41, 1, '戊队')").run();
+  sqlite
+    .prepare(
+      "INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (11, 1, '分组赛', 'group_knockout', 'running', 1)",
+    )
+    .run();
+  sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (111, 11, 'group', 1)").run();
+  sqlite.prepare("INSERT INTO \"group\" (id, stage_id, name, sort_order) VALUES (120, 111, 'A', 1)").run();
+  sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed, group_id) VALUES (700, 11, 40, 1, 120)").run();
+  sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (701, 11, 41, 2)").run();
+  return sqlite;
+}
+
+// 夹具：赛事 9 —— 阶段 89（首阶段）、90（source.entries=[1,999]）、
+// 92（source.entries 指向赛事 12 的报名 2）。报名 1 属于赛事 9（队 20），
+// 报名 2 属于赛事 12（队 21），999 不存在。
+function dirtyBackfillDb(): DatabaseSync {
+  const sqlite = freshSqlite();
+  sqlite.prepare("INSERT INTO team (id, org_id, name) VALUES (20, 1, '己队')").run();
+  sqlite.prepare("INSERT INTO team (id, org_id, name) VALUES (21, 1, '庚队')").run();
+  sqlite
+    .prepare(
+      "INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (9, 1, '脏数据赛', 'single_elim', 'running', 1)",
+    )
+    .run();
+  sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (89, 9, 'elim', 1)").run();
+  sqlite
+    .prepare(
+      "INSERT INTO stage (id, tournament_id, kind, sort_order, config_json) VALUES (90, 9, 'elim', 2, '{\"source\":{\"entries\":[1,999]}}')",
+    )
+    .run();
+  sqlite
+    .prepare(
+      "INSERT INTO stage (id, tournament_id, kind, sort_order, config_json) VALUES (92, 9, 'elim', 4, '{\"source\":{\"entries\":[2]}}')",
+    )
+    .run();
+  sqlite
+    .prepare(
+      "INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (12, 1, '邻赛', 'single_elim', 'running', 1)",
+    )
+    .run();
+  sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (1, 9, 20, 1)").run();
+  sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (2, 12, 21, 1)").run();
+  return sqlite;
+}
+
+// 夹具：赛事 13 —— 阶段 130（首阶段）、131（config_json 不是合法 JSON）。
+function invalidJsonConfigDb(): DatabaseSync {
+  const sqlite = freshSqlite();
+  sqlite.prepare("INSERT INTO team (id, org_id, name) VALUES (22, 1, '辛队')").run();
+  sqlite
+    .prepare(
+      "INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (13, 1, '坏配置赛', 'single_elim', 'running', 1)",
+    )
+    .run();
+  sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (130, 13, 'elim', 1)").run();
+  sqlite
+    .prepare("INSERT INTO stage (id, tournament_id, kind, sort_order, config_json) VALUES (131, 13, 'elim', 2, 'not json')")
+    .run();
+  sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (3, 13, 22, 1)").run();
+  return sqlite;
+}
+
+function migratedFrom(sqlite: DatabaseSync): { sqlite: DatabaseSync; db: D1Database } {
   runStageEntryMigration(sqlite);
   return { sqlite, db: createTestD1(sqlite) };
+}
+
+function migratedDb(): { sqlite: DatabaseSync; db: D1Database } {
+  return migratedFrom(legacyDb());
 }
 
 type RosterRow = {
@@ -138,6 +238,77 @@ describe("0043 stage_entry 回填", () => {
   });
 });
 
+describe("0043 回填 4 脏数据容错", () => {
+  it("source.entries 里不存在或别的赛事的 id 跳过，只插同赛事合法 id", () => {
+    const { sqlite } = migratedFrom(dirtyBackfillDb());
+    const rows = sqlAll<RosterRow>(
+      sqlite,
+      "SELECT entry_id, entry_source, seed, status, group_id FROM stage_entry WHERE stage_id = 90",
+    );
+    expect(rows).toEqual([{ entry_id: 1, entry_source: "manual", seed: 0, status: "active", group_id: null }]);
+    // 92 的 [2] 指向赛事 12 的报名，不能算赛事 9 的 manual 行。
+    expect(sqlAll<Record<string, unknown>>(sqlite, "SELECT 1 AS one FROM stage_entry WHERE stage_id = 92")).toEqual([]);
+  });
+
+  it("config_json 不是合法 JSON 时迁移不抛错，也不产生 manual 行", () => {
+    const { sqlite } = migratedFrom(invalidJsonConfigDb());
+    expect(sqlAll<Record<string, unknown>>(sqlite, "SELECT 1 AS one FROM stage_entry WHERE stage_id = 131")).toEqual([]);
+    // 迁移整体跑完：首阶段的 initial 回填照常。
+    expect(
+      sqlAll<Record<string, unknown>>(
+        sqlite,
+        "SELECT 1 AS one FROM stage_entry WHERE stage_id = 130 AND entry_source = 'initial'",
+      ),
+    ).toHaveLength(1);
+  });
+});
+
+describe("首阶段判定（同赛事没有更早阶段）", () => {
+  it("没有 sort_order=1 时，最早幸存阶段仍补全全部报名队", () => {
+    const { sqlite } = migratedFrom(noSortOneDb());
+    const rows = sqlAll<RosterRow>(
+      sqlite,
+      "SELECT entry_id, entry_source, seed, status, group_id FROM stage_entry WHERE stage_id = 100 ORDER BY seed",
+    );
+    expect(rows).toEqual([
+      { entry_id: 600, entry_source: "initial", seed: 1, status: "active", group_id: null },
+      { entry_id: 601, entry_source: "initial", seed: 2, status: "active", group_id: null },
+      { entry_id: 602, entry_source: "initial", seed: 3, status: "active", group_id: null },
+    ]);
+  });
+
+  it("最早幸存阶段丢了一行时 stageRosterState 报 missing_initial", async () => {
+    const { sqlite, db } = migratedFrom(noSortOneDb());
+    sqlite.prepare("DELETE FROM stage_entry WHERE stage_id = 100 AND entry_id = 602").run();
+    expect(await stageRosterState(db, 100)).toBe("missing_initial");
+  });
+});
+
+describe("分组首阶段", () => {
+  it("首阶段是 group 时 initial 行带上本阶段的 group_id", async () => {
+    const { sqlite, db } = migratedFrom(groupFirstStageDb());
+    const rows = sqlAll<RosterRow>(
+      sqlite,
+      "SELECT entry_id, entry_source, seed, status, group_id FROM stage_entry WHERE stage_id = 111 ORDER BY seed",
+    );
+    expect(rows).toEqual([
+      { entry_id: 700, entry_source: "initial", seed: 1, status: "active", group_id: 120 },
+      { entry_id: 701, entry_source: "initial", seed: 2, status: "active", group_id: null },
+    ]);
+    const dtos = await listStageEntries(db, 111);
+    expect(dtos.map((d) => d.groupId)).toEqual([120, null]);
+    // ensureInitialStageEntries 补行也要带上 group_id。
+    sqlite.prepare("DELETE FROM stage_entry WHERE stage_id = 111 AND entry_id = 700").run();
+    expect(await ensureInitialStageEntries(db, 11, 111)).toBe(1);
+    expect(
+      sqlGet<{ group_id: number | null }>(
+        sqlite,
+        "SELECT group_id FROM stage_entry WHERE stage_id = 111 AND entry_id = 700",
+      ),
+    ).toEqual({ group_id: 120 });
+  });
+});
+
 describe("stageEntry 读取层", () => {
   it("listStageEntries 返回队伍名、按 seed 升序", async () => {
     const { db } = migratedDb();
@@ -190,6 +361,18 @@ describe("stageEntry 读取层", () => {
       .run();
     sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (599, 8, 10, 1)").run();
     sqlite.prepare("UPDATE match SET home_entry_id = 599 WHERE id = 800").run();
+    expect(await stageRosterState(db, 70)).toBe("matches_outside_roster");
+  });
+
+  it("场次客队引用了名册外的 entry → matches_outside_roster", async () => {
+    const { sqlite, db } = migratedDb();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (8, 1, '邀请赛', 'round_robin', 'running', 1)",
+      )
+      .run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (599, 8, 10, 1)").run();
+    sqlite.prepare("UPDATE match SET away_entry_id = 599 WHERE id = 800").run();
     expect(await stageRosterState(db, 70)).toBe("matches_outside_roster");
   });
 
