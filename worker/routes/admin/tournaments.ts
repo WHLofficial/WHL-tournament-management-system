@@ -13,7 +13,10 @@ import { defaultCrossTemplate } from "../../lib/seeding";
 import { TOURNAMENT_SQUAD_PLAYERS_SQL } from "../../lib/squad";
 import { pushError, pushTeamToClub } from "../../lib/clubSync";
 import { BULK_MAX, parseBulkLine } from "../../lib/teamBulk";
-import { enqueueReadModelRebuildSafe, rebuildStandingsReadModel } from "../../lib/read-model";
+import {
+  deleteTournamentReadModels,
+  enqueueReadModelRebuildSafe,
+} from "../../lib/read-model";
 import {
   getTiebreakers,
   normalizeTiebreakers,
@@ -738,24 +741,32 @@ app.post("/:id/transition", async (c) => {
     await recalcInjuriesForTournament(c.env.DB, id, "tournament_archive", {
       actorUserId: c.get("user")?.id ?? null,
     });
+    // 归档后积分榜/榜单/统计都要按冻结的快照口径重建（伤病重算先落库，重建才能读到最终状态）
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=all&tid=${id}`);
     return c.json({ ok: true });
+  }
+
+  if (to === "draft") {
+    // 仅 registering → draft：draft 不可公开，先把该赛事的读模型行清掉再改状态。
+    // 清行失败就 500 且状态不变——不能留下「状态已回退、公开读还在」的半截。
+    try {
+      await deleteTournamentReadModels(c.env.DB, id);
+    } catch (e) {
+      return c.json(
+        { message: `读模型清理失败：${e instanceof Error ? e.message : String(e)}` },
+        500
+      );
+    }
   }
 
   await c.env.DB.prepare("UPDATE tournament SET status = ? WHERE id = ?")
     .bind(to, id)
     .run();
-  // 发布即预热积分榜读模型：registering/running 都是公开可见状态，
-  // 先让 DO 把 D1 行写出来，避免新赛事第一次公开访问吃 503。
-  // 后台执行、失败不影响状态切换；前端仍有 503 重试兜底。
+  // 发布即入队重建读模型：registering/running 都是公开可见状态，
+  // 由 JobRunnerDO 在后台把 D1 行写出来，请求路径不直调 DO（Free CPU 预算）。
+  // 入队失败只记日志，不影响状态切换；前端仍有 503 重试兜底。
   if (to === "registering" || to === "running") {
-    const prewarm = rebuildStandingsReadModel(c.env, id);
-    if (prewarm) {
-      try {
-        c.executionCtx.waitUntil(prewarm.catch(() => {}));
-      } catch {
-        // 测试环境无 executionCtx
-      }
-    }
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=all&tid=${id}`);
   }
   return c.json({ ok: true });
 });
@@ -770,6 +781,16 @@ app.delete("/:id", async (c) => {
   if (!t) return c.json({ message: "赛事不存在" }, 404);
   if (t.status === "running" || t.status === "archived") {
     return c.json({ message: "进行中或已归档的赛事不能删除，只能归档保留" }, 409);
+  }
+  // 读模型行必须在删赛事之前清：战报行靠 match 子查询定位，级联删完就找不到了。
+  // 清行失败不删赛事——半删会留下孤儿读模型。
+  try {
+    await deleteTournamentReadModels(c.env.DB, id);
+  } catch (e) {
+    return c.json(
+      { message: `读模型清理失败：${e instanceof Error ? e.message : String(e)}` },
+      500
+    );
   }
   await c.env.DB.prepare("DELETE FROM tournament WHERE id = ?").bind(id).run();
   return c.json({ ok: true });

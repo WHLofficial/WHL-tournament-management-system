@@ -8,6 +8,7 @@ import { runAccountMirror } from "./lib/accountMirror";
 import { healPendingRebuilds } from "./lib/rebuild-guard";
 import { recoverScheduleJobs } from "./lib/schedule-jobs";
 import { ensureJobRunner } from "./lib/background-jobs";
+import { enqueueReadModelRebuildSafe } from "./lib/read-model";
 import { freezeClosedSeasonInjuries, sweepInjuryLifecycle } from "./lib/injuryLifecycle";
 import { buildAutoFillPlan } from "./routes/admin/schedule";
 import oidcRoutes from "./routes/oidc";
@@ -118,33 +119,41 @@ export default Object.assign(app, {
     const frozen = freezeClosedSeasonInjuries(env.DB).catch((err) => {
       console.warn("injury_freeze_failed", err);
     });
-    ctx.waitUntil(frozen.then(() => syncRosterThenBackfill(env)));
+    // sync / sweep 的 promise 存下来：读模型兜底要等两者都结束才能入队。
+    const sync = frozen.then(() => syncRosterThenBackfill(env));
+    ctx.waitUntil(sync);
     ctx.waitUntil(runAccountMirror(env));
     ctx.waitUntil(healPendingRebuilds(env, { autoFill: buildAutoFillPlan }));
     // 僵尸任务判死（双循环异步生成的 cron 兜底）：超时的 pending/running 标记 failed，不重跑
     ctx.waitUntil(recoverScheduleJobs(env));
-    ctx.waitUntil(
-      frozen.then(async () => {
-        // §13.6 部署闸门：存量自动登记回填归零前，cron 不得先按新口径重算。
-        // 手动登记（auto_expand=0）不参与 sweep，不因缺 out_days 阻塞全局 cron。
-        try {
-          const legacy = await env.DB.prepare(
-            "SELECT 1 AS x FROM injury WHERE legacy_lifecycle = 1 AND auto_expand = 1 LIMIT 1",
-          ).first<{ x: number }>();
-          if (legacy) {
-            console.warn("injury_sweep_skipped_legacy_backfill_pending");
-            return;
-          }
-        } catch (err) {
-          console.warn("injury_sweep_legacy_gate_failed", err);
+    const sweep = frozen.then(async () => {
+      // §13.6 部署闸门：存量自动登记回填归零前，cron 不得先按新口径重算。
+      // 手动登记（auto_expand=0）不参与 sweep，不因缺 out_days 阻塞全局 cron。
+      try {
+        const legacy = await env.DB.prepare(
+          "SELECT 1 AS x FROM injury WHERE legacy_lifecycle = 1 AND auto_expand = 1 LIMIT 1",
+        ).first<{ x: number }>();
+        if (legacy) {
+          console.warn("injury_sweep_skipped_legacy_backfill_pending");
           return;
         }
-        await sweepInjuryLifecycle(env.DB, new Date().toISOString(), {
-          budgetMs: 20_000,
-          limit: 80,
-          actorUserId: null,
-        });
-      }),
+      } catch (err) {
+        console.warn("injury_sweep_legacy_gate_failed", err);
+        return;
+      }
+      await sweepInjuryLifecycle(env.DB, new Date().toISOString(), {
+        budgetMs: 20_000,
+        limit: 80,
+        actorUserId: null,
+      });
+    });
+    ctx.waitUntil(sweep);
+    // 读模型兜底：榜单/统计读的是名册与伤停的落库结果，必须排在 sync/sweep 之后；
+    // allSettled 让其中一个失败也照常入队。请求路径不直调 DO，重建由 JobRunnerDO 消费这行 job。
+    ctx.waitUntil(
+      Promise.allSettled([sync, sweep]).then(() =>
+        enqueueReadModelRebuildSafe(env, "rebuild=active&kinds=standings,toplists,stats"),
+      ),
     );
   },
 });

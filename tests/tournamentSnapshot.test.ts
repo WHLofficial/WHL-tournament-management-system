@@ -187,22 +187,21 @@ describe("归档前置检查与事务", () => {
     expect(sqlAll(sqlite, "SELECT COUNT(*) AS n FROM tournament_snapshot")).toEqual([{ n: 0 }]);
   });
 
-  it("发布到公开状态时预热积分榜读模型", async () => {
+  it("发布到公开状态时入队全量重建读模型（不直调 DO）", async () => {
     const { env, sqlite } = freshEnv();
     sqlite
       .prepare(
         "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (8, 1, '新赛事', 'round_robin', 'draft', 1, '2026-01-01T00:00:00Z')"
       )
       .run();
-    const calls: string[] = [];
+    // 请求路径只要碰 DO 就抛错：发布只入队，预热交给 JobRunnerDO。
     env.COMPUTE = {
-      idFromName: (name: string) => name,
-      get: () => ({
-        fetch: async (url: string) => {
-          calls.push(url);
-          return new Response("{}");
-        },
-      }),
+      idFromName: () => {
+        throw new Error("请求路径不应直调 DO");
+      },
+      get: () => {
+        throw new Error("请求路径不应直调 DO");
+      },
     } as never;
     const execCtx = { waitUntil: () => {}, passThroughOnException: () => {} } as never;
 
@@ -218,6 +217,8 @@ describe("归档前置检查与事务", () => {
     );
 
     expect(res.status).toBe(200);
-    expect(calls).toEqual(["https://compute.internal/rebuild?rebuild=standings&tid=8"]);
+    expect(sqlAll(sqlite, "SELECT kind, payload, status FROM background_job")).toEqual([
+      { kind: "read-model", payload: "rebuild=all&tid=8", status: "pending" },
+    ]);
   });
 });
