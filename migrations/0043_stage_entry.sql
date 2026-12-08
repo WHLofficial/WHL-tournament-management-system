@@ -35,13 +35,16 @@ WHERE NOT EXISTS (
 );
 
 -- 回填 2：每个阶段已出现在 match 里的 entry（含 bye/未打的空位不补）
+-- 场次脏数据容错：只认本赛事自己的报名，别赛事的 entry 不造出跨赛事名册行。
 INSERT OR IGNORE INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status)
 SELECT s.tournament_id, m.stage_id, m.home_entry_id, 'backfill', 0, 'active'
 FROM match m JOIN stage s ON s.id = m.stage_id
+JOIN entry e ON e.id = m.home_entry_id AND e.tournament_id = s.tournament_id
 WHERE m.home_entry_id IS NOT NULL
 UNION
 SELECT s.tournament_id, m.stage_id, m.away_entry_id, 'backfill', 0, 'active'
 FROM match m JOIN stage s ON s.id = m.stage_id
+JOIN entry e ON e.id = m.away_entry_id AND e.tournament_id = s.tournament_id
 WHERE m.away_entry_id IS NOT NULL;
 
 -- 回填 3：阶段级分组（只回填该阶段的 group 行确实存在的）

@@ -1,8 +1,11 @@
 // 阶段名册公开端/管理端详情（P1 Task 5）：
 // - 公开详情 stages[].entries 只含 active，未登录可访问，不返回 rosterState；
 // - 管理详情 stages[].entries 含 withdrawn，并带 rosterState；
-// - S9 形状：首阶段 90 有 8 条 initial，后续 91/92 空 → rosterState='empty'（P1 不物化规则取人，预期）。
+// - S9 形状：首阶段 90 由 0043 回填 8 条 initial；后续 91/92/93 已有 match，
+//   0043 回填 2 各补 4 条 backfill（seed 0）→ rosterState='ok'。
 import { DatabaseSync } from "node:sqlite";
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import app from "../worker/index";
 import type { TournamentDetailDTO } from "../shared/types";
@@ -16,12 +19,14 @@ const execCtx = { waitUntil: () => {}, passThroughOnException: () => {} };
 const AUTH = { Cookie: "whl_session=tok-admin" };
 type Env = Record<string, unknown>;
 
-// 赛事 7：阶段 70（首阶段）、71（后续阶段）。70 名册 4 条 initial active；
+// 赛事 7：阶段 70（首阶段）、71（后续阶段）。70 名册由 0043 回填 4 条 initial；
 // 71 名册 4 条 manual（500-502 active、503 withdrawn）→ 管理端 4 条含 withdrawn，公开端 3 条。
-// 赛事 9（S9 形状）：阶段 90 预赛（8 条 initial）、91 冲刺组 / 92 挑战组（名册空，规则取人 P2 才物化）。
+// 赛事 9（S9 形状）：阶段 90 预赛由 0043 回填 8 条 initial；
+// 91/92/93 已有场次 → 0043 回填 2 各补 4 条 backfill（seed 0），rosterState='ok'。
+// 为了模拟"已存在的赛事升级到 0043"，先只跑到 0042，垫入存量数据后单独跑 0043。
 function freshEnv() {
   const sqlite = new DatabaseSync(":memory:");
-  applyMigrations(sqlite);
+  applyMigrations(sqlite, { upTo: "0042" });
   const iso = "2026-01-01T00:00:00Z";
   sqlite
     .prepare(
@@ -44,26 +49,29 @@ function freshEnv() {
     )
     .run(iso);
   const stage = sqlite.prepare(
-    "INSERT INTO stage (id, tournament_id, kind, sort_order, name, config_json) VALUES (?, 7, 'round_robin', ?, ?, '{}')",
+    "INSERT INTO stage (id, tournament_id, kind, sort_order, name, config_json) VALUES (?, ?, 'round_robin', ?, ?, '{}')",
   );
-  stage.run(70, 1, "预赛");
-  stage.run(71, 2, "冲刺组");
+  stage.run(70, 7, 1, "预赛");
+  stage.run(71, 7, 2, "冲刺组");
   const entry = sqlite.prepare(
     "INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (?, 7, ?, ?)",
   );
   for (let i = 0; i < 4; i++) entry.run(500 + i, 10 + i, i + 1);
 
-  const roster = sqlite.prepare(
-    "INSERT INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status) VALUES (7, ?, ?, ?, ?, ?)",
-  );
-  for (let i = 0; i < 4; i++) roster.run(70, 500 + i, "initial", i + 1, "active");
-  roster.run(71, 500, "manual", 1, "active");
-  roster.run(71, 501, "manual", 2, "active");
-  roster.run(71, 502, "manual", 3, "active");
-  roster.run(71, 503, "manual", 4, "withdrawn");
-
   sq9lite(sqlite, iso);
   sq9liteEntries(sqlite);
+  sq9liteMatches(sqlite);
+
+  // 只重放 0043：存库是「升级到 0043」的形状，不能把建表/种子迁移再跑一遍。
+  sqlite.exec(readFileSync(fileURLToPath(new URL("../migrations/0043_stage_entry.sql", import.meta.url)), "utf8"));
+  // 0043 之前的存量名册：后续阶段手工加人（首阶段的 initial 由 0043 回填 1 生成）。
+  const roster = sqlite.prepare(
+    "INSERT INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status) VALUES (7, 71, ?, 'manual', ?, ?)",
+  );
+  roster.run(500, 1, "active");
+  roster.run(501, 2, "active");
+  roster.run(502, 3, "active");
+  roster.run(503, 4, "withdrawn");
 
   const env: Env = {
     DB: createTestD1(sqlite),
@@ -74,7 +82,7 @@ function freshEnv() {
   return { env, sqlite };
 }
 
-// 赛事 9 = S9 形状：8 队 20-27 / 报名 900-907 / 阶段 90 预赛、91 冲刺组、92 挑战组。
+// 赛事 9 = S9 形状：8 队 20-27 / 报名 900-907 / 阶段 90 预赛、91 冲刺组、92 挑战组、93 排位组。
 function sq9lite(sqlite: DatabaseSync, iso: string) {
   const team = sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (?, 1, ?, ?)");
   for (let i = 0; i < 8; i++) team.run(20 + i, `T${20 + i}`, iso);
@@ -89,18 +97,32 @@ function sq9lite(sqlite: DatabaseSync, iso: string) {
   stage.run(90, 1, "预赛", "{}");
   stage.run(91, 2, "冲刺组", JSON.stringify({ source: { from: 1, to: 4 } }));
   stage.run(92, 3, "挑战组", JSON.stringify({ source: { from: 5, to: 8, fromStage: 90 } }));
+  stage.run(93, 4, "排位组", "{}");
 }
 
 function sq9liteEntries(sqlite: DatabaseSync) {
   const entry = sqlite.prepare(
     "INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (?, 9, ?, ?)",
   );
-  const roster = sqlite.prepare(
-    "INSERT INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status) VALUES (9, 90, ?, 'initial', ?, 'active')",
+  for (let i = 0; i < 8; i++) entry.run(900 + i, 20 + i, i + 1);
+}
+
+// 后续阶段已有场次 ⇒ 0043 回填 2 从 match 反推 4 条 backfill（home/away 各 2 条）。
+function sq9liteMatches(sqlite: DatabaseSync) {
+  const match = sqlite.prepare(
+    "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status) VALUES (?, ?, 1, ?, ?, ?, 'pending')",
   );
-  for (let i = 0; i < 8; i++) {
-    entry.run(900 + i, 20 + i, i + 1);
-    roster.run(900 + i, i + 1);
+  for (const [matchId, stageId, home, away] of [
+    [900, 90, 900, 901],
+    [901, 90, 902, 903],
+    [910, 91, 900, 901],
+    [911, 91, 902, 903],
+    [920, 92, 904, 905],
+    [921, 92, 906, 907],
+    [930, 93, 900, 901],
+    [931, 93, 904, 905],
+  ] as const) {
+    match.run(matchId, stageId, matchId, home, away);
   }
 }
 
@@ -135,7 +157,7 @@ describe("公开详情：阶段名册只含 active", () => {
     expect(second.entries?.some((e) => e.teamName === "绿队")).toBe(false);
   });
 
-  it("S9 夹具：阶段 90 公开返回 8 条 initial，91/92 名册为空", async () => {
+  it("S9 夹具：阶段 90 公开返回 8 条 initial，91/92/93 从场次回填 4 条 backfill", async () => {
     const { env } = freshEnv();
     const res = await pub(env, "/api/public/tournaments/9");
     expect(res.status).toBe(200);
@@ -146,7 +168,11 @@ describe("公开详情：阶段名册只含 active", () => {
     expect(first.entries?.every((e) => e.status === "active" && e.entrySource === "initial")).toBe(
       true,
     );
-    for (const id of [91, 92]) expect(stageOf(body, id).entries).toEqual([]);
+    for (const id of [91, 92, 93]) {
+      const entries = stageOf(body, id).entries ?? [];
+      expect(entries).toHaveLength(4);
+      expect(entries.every((e) => e.entrySource === "backfill" && e.seed === 0)).toBe(true);
+    }
   });
 });
 
@@ -172,7 +198,7 @@ describe("管理详情：阶段名册含 withdrawn 与 rosterState", () => {
     expect(second.rosterState).toBe("ok");
   });
 
-  it("S9 夹具：阶段 90 有 8 条 initial 且 rosterState='ok'，91/92 为空且 rosterState='empty'（P1 预期）", async () => {
+  it("S9 夹具：阶段 90 有 8 条 initial；91/92/93 各有 4 条 backfill，rosterState 均为 'ok'", async () => {
     const { env } = freshEnv();
     const res = await admin(env, "/api/admin/tournaments/9");
     expect(res.status).toBe(200);
@@ -182,10 +208,13 @@ describe("管理详情：阶段名册含 withdrawn 与 rosterState", () => {
     expect(first.entries).toHaveLength(8);
     expect(first.rosterState).toBe("ok");
 
-    for (const id of [91, 92]) {
+    for (const id of [91, 92, 93]) {
       const stage = stageOf(body, id);
-      expect(stage.entries).toEqual([]);
-      expect(stage.rosterState).toBe("empty");
+      expect(stage.entries).toHaveLength(4);
+      expect(stage.entries?.every((e) => e.status === "active" && e.entrySource === "backfill")).toBe(
+        true,
+      );
+      expect(stage.rosterState).toBe("ok");
     }
   });
 });

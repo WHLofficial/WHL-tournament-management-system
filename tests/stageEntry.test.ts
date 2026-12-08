@@ -261,6 +261,32 @@ describe("0043 回填 4 脏数据容错", () => {
       ),
     ).toHaveLength(1);
   });
+
+  it("回填 2 跳过别赛事的 entry：场次脏数据不造出 tournament_id 不一致的行", () => {
+    const sqlite = legacyDb();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (8, 1, '邀请赛', 'round_robin', 'running', 1)",
+      )
+      .run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (599, 8, 10, 1)").run();
+    sqlite
+      .prepare(
+        "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status) VALUES (811, 71, 1, 3, 599, NULL, 'pending')",
+      )
+      .run();
+
+    const { sqlite: migrated } = migratedFrom(sqlite);
+    expect(
+      sqlAll<Record<string, unknown>>(migrated, "SELECT 1 AS one FROM stage_entry WHERE entry_id = 599"),
+    ).toEqual([]);
+    expect(
+      sqlAll<{ entry_id: number }>(
+        migrated,
+        "SELECT entry_id FROM stage_entry WHERE stage_id = 71 ORDER BY entry_id",
+      ).map((r) => r.entry_id),
+    ).toEqual([502, 503]);
+  });
 });
 
 describe("首阶段判定（同赛事没有更早阶段）", () => {
@@ -336,6 +362,18 @@ describe("stageEntry 读取层", () => {
   it("没有任何名册行 → empty", async () => {
     const { db } = migratedDb();
     expect(await stageRosterState(db, 73)).toBe("empty");
+  });
+
+  it("首阶段一行 active 都没有（0 行）→ missing_initial，不是 empty", async () => {
+    const { sqlite, db } = migratedDb();
+    sqlite.prepare("DELETE FROM stage_entry WHERE stage_id = 70").run();
+    expect(await stageRosterState(db, 70)).toBe("missing_initial");
+  });
+
+  it("后续阶段全部 withdrawn → empty（不是 matches_outside_roster）", async () => {
+    const { sqlite, db } = migratedDb();
+    sqlite.prepare("UPDATE stage_entry SET status = 'withdrawn' WHERE stage_id = 71").run();
+    expect(await stageRosterState(db, 71)).toBe("empty");
   });
 
   it("第一阶段有报名队缺 active 行 → missing_initial", async () => {

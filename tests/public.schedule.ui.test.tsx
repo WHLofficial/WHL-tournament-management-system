@@ -445,6 +445,35 @@ describe("公开赛程页整页", () => {
     expect(groupBlock!.textContent).not.toContain("赛程待编排");
   });
 
+  it("回填名册（seed=0）只显示队名，不显示 #0", async () => {
+    mockApi({
+      "/api/public/tournaments/1": {
+        ...detail,
+        stages: detail.stages.map((s) =>
+          s.id === 10
+            ? {
+                ...s,
+                entries: [
+                  { entryId: 1, teamId: 101, teamName: "北京", seed: 0, entrySource: "backfill", status: "active", groupId: null, fromStageId: null },
+                  { entryId: 2, teamId: 102, teamName: "上海", seed: 0, entrySource: "backfill", status: "active", groupId: null, fromStageId: null },
+                ],
+              }
+            : s,
+        ),
+      },
+    });
+    mountPage();
+    await flush();
+
+    const groupBlock = [...host!.querySelectorAll(".stage-block")].find((b) =>
+      b.textContent?.includes("A 组"),
+    );
+    expect(groupBlock).toBeTruthy();
+    expect(groupBlock!.textContent).toContain("北京");
+    expect(groupBlock!.textContent).toContain("上海");
+    expect(groupBlock!.textContent).not.toContain("#0");
+  });
+
   it("有轮次时按两回合分块渲染，并显示总比分", async () => {
     mockApi({
       "/api/public/tournaments/1/matches?stageId=9&round=1": {

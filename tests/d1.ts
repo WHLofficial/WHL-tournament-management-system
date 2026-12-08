@@ -74,7 +74,7 @@ export function createTestD1(sqlite: DatabaseSync): D1Database {
   return d1 as unknown as D1Database;
 }
 
-export function applyMigrations(sqlite: DatabaseSync): void {
+export function applyMigrations(sqlite: DatabaseSync, opts: { upTo?: string } = {}): void {
   const dir = fileURLToPath(new URL("../migrations/", import.meta.url));
   // 与 wrangler d1 migrations 同序：按文件名字典序（注意仓库里 0004 有两个文件）
   const files = readdirSync(dir)
@@ -83,6 +83,8 @@ export function applyMigrations(sqlite: DatabaseSync): void {
   // D1 强制外键（级联删除靠它），node:sqlite 默认关——先开再建表
   sqlite.exec("PRAGMA foreign_keys = ON");
   for (const file of files) {
+    // upTo 为迁移编号前缀（如 "0042"）：只跑到该编号（含），用于在存量数据上重放单个迁移。
+    if (opts.upTo && file.slice(0, opts.upTo.length) > opts.upTo) continue;
     sqlite.exec(readFileSync(dir + file, "utf8"));
   }
 }

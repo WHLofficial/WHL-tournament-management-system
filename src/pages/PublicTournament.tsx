@@ -486,7 +486,7 @@ export function PublicStageRoster({ stage }: { stage: StageDTO }) {
       <ul className="team-list">
         {entries.map((e) => (
           <li key={e.entryId}>
-            <span className="team-seed">#{e.seed}</span>
+            {e.seed > 0 && <span className="team-seed">#{e.seed}</span>}
             {e.teamName}
           </li>
         ))}

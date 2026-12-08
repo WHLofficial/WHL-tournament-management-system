@@ -28,6 +28,7 @@ let roster: StageEntryDTO[] = [];
 let failEntryId: number | null = null;
 let failLoad = false;
 let nextRowId = 100;
+const confirmMock = vi.fn(() => true);
 
 function unmountCurrent() {
   const r = root;
@@ -214,7 +215,9 @@ beforeEach(() => {
   resetRoster();
   failEntryId = null;
   failLoad = false;
-  vi.stubGlobal("confirm", () => true);
+  confirmMock.mockClear();
+  confirmMock.mockReturnValue(true);
+  vi.stubGlobal("confirm", confirmMock);
 });
 
 afterEach(() => {
@@ -283,9 +286,79 @@ describe("ScheduleTab 阶段名册面板", () => {
     expect(text()).toContain("已加入 4 / 4");
 
     await click(buttonStartingWith("清空名册"));
+    expect(confirmMock).toHaveBeenCalledWith(
+      "确定清空本阶段名册？manual/backfill 行会直接删除，其余来源会保留撤销记录。",
+    );
     expect(apiCalls.filter((c) => c.method === "DELETE")).toHaveLength(4);
     expect(text()).toContain("已加入 0 / 4");
     expect(checkbox("甲队").checked).toBe(false);
+  });
+
+  it("清空名册取消确认时不发 DELETE", async () => {
+    await renderTab();
+    await click(buttonStartingWith("名册"));
+    confirmMock.mockReturnValue(false);
+
+    await click(buttonStartingWith("清空名册"));
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(apiCalls.filter((c) => c.method === "DELETE")).toHaveLength(0);
+    expect(text()).toContain("已加入 1 / 4");
+  });
+
+  it("单队写入进行中时批量按钮禁用", async () => {
+    await renderTab();
+    await click(buttonStartingWith("名册"));
+
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      if (path.endsWith("/entries") && opts?.method === "POST") await gate;
+      return base(path, opts);
+    });
+
+    await act(async () => {
+      checkbox("丙队").click();
+    });
+    expect(buttonStartingWith("加入全部报名队").disabled).toBe(true);
+    expect(buttonStartingWith("清空名册").disabled).toBe(true);
+
+    release();
+    await flush();
+    await flush();
+    expect(buttonStartingWith("加入全部报名队").disabled).toBe(false);
+    expect(buttonStartingWith("清空名册").disabled).toBe(false);
+  });
+
+  it("名册 seed 为 0 时不显示「种子 0」", async () => {
+    const d = detail();
+    d.stages = [
+      {
+        ...STAGE,
+        rosterState: "ok",
+        entries: [
+          {
+            entryId: 11,
+            teamId: 101,
+            teamName: "甲队",
+            seed: 0,
+            entrySource: "backfill",
+            status: "active",
+            groupId: null,
+            fromStageId: null,
+          },
+        ],
+      },
+    ];
+    prime();
+    mount(<ScheduleTab detail={d} reload={vi.fn()} />);
+    await flush();
+    await click(buttonStartingWith("名册"));
+
+    expect(text()).toContain("甲队");
+    expect(text()).not.toContain("种子 0");
   });
 
   it("详情已带 entries/rosterState 时首屏不再 GET 名册（无 N+1），计数与状态直接可用", async () => {

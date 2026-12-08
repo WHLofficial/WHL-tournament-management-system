@@ -1,6 +1,6 @@
 // 管理端阶段名册 API（P1 Task 3）：
 // GET 读名册 + 健康度；POST 手动加（整批校验、重复跳过、有场次锁定）；
-// DELETE 手动移除（manual/backfill 硬删，initial/range/cross/promote 软移除 withdrawn）。
+// DELETE 手动移除（阶段有任意场次即锁定；manual/backfill 硬删，其余软移除 withdrawn）。
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import app from "../worker/index";
@@ -235,17 +235,85 @@ describe("管理端阶段名册 API", () => {
     ).toBe("ok");
   });
 
-  it("DELETE 该队在本阶段有场次 → 409", async () => {
+  it("POST 同批重复 entryId 只加一次，重复项进 skipped", async () => {
+    const { env, sqlite } = freshEnv();
+
+    const res = await post(env, "/api/admin/tournaments/7/stages/71/entries", {
+      entryIds: [500, 500],
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      added: [500],
+      skipped: [{ entryId: 500, reason: "已在本阶段名册" }],
+    });
+    expect(rosterRows(sqlite, 71)).toEqual([
+      { entry_id: 500, group_id: null, entry_source: "manual", seed: 1, status: "active" },
+    ]);
+  });
+
+  it("POST 手动加只复制本阶段的 group_id：别阶段的 group 归零、本阶段的保留", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite.prepare(`INSERT INTO "group" (id, stage_id, name, sort_order) VALUES (720, 70, 'A', 1)`).run();
+    sqlite.prepare(`INSERT INTO "group" (id, stage_id, name, sort_order) VALUES (721, 71, 'B', 1)`).run();
+    // entry.group_id 是赛事级历史值：500 指向前一阶段的 720，501 指向目标阶段的 721。
+    sqlite.prepare("UPDATE entry SET group_id = 720 WHERE id = 500").run();
+    sqlite.prepare("UPDATE entry SET group_id = 721 WHERE id = 501").run();
+
+    const res = await post(env, "/api/admin/tournaments/7/stages/71/entries", {
+      entryIds: [500, 501],
+    });
+    expect(res.status).toBe(200);
+    expect(rosterRows(sqlite, 71)).toEqual([
+      { entry_id: 500, group_id: null, entry_source: "manual", seed: 1, status: "active" },
+      { entry_id: 501, group_id: 721, entry_source: "manual", seed: 2, status: "active" },
+    ]);
+  });
+
+  it("POST 复活 withdrawn 行时也不复制别阶段的 group_id", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite.prepare(`INSERT INTO "group" (id, stage_id, name, sort_order) VALUES (721, 71, 'B', 1)`).run();
+    sqlite.prepare("UPDATE entry SET group_id = 721 WHERE id = 502").run();
+    expect((await del(env, "/api/admin/tournaments/7/stages/70/entries/502")).status).toBe(200);
+
+    const revived = await post(env, "/api/admin/tournaments/7/stages/70/entries", {
+      entryIds: [502],
+    });
+    expect(revived.status).toBe(200);
+    expect(
+      sqlGet<RosterRow>(
+        sqlite,
+        "SELECT entry_id, group_id, entry_source, seed, status FROM stage_entry WHERE stage_id = 70 AND entry_id = 502",
+      ),
+    ).toEqual({ entry_id: 502, group_id: null, entry_source: "manual", seed: 5, status: "active" });
+  });
+
+  it("DELETE 阶段已有场次（该队也参与）→ 409 阶段锁定", async () => {
     const { env, sqlite } = freshEnv();
     addMatch(sqlite, 900, 70, 500, 501);
 
     const res = await del(env, "/api/admin/tournaments/7/stages/70/entries/500");
     expect(res.status).toBe(409);
     expect(((await res.json()) as { message: string }).message).toBe(
-      "该队在本阶段已有场次，不能移除",
+      "该阶段已有场次，不能调整名册",
     );
     expect(
       sqlGet<{ status: string }>(sqlite, "SELECT status FROM stage_entry WHERE stage_id = 70 AND entry_id = 500")
+        ?.status,
+    ).toBe("active");
+  });
+
+  it("DELETE 阶段已有场次但该队没上场 → 409，名册行原样保留（阶段级冻结）", async () => {
+    const { env, sqlite } = freshEnv();
+    addMatch(sqlite, 900, 70, 500, 501);
+
+    const res = await del(env, "/api/admin/tournaments/7/stages/70/entries/502");
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { message: string }).message).toBe(
+      "该阶段已有场次，不能调整名册",
+    );
+    expect(rosterRows(sqlite, 70)).toHaveLength(4);
+    expect(
+      sqlGet<{ status: string }>(sqlite, "SELECT status FROM stage_entry WHERE stage_id = 70 AND entry_id = 502")
         ?.status,
     ).toBe("active");
   });

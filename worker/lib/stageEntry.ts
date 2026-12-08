@@ -61,7 +61,8 @@ export async function stageRosterState(
   const head = await db
     .prepare(
       `SELECT s.tournament_id,
-              (SELECT COUNT(*) FROM stage_entry se WHERE se.stage_id = s.id) AS roster_count,
+              (SELECT COUNT(*) FROM stage_entry se
+               WHERE se.stage_id = s.id AND se.status = 'active') AS roster_count,
               NOT EXISTS (
                 SELECT 1 FROM stage s2
                 WHERE s2.tournament_id = s.tournament_id AND s2.sort_order < s.sort_order
@@ -70,8 +71,9 @@ export async function stageRosterState(
     )
     .bind(stageId)
     .first<{ tournament_id: number; roster_count: number; is_first: number }>();
-  if (!head || head.roster_count === 0) return "empty";
+  if (!head) return "empty";
 
+  // 首阶段先判缺人：即使名册一行都没有，只要还有报名队没进名册，就要提示「补首阶段名册」。
   if (head.is_first === 1) {
     const missing = await db
       .prepare(
@@ -87,6 +89,9 @@ export async function stageRosterState(
       .first<{ found: number }>();
     if (missing) return "missing_initial";
   }
+
+  // 空名册只看 active：后续阶段全部 withdrawn 也算空，不该报「场次引用名册外」。
+  if (head.roster_count === 0) return "empty";
 
   const outside = await db
     .prepare(

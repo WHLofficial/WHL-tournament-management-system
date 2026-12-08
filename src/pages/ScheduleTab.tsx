@@ -852,10 +852,18 @@ function StageRosterPanel({
 
   // 批量：加入走 POST 多队（按 100 分块），移除只有单队 DELETE，逐队串行
   const applyToAll = async (join: boolean) => {
-    if (bulkBusy || roster === null) return;
+    if (bulkBusy || pending.size > 0 || roster === null) return;
     const targets = join ? inactiveEntries : activeEntries;
     if (targets.length === 0) {
       setBulkErr(join ? "所有报名队都已在名册中" : "名册已经是空的");
+      return;
+    }
+    if (
+      !join &&
+      !window.confirm(
+        "确定清空本阶段名册？manual/backfill 行会直接删除，其余来源会保留撤销记录。",
+      )
+    ) {
       return;
     }
     setBulkBusy(true);
@@ -903,7 +911,9 @@ function StageRosterPanel({
           <button
             className="btn btn-ghost"
             onClick={() => applyToAll(true)}
-            disabled={bulkBusy || roster === null || inactiveEntries.length === 0}
+            disabled={
+              bulkBusy || pending.size > 0 || roster === null || inactiveEntries.length === 0
+            }
             title="把本赛事所有未加入的报名队一次加入本阶段名册"
           >
             加入全部报名队
@@ -911,8 +921,8 @@ function StageRosterPanel({
           <button
             className="btn btn-ghost"
             onClick={() => applyToAll(false)}
-            disabled={bulkBusy || roster === null || activeEntries.length === 0}
-            title="把本阶段名册里的队全部移出（保留可撤销记录）"
+            disabled={bulkBusy || pending.size > 0 || roster === null || activeEntries.length === 0}
+            title="移出本阶段名册（manual/backfill 行会删除，其余保留撤销记录）"
           >
             清空名册
           </button>
@@ -947,7 +957,9 @@ function StageRosterPanel({
                 {row?.status === "withdrawn" && (
                   <span className="stage-roster-tag is-off">已移除</span>
                 )}
-                <span className="stage-roster-seed">种子 {row?.seed ?? entry.seed}</span>
+                {(row?.seed ?? entry.seed) > 0 && (
+                  <span className="stage-roster-seed">种子 {row?.seed ?? entry.seed}</span>
+                )}
                 {busy && <span className="stage-roster-pending">处理中…</span>}
                 {err && <span className="error">{err}</span>}
               </li>

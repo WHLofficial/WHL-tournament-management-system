@@ -95,22 +95,31 @@ app.post("/:id/stages/:stageId/entries", async (c) => {
     const seed = next?.seed ?? 1;
 
     if (existing) {
-      // withdrawn 行复活：手动加意味着这条记录自此由管理员维护，来源转 manual
+      // withdrawn 行复活：手动加意味着这条记录自此由管理员维护，来源转 manual。
+      // entry.group_id 是赛事级历史值，可能指向前一阶段的分组：只复制属于本阶段的 group。
       await c.env.DB.prepare(
         `UPDATE stage_entry
-         SET status = 'active', entry_source = 'manual', group_id = ?1, seed = ?2,
-             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-         WHERE id = ?3`,
+         SET status = 'active', entry_source = 'manual',
+             group_id = (SELECT g.id FROM "group" g WHERE g.stage_id = ?2 AND g.id = ?3),
+             seed = ?4, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE id = ?1`,
       )
-        .bind(entry.group_id, seed, existing.id)
+        .bind(existing.id, stageId, entry.group_id, seed)
         .run();
     } else {
-      await c.env.DB.prepare(
-        `INSERT INTO stage_entry (tournament_id, stage_id, entry_id, group_id, entry_source, seed, status)
-         VALUES (?, ?, ?, ?, 'manual', ?, 'active')`,
+      const inserted = await c.env.DB.prepare(
+        `INSERT OR IGNORE INTO stage_entry (tournament_id, stage_id, entry_id, group_id, entry_source, seed, status)
+         VALUES (?1, ?2, ?3,
+                 (SELECT g.id FROM "group" g WHERE g.stage_id = ?2 AND g.id = ?4),
+                 'manual', ?5, 'active')`,
       )
         .bind(tid, stageId, entry.id, entry.group_id, seed)
         .run();
+      if (inserted.meta.changes === 0) {
+        // 并发下另一请求已插入同一 (stage, entry)：不报 500，按「已在本阶段名册」返回。
+        skipped.push({ entryId: entry.id, reason: "已在本阶段名册" });
+        continue;
+      }
     }
     added.push(entry.id);
   }
@@ -124,12 +133,11 @@ app.delete("/:id/stages/:stageId/entries/:entryId", async (c) => {
   const entryId = Number(c.req.param("entryId"));
   if (!(await stageExists(c.env.DB, tid, stageId))) return fail(c, 404, "阶段不存在");
 
-  const used = await c.env.DB.prepare(
-    "SELECT id FROM match WHERE stage_id = ? AND (home_entry_id = ? OR away_entry_id = ?) LIMIT 1",
-  )
-    .bind(stageId, entryId, entryId)
-    .first<{ id: number }>();
-  if (used) return fail(c, 409, "该队在本阶段已有场次，不能移除");
+  // 名册锁定：阶段只要排过任意一场（含 pending），整个阶段的名册就冻结（规格 §4.3）。
+  const locked = await c.env.DB.prepare("SELECT 1 AS found FROM match WHERE stage_id = ? LIMIT 1")
+    .bind(stageId)
+    .first<{ found: number }>();
+  if (locked) return fail(c, 409, "该阶段已有场次，不能调整名册");
 
   const row = await c.env.DB.prepare(
     "SELECT id, entry_source FROM stage_entry WHERE stage_id = ? AND entry_id = ?",
