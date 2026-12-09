@@ -195,19 +195,45 @@ describe("failScheduleJob", () => {
     expect(r2?.finishedAt).toBeTruthy();
   });
 
-  it("终态任务不被改写成 failed：done 行原样保留（id 被入队失败路径复用时不误伤）", async () => {
-    const { db } = createTestDb();
+  it("终态任务不被改写成 failed：done/failed 行原样保留（id 被入队失败路径复用时不误伤）", async () => {
+    const { db, sqlite } = createTestDb();
     const jobId = await createScheduleJob(db, {
       tournamentId: 7, stageId: 72, mode: "asymmetric", seed: 3, budgetMs: 15000,
     });
     await db.batch([scheduleJobDoneStmt(db, jobId, JSON.stringify({ created: 4 }))]);
 
-    await failScheduleJob(db, jobId, "入队失败：模拟");
+    // failed 也是终态：预置完整终态字段（error/result_json/finished_at），
+    // 迟到的入队失败报告必须连一个字节都不改。
+    const failedJson = JSON.stringify({ balanced: false, violations: ["甲队连场"] });
+    sqlite
+      .prepare(
+        `INSERT INTO schedule_job
+           (id, tournament_id, stage_id, kind, mode, status, seed, budget_ms,
+            result_json, error, created_by, created_at, started_at, finished_at)
+         VALUES (901, 7, 73, 'generate_double', 'asymmetric', 'failed', 5, 15000,
+            ?, '未能满足硬约束', 1, '2026-12-09T00:00:00.000Z',
+            '2026-12-09T00:00:01.000Z', '2026-12-09T00:00:02.000Z')`
+      )
+      .run(failedJson);
 
-    const row = await readScheduleJob(db, 7, 72, jobId);
-    expect(row?.status).toBe("done");
-    expect(row?.error).toBeNull();
-    expect(JSON.parse(row?.resultJson ?? "null")).toEqual({ created: 4 });
+    await failScheduleJob(db, jobId, "入队失败：模拟");
+    await failScheduleJob(db, 901, "入队失败：模拟", JSON.stringify({ late: true }));
+
+    const done = await readScheduleJob(db, 7, 72, jobId);
+    expect(done?.status).toBe("done");
+    expect(done?.error).toBeNull();
+    expect(JSON.parse(done?.resultJson ?? "null")).toEqual({ created: 4 });
+    expect(
+      sqlGet<{ status: string; error: string | null; result_json: string | null; finished_at: string | null }>(
+        sqlite,
+        "SELECT status, error, result_json, finished_at FROM schedule_job WHERE id = 901"
+      )
+    ).toEqual({
+      status: "failed",
+      error: "未能满足硬约束",
+      result_json: failedJson,
+      finished_at: "2026-12-09T00:00:02.000Z",
+    });
   });
 });
 

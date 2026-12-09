@@ -5,6 +5,8 @@
 //   3) 消费语义：成功 → done；抛错 → failed 带错误文案；未知 kind → failed 且也算 claimed；
 //      单条失败不中断同批其他任务；原型链上的同名 kind（constructor）不算 handler
 //   4) 超时判死：只动超时的 running 行（pending、刚起的 running、已完成的 done 都不碰）
+//   5) 过滤参数：onlyKinds 是白名单（[] 表示一条都不跑，不能 fail open）；
+//      excludeKinds 是黑名单（[] 等价于不过滤）
 import { describe, expect, it, vi } from "vitest";
 import { createTestDb, sqlAll } from "./d1";
 import {
@@ -185,9 +187,111 @@ describe("processBackgroundJobs 消费", () => {
   });
 });
 
+// 过滤参数语义：onlyKinds 是白名单，excludeKinds 是黑名单。SQLite 的 kind IN () 匹配不到
+// 任何行，所以空白名单只能早退返回零计数——若把 [] 当「不过滤」，限制任务会 fail open
+// 把全部 pending 反向消费掉。空黑名单语义相反（没有要排除的 kind），仍是不用过滤。
+describe("processBackgroundJobs 过滤参数", () => {
+  const handlers = (seen: string[]) => ({
+    "cron-hourly": async () => {
+      seen.push("cron-hourly");
+    },
+    "read-model": async (payload: string) => {
+      seen.push(`read-model:${payload}`);
+    },
+    schedule: async (payload: string) => {
+      seen.push(`schedule:${payload}`);
+    },
+  });
+
+  const statuses = (sqlite: ReturnType<typeof createTestDb>["sqlite"]) =>
+    Object.fromEntries(
+      sqlAll<{ kind: string; status: string }>(
+        sqlite,
+        "SELECT kind, status FROM background_job ORDER BY id"
+      ).map((r) => [r.kind, r.status])
+    );
+
+  async function seed(db: ReturnType<typeof createTestDb>["db"]) {
+    await enqueueBackgroundJob(db, "cron-hourly", "hourly");
+    await enqueueBackgroundJob(db, "schedule", "9");
+    await enqueueBackgroundJob(db, "read-model", "rebuild=stats");
+  }
+
+  it("onlyKinds: [] 返回零计数且一行都不动（空白名单不 fail open）", async () => {
+    const { db, sqlite } = createTestDb();
+    await seed(db);
+    const seen: string[] = [];
+
+    const counts = await processBackgroundJobs(db, handlers(seen), { limit: 10, onlyKinds: [] });
+
+    expect(counts).toEqual({ claimed: 0, done: 0, failed: 0 });
+    expect(seen).toEqual([]);
+    expect(statuses(sqlite)).toEqual({
+      "cron-hourly": "pending",
+      schedule: "pending",
+      "read-model": "pending",
+    });
+  });
+
+  it("excludeKinds: [] 等价于不过滤：所有 pending 都被消费", async () => {
+    const { db, sqlite } = createTestDb();
+    await seed(db);
+    const seen: string[] = [];
+
+    const counts = await processBackgroundJobs(db, handlers(seen), { limit: 10, excludeKinds: [] });
+
+    expect(counts).toEqual({ claimed: 3, done: 3, failed: 0 });
+    expect(seen.sort()).toEqual(["cron-hourly", "read-model:rebuild=stats", "schedule:9"]);
+    expect(statuses(sqlite)).toEqual({
+      "cron-hourly": "done",
+      schedule: "done",
+      "read-model": "done",
+    });
+  });
+
+  it("onlyKinds: [cron-hourly] 只消费 cron，其余保持 pending", async () => {
+    const { db, sqlite } = createTestDb();
+    await seed(db);
+    const seen: string[] = [];
+
+    const counts = await processBackgroundJobs(db, handlers(seen), {
+      limit: 10,
+      onlyKinds: ["cron-hourly"],
+    });
+
+    expect(counts).toEqual({ claimed: 1, done: 1, failed: 0 });
+    expect(seen).toEqual(["cron-hourly"]);
+    expect(statuses(sqlite)).toEqual({
+      "cron-hourly": "done",
+      schedule: "pending",
+      "read-model": "pending",
+    });
+  });
+
+  it("excludeKinds: [cron-hourly] 消费其余全部，cron 保持 pending", async () => {
+    const { db, sqlite } = createTestDb();
+    await seed(db);
+    const seen: string[] = [];
+
+    const counts = await processBackgroundJobs(db, handlers(seen), {
+      limit: 10,
+      excludeKinds: ["cron-hourly"],
+    });
+
+    expect(counts).toEqual({ claimed: 2, done: 2, failed: 0 });
+    expect(seen.sort()).toEqual(["read-model:rebuild=stats", "schedule:9"]);
+    expect(statuses(sqlite)).toEqual({
+      "cron-hourly": "pending",
+      schedule: "done",
+      "read-model": "done",
+    });
+  });
+});
+
 // 一次 alarm 的 CPU 预算（DO 默认 30s）不能被 schedule 与 cron-hourly 同时吃掉：
-// cron-hourly 自带 20s sweep，schedule 的 16/20 队非对称搜索可到 19.2/26.3s，
-// 两者同轮就必然被杀（alarm 被杀后 finally 的续挂也跑不到）。
+// cron-hourly 自带 20s sweep，schedule 的 16/20 队非对称搜索最坏可到 19.2/26.3s
+//（独立 reviewer 2026-12-09 固定时钟探针），最坏情况下两者叠加会超过 30s CPU
+//（alarm 被杀后 finally 的续挂也跑不到）。
 describe("runJobRunnerRound 两阶段调度", () => {
   const handlers = (seen: string[]) => ({
     "cron-hourly": async () => {

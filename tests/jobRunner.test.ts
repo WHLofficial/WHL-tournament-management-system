@@ -2,7 +2,9 @@
 // runReadModelJob（worker/lib/read-model-job.ts，把载荷转成 ComputeDO 重建）、
 // runHourlyCron（worker/lib/cron-jobs.ts，整点重任务）与
 // ensureJobRunner（worker/lib/background-jobs.ts，单例 alarm 自举）。
-// handler map 抽在 worker/lib/job-handlers.ts：这里只测纯函数，不加载 cloudflare:workers 的 DO。
+// handler map 抽在 worker/lib/job-handlers.ts：大部分用例只测纯函数；
+// 文件末尾的 alarm 布线用例才真正构造 JobRunnerDO（cloudflare:workers 由 vitest alias 的
+// tests/stubs/cloudflare-workers.ts 顶替）。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
@@ -11,6 +13,7 @@ import { ensureJobRunner, processBackgroundJobs } from "../worker/lib/background
 import { createJobHandlers } from "../worker/lib/job-handlers";
 import { runHourlyCron } from "../worker/lib/cron-jobs";
 import { runReadModelJob } from "../worker/lib/read-model-job";
+import { JobRunnerDO } from "../worker/durable/job-runner";
 import { applyMigrations, createTestD1, sqlAll, sqlGet } from "./d1";
 
 // 整点任务整段替换掉：handler map 只负责「选对人」，runHourlyCron 自己的顺序在
@@ -296,5 +299,57 @@ describe("scheduled 5 分钟档", () => {
       sqlAll<{ kind: string; payload: string }>(sqlite, "SELECT kind, payload FROM background_job"),
     ).toEqual([{ kind: "read-model", payload: "rebuild=feed" }]);
     expect(runHourlyCron).not.toHaveBeenCalled();
+  });
+});
+
+// 唯一钉住 JobRunnerDO.alarm() 真的走两阶段调度（runJobRunnerRound）的用例：
+// 若 alarm 退回 processBackgroundJobs，第一轮就会把 schedule 一起消费，下面的
+// pending 断言立刻变红。其余用例都只调 runJobRunnerRound，覆不到这层布线。
+describe("JobRunnerDO.alarm 布线", () => {
+  it("第一轮 cron 待办时 schedule 留到下一轮；第二轮真正消费（背景行 done、任务行 failed）", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    applyMigrations(sqlite);
+    const iso = "2026-01-01T00:00:00.000Z";
+    sqlite.prepare("INSERT INTO background_job (kind, payload) VALUES ('cron-hourly', 'hourly')").run();
+    sqlite.prepare("INSERT INTO background_job (kind, payload) VALUES ('schedule', '9003')").run();
+    // 最小任务行：阶段不存在，runner 预检会立刻把它置 failed——这里只关心「schedule 被领走」，
+    // 不关心生成成功。cron-hourly 的 runHourlyCron 已被 mock 成 no-op，第一轮很快。
+    sqlite
+      .prepare(
+        `INSERT INTO schedule_job (id, tournament_id, stage_id, kind, mode, status, seed, budget_ms, created_at)
+         VALUES (9003, 46, 460, 'generate_double', 'asymmetric', 'pending', 42, 15000, ?)`
+      )
+      .run(iso);
+
+    const alarms: number[] = [];
+    const ctx = {
+      storage: {
+        getAlarm: async () => null,
+        setAlarm: async (t: number) => {
+          alarms.push(t);
+        },
+      },
+    };
+    const runner = new JobRunnerDO(ctx as never, { DB: createTestD1(sqlite) } as unknown as Bindings);
+    const bgStatus = (payload: string) =>
+      sqlGet<{ status: string }>(
+        sqlite,
+        "SELECT status FROM background_job WHERE payload = ?",
+        payload
+      )?.status;
+    const jobStatus = () =>
+      sqlGet<{ status: string }>(sqlite, "SELECT status FROM schedule_job WHERE id = 9003")?.status;
+
+    await runner.alarm();
+
+    expect(alarms).toHaveLength(1);
+    expect(bgStatus("9003")).toBe("pending"); // cron 待办：本轮不碰 schedule
+    expect(jobStatus()).toBe("pending");
+
+    await runner.alarm(); // cron 已被第一轮消费完：本轮补跑 schedule
+
+    expect(alarms).toHaveLength(2);
+    expect(bgStatus("9003")).toBe("done");
+    expect(jobStatus()).toBe("failed"); // 阶段不存在 → 预检快速失败；重点是在 runner 里真的跑了
   });
 });

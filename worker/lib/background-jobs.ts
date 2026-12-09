@@ -92,9 +92,14 @@ export async function processBackgroundJobs(
 ): Promise<BackgroundJobCounts> {
   const limit = Math.min(Math.max(opts?.limit ?? 10, 1), 50);
 
-  // 空数组等价于「不过滤」：SQLite 里 kind IN () / NOT IN () 的语义各不相同且都反直觉，
-  // 与其依赖边界行为，不如在调用侧把空筛选当作没有筛选。
-  const onlyKinds = opts?.onlyKinds?.length ? opts.onlyKinds : null;
+  // onlyKinds 是白名单：[] 表示「一条都不该跑」，必须早退，不能当「不过滤」——
+  // SQLite 的 kind IN () 匹配不到任何行，而 NOT IN () 匹配所有行，两者语义相反；
+  // 把 [] 当无筛选会让限制任务 fail open，反向消费掉本不该动的那批 pending。
+  if (opts?.onlyKinds && opts.onlyKinds.length === 0) {
+    return { claimed: 0, done: 0, failed: 0 };
+  }
+  const onlyKinds = opts?.onlyKinds ?? null;
+  // excludeKinds 是黑名单：[] 表示没有要排除的 kind，等价于不过滤。
   const excludeKinds = opts?.excludeKinds?.length ? opts.excludeKinds : null;
   const filters: string[] = [];
   const bindings: string[] = [];
@@ -149,7 +154,8 @@ export async function processBackgroundJobs(
  * JobRunnerDO 一轮 alarm 的调度：先跑非 schedule，且 cron-hourly 待办时整轮不碰 schedule。
  *
  * DO 每次 alarm 的 CPU 预算只有 30s。cron-hourly 自带的 sweep 预算 20s，
- * schedule 的非对称搜索可到 19.2s（16 队）/26.3s（20 队），两者同轮必然被平台杀掉；
+ * schedule 的非对称搜索可到 19.2s（16 队）/26.3s（20 队），最坏情况下两者叠加会超过
+ * 30s 被平台杀掉；
  * alarm 被杀时 finally 里的续挂也跑不到，执行器就此停摆。因此：
  * 1. 本轮开始前只要还有 pending 的 cron-hourly，就整轮不碰 schedule（留到下一轮，10s 后再来）；
  * 2. 每轮最多跑一条 schedule，给读模型与超时清理留余量。

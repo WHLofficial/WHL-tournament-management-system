@@ -771,6 +771,42 @@ describe("赛程生成：小组赛", () => {
     ).toEqual([{ payload: "9002", status: "running" }]);
   });
 
+  it("group 复用 pending 任务但入队失败：500、任务置 failed、不新增背景行", async () => {
+    const { env, sqlite } = freshEnv();
+    mkTournament(sqlite, 47);
+    mkEntries(sqlite, 47, [470, 471, 472, 473]);
+    mkStage(sqlite, 470, 47, "group", 1, { group_count: 2, group_size: 2, loops: 1 });
+    mkGroups(sqlite, 470, ["A", "B"]);
+    for (const e of [470, 471]) setGroup(sqlite, e, 900);
+    for (const e of [472, 473]) setGroup(sqlite, e, 901);
+    // 复用分支把已有 pending 任务重新投递；这次投递失败（比如队列抖动）时，
+    // failScheduleJob 必须把它置 failed——失败原因写进任务行，否则用户只看到 500。
+    mkJob(sqlite, 9004, 47, 470, "asymmetric", "pending", "generate_group");
+    sqlite
+      .prepare("INSERT INTO background_job (kind, payload) VALUES ('schedule', '9004')")
+      .run();
+
+    const ctx = execCtx();
+    const res = await generate(failingEnqueueEnv(env), 47, 470, {}, ctx);
+    expect(res.status).toBe(500);
+    expect(await msg(res)).toBe("任务入队失败，请重试");
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+
+    const job = sqlGet<{ status: string; error: string | null }>(
+      sqlite,
+      "SELECT status, error FROM schedule_job WHERE id = 9004"
+    );
+    expect(job?.status).toBe("failed");
+    expect(job?.error).toMatch(/^入队失败：/);
+    expect(
+      sqlAll<{ kind: string; payload: string; status: string }>(
+        sqlite,
+        "SELECT kind, payload, status FROM background_job"
+      )
+    ).toEqual([{ kind: "schedule", payload: "9004", status: "pending" }]);
+    expect(countOf(sqlite, 470)).toBe(0);
+  });
+
   it("group loops=1 4 队单循环（结构性无法均衡）：结果不带 balanced，避免误报硬约束", async () => {
     const { env, sqlite } = freshEnv();
     mkTournament(sqlite, 47);
