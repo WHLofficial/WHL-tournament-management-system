@@ -7,11 +7,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import type { Bindings } from "../worker/env";
-import { ensureJobRunner } from "../worker/lib/background-jobs";
+import { ensureJobRunner, processBackgroundJobs } from "../worker/lib/background-jobs";
 import { createJobHandlers } from "../worker/lib/job-handlers";
 import { runHourlyCron } from "../worker/lib/cron-jobs";
 import { runReadModelJob } from "../worker/lib/read-model-job";
-import { applyMigrations, createTestD1, sqlAll } from "./d1";
+import { applyMigrations, createTestD1, sqlAll, sqlGet } from "./d1";
 
 // 整点任务整段替换掉：handler map 只负责「选对人」，runHourlyCron 自己的顺序在
 // tests/cronJobs.test.ts 里单独钉。read-model 保留真实实现（包一层 spy），
@@ -49,10 +49,11 @@ describe("createJobHandlers", () => {
     vi.mocked(runReadModelJob).mockClear();
   });
 
-  it("只注册 read-model 与 cron-hourly 两种 kind", () => {
+  it("注册 read-model、cron-hourly 与 schedule 三种 kind", () => {
     expect(Object.keys(createJobHandlers({} as Bindings)).sort()).toEqual([
       "cron-hourly",
       "read-model",
+      "schedule",
     ]);
   });
 
@@ -90,6 +91,72 @@ describe("createJobHandlers", () => {
       "id:standings:global",
       "url:https://compute.internal/rebuild?rebuild=stats",
     ]);
+  });
+
+  it('"schedule" 把载荷转成 jobId：跑完真实赛程任务并置 done', async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    applyMigrations(sqlite);
+    const iso = "2026-01-01T00:00:00Z";
+    sqlite
+      .prepare(
+        "INSERT INTO user (id, name, email, password_hash, role, locked, must_change_pw) VALUES (1, '管理员', '', 'x', 'admin', 0, 0)"
+      )
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (46, 1, '赛46', 'round_robin', 'running', 1, ?)"
+      )
+      .run(iso);
+    sqlite
+      .prepare(
+        "INSERT INTO stage (id, tournament_id, kind, sort_order, config_json) VALUES (460, 46, 'round_robin', 1, ?)"
+      )
+      .run(JSON.stringify({ loops: 2 }));
+    for (let i = 0; i < 4; i++) {
+      sqlite
+        .prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (?, 1, ?, ?)")
+        .run(40 + i, `T${40 + i}`, iso);
+      sqlite
+        .prepare("INSERT INTO entry (id, tournament_id, team_id, seed, group_id) VALUES (?, 46, ?, ?, NULL)")
+        .run(460 + i, 40 + i, i + 1);
+    }
+    sqlite
+      .prepare(
+        "INSERT INTO schedule_job (id, tournament_id, stage_id, kind, mode, status, seed, budget_ms, created_at) VALUES (9, 46, 460, 'generate_double', 'asymmetric', 'pending', 42, 15000, ?)"
+      )
+      .run(iso);
+    sqlite.prepare("INSERT INTO background_job (kind, payload) VALUES ('schedule', '9')").run();
+    const env = { DB: createTestD1(sqlite) } as unknown as Bindings;
+
+    const counts = await processBackgroundJobs(env.DB, createJobHandlers(env));
+
+    expect(counts).toEqual({ claimed: 1, done: 1, failed: 0 });
+    expect(sqlGet<{ status: string }>(sqlite, "SELECT status FROM schedule_job WHERE id = 9")?.status).toBe(
+      "done"
+    );
+    expect(sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM match WHERE stage_id = 460")?.n).toBe(
+      12
+    );
+    expect(sqlGet<{ status: string }>(sqlite, "SELECT status FROM background_job WHERE id = 1")?.status).toBe(
+      "done"
+    );
+  });
+
+  it('"schedule" 非法载荷：背景任务 failed，不碰 schedule_job', async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    applyMigrations(sqlite);
+    sqlite.prepare("INSERT INTO background_job (kind, payload) VALUES ('schedule', 'abc')").run();
+    const env = { DB: createTestD1(sqlite) } as unknown as Bindings;
+
+    const counts = await processBackgroundJobs(env.DB, createJobHandlers(env));
+
+    expect(counts).toEqual({ claimed: 1, done: 0, failed: 1 });
+    const row = sqlGet<{ status: string; last_error: string }>(
+      sqlite,
+      "SELECT status, last_error FROM background_job WHERE id = 1"
+    );
+    expect(row?.status).toBe("failed");
+    expect(row?.last_error).toBe("invalid schedule job id: abc");
   });
 });
 

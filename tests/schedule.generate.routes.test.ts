@@ -4,12 +4,14 @@
 // 目前没有独立的纯函数测试文件，本文件是通过路由间接覆盖其结论的第一处覆盖；
 // 这里钉的是「算法结论 → 写库结果」这一段：种子号到 entry 的映射、轮空预填、
 // 重生成清空、各守卫的中文报错与状态码。
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import * as scheduleRoute from "../worker/routes/admin/schedule";
 import { completeDoubleOrder } from "../worker/lib/doubleSchedule";
 import { recoverScheduleJobs } from "../worker/lib/schedule-jobs";
+import { processBackgroundJobs } from "../worker/lib/background-jobs";
+import { createJobHandlers } from "../worker/lib/job-handlers";
 import type { Bindings } from "../worker/env";
 import { applyMigrations, createTestDb, createTestD1, createTestKV, sqlAll, sqlGet } from "./d1";
 
@@ -57,6 +59,27 @@ const msg = async (res: Response) => ((await res.json()) as { message?: string }
 
 const generate = (env: Env, tid: number, stageId: number, body: Record<string, unknown> = {}) =>
   post(env, `/api/admin/tournaments/${tid}/stages/${stageId}/generate`, body);
+
+// P2-D2：路由只建任务 + 入队一条 schedule background_job；测试里手动跑一轮
+// JobRunnerDO 的 handler map 把任务驱动到终态。
+const runQueue = (env: Env) =>
+  processBackgroundJobs(env.DB as unknown as D1Database, createJobHandlers(env as unknown as Bindings));
+
+// 入队失败环境：只有 background_job 的 prepare 抛错，其余语句照常执行。
+function failingEnqueueEnv(env: Env): Env {
+  const base = env.DB as unknown as Record<string, unknown>;
+  const prepare = base.prepare as (sql: string) => unknown;
+  return {
+    ...env,
+    DB: {
+      ...base,
+      prepare(sql: string) {
+        if (sql.includes("background_job")) throw new Error("模拟入队失败");
+        return prepare(sql);
+      },
+    } as unknown as D1Database,
+  };
+}
 const get = (env: Env, path: string) => app.request(path, { headers: AUTH }, env);
 const jobUrl = (tid: number, stageId: number, jobId: number | string) =>
   `/api/admin/tournaments/${tid}/stages/${stageId}/schedule-jobs/${jobId}`;
@@ -259,7 +282,7 @@ describe("赛程生成：循环赛", () => {
     expect(rows.every((r) => r.home_entry_id !== null && r.away_entry_id !== null)).toBe(true);
   });
 
-  it("loops=2：202 + jobId，内联执行后 GET job 为 done 且 result 齐全", async () => {
+  it("loops=2：202 入队一条 schedule 任务，消费后 GET job 为 done 且 result 齐全", async () => {
     const { env, sqlite } = freshEnv();
     mkTournament(sqlite, 46);
     mkEntries(sqlite, 46, [460, 461, 462, 463]);
@@ -269,7 +292,22 @@ describe("赛程生成：循环赛", () => {
     expect(res.status).toBe(202);
     const { jobId, status } = (await res.json()) as { jobId: number; status: string };
     expect(jobId).toBeGreaterThan(0);
-    expect(status).toBe("done"); // vitest 无 ExecutionContext，内联执行：POST 返回时任务已结束（spec §6.6）
+    expect(status).toBe("pending"); // P2-D2：请求只入队，执行交给 JobRunnerDO
+
+    // 恰好一条 schedule 任务，payload 是 jobId；请求返回时还没写场次
+    expect(
+      sqlAll<{ kind: string; payload: string; status: string }>(
+        sqlite,
+        "SELECT kind, payload, status FROM background_job"
+      )
+    ).toEqual([{ kind: "schedule", payload: String(jobId), status: "pending" }]);
+    expect(
+      sqlGet<{ status: string }>(sqlite, "SELECT status FROM schedule_job WHERE id = ?", jobId)?.status
+    ).toBe("pending");
+    expect(countOf(sqlite, 460)).toBe(0);
+
+    await runQueue(env);
+    expect(sqlGet<{ status: string }>(sqlite, "SELECT status FROM background_job")?.status).toBe("done");
 
     const jobRes = await get(env, jobUrl(46, 460, jobId));
     expect(jobRes.status).toBe(200);
@@ -309,14 +347,19 @@ describe("赛程生成：循环赛", () => {
     const res = await generate(env, 46, 460);
     expect(res.status).toBe(202);
     expect(await res.json()).toEqual({ jobId: 9001, status: "pending" });
+    // 复用的 pending 任务补一条入队（幂等：INSERT OR IGNORE 仍只有一行）
+    expect(
+      sqlAll<{ payload: string; status: string }>(sqlite, "SELECT payload, status FROM background_job")
+    ).toEqual([{ payload: "9001", status: "pending" }]);
 
-    // running 同样复用，状态原样回显；不创建第二条任务
+    // running 同样复用，状态原样回显；不创建第二条任务，也不重复入队
     sqlite.prepare("UPDATE schedule_job SET status = 'running' WHERE id = 9001").run();
     const res2 = await generate(env, 46, 460);
     expect(res2.status).toBe(202);
     expect(await res2.json()).toEqual({ jobId: 9001, status: "running" });
     const jobs = sqlAll<{ id: number }>(sqlite, "SELECT id FROM schedule_job");
     expect(jobs).toHaveLength(1);
+    expect(sqlAll<{ id: number }>(sqlite, "SELECT id FROM background_job")).toHaveLength(1);
   });
 
   it("复用（真实任务回拨）：POST 拿 jobId → 手工回拨 pending → 再 POST 返回同一 jobId 且不重跑", async () => {
@@ -328,15 +371,17 @@ describe("赛程生成：循环赛", () => {
     const res1 = await generate(env, 46, 460);
     const { jobId } = (await res1.json()) as { jobId: number };
     expect(jobId).toBeGreaterThan(0);
-
-    // 模拟「任务卡在 pending」：路由自建的任务回拨状态
-    sqlite.prepare("UPDATE schedule_job SET status = 'pending' WHERE id = ?").run(jobId);
+    // 请求返回时任务天然停在 pending（队列还没消费），模拟「任务卡在 pending」
+    expect(
+      sqlGet<{ status: string }>(sqlite, "SELECT status FROM schedule_job WHERE id = ?", jobId)?.status
+    ).toBe("pending");
 
     const res2 = await generate(env, 46, 460);
     expect(res2.status).toBe(202);
-    // 复用分支只回显当前状态、不重复创建也不重跑（spec §6.2）
+    // 复用分支只回显当前状态、不重复创建也不重跑（spec §6.2）；已存在的 pending 入队行保持一行
     expect(await res2.json()).toEqual({ jobId, status: "pending" });
     expect(sqlAll<{ id: number }>(sqlite, "SELECT id FROM schedule_job")).toHaveLength(1);
+    expect(sqlAll<{ id: number }>(sqlite, "SELECT id FROM background_job")).toHaveLength(1);
     const job = (await (await get(env, jobUrl(46, 460, jobId))).json()) as JobResponse;
     expect(job.status).toBe("pending"); // 复用路径不触发执行
   });
@@ -402,6 +447,7 @@ describe("赛程生成：循环赛", () => {
     mkStage(sqlite, 460, 46, "round_robin", 1, { loops: 2 });
 
     await generate(env, 46, 460);
+    await runQueue(env);
     const latest = await get(env, jobUrl(46, 460, "latest"));
     expect(latest.status).toBe(200);
     const job = (await latest.json()) as JobResponse;
@@ -421,6 +467,7 @@ describe("赛程生成：循环赛", () => {
 
     // 先用默认 asymmetric 生成成功（12 场）
     await generate(env, 46, 460);
+    await runQueue(env);
     const before = rowsOf(sqlite, 460);
     expect(before).toHaveLength(12);
 
@@ -428,7 +475,8 @@ describe("赛程生成：循环赛", () => {
     const res = await generate(env, 46, 460, { mode: "mirror" });
     expect(res.status).toBe(202);
     const { jobId, status } = (await res.json()) as { jobId: number; status: string };
-    expect(status).toBe("failed");
+    expect(status).toBe("pending");
+    await runQueue(env);
 
     const job = (await (await get(env, jobUrl(46, 460, jobId))).json()) as JobResponse;
     expect(job.status).toBe("failed");
@@ -456,6 +504,7 @@ describe("赛程生成：循环赛", () => {
     const res = await generate(env, 46, 460);
     expect(res.status).toBe(202);
     const { jobId } = (await res.json()) as { jobId: number };
+    await runQueue(env);
     const job = (await (await get(env, jobUrl(46, 460, jobId))).json()) as JobResponse;
     expect(job.status).toBe("done");
     expect(job.result?.kickoffCleared).toBe(1);
@@ -467,6 +516,42 @@ describe("赛程生成：循环赛", () => {
       "SELECT COUNT(*) AS n FROM match WHERE stage_id = 460 AND (kickoff_week IS NOT NULL OR kickoff_day IS NOT NULL OR kickoff_time IS NOT NULL)"
     );
     expect(marked?.n).toBe(0);
+  });
+
+  it("入队失败：500、任务置 failed、无场次、无 waitUntil（双循环与小组同一路径）", async () => {
+    const { env, sqlite } = freshEnv();
+    mkTournament(sqlite, 46);
+    mkEntries(sqlite, 46, [460, 461, 462, 463]);
+    mkStage(sqlite, 460, 46, "round_robin", 1, { loops: 2 });
+    mkStage(sqlite, 470, 46, "group", 2, { group_count: 2, group_size: 2, loops: 1 });
+    mkGroups(sqlite, 470, ["A", "B"]);
+    for (const e of [460, 461]) setGroup(sqlite, e, 900);
+    for (const e of [462, 463]) setGroup(sqlite, e, 901);
+
+    const ctx = { waitUntil: vi.fn(), passThroughOnException: () => {} };
+    const failing = failingEnqueueEnv(env);
+    const postWithCtx = (path: string) =>
+      app.request(path, { method: "POST", headers: AUTH, body: "{}" }, failing, ctx as never);
+
+    for (const stageId of [460, 470]) {
+      const res = await postWithCtx(`/api/admin/tournaments/46/stages/${stageId}/generate`);
+      expect(res.status).toBe(500);
+      expect(await msg(res)).toBe("任务入队失败，请重试");
+    }
+
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(sqlAll<{ id: number }>(sqlite, "SELECT id FROM background_job")).toHaveLength(0);
+    const jobs = sqlAll<{ status: string; error: string }>(
+      sqlite,
+      "SELECT status, error FROM schedule_job ORDER BY id"
+    );
+    expect(jobs).toHaveLength(2);
+    for (const job of jobs) {
+      expect(job.status).toBe("failed");
+      expect(job.error).toBe("入队失败：模拟入队失败");
+    }
+    expect(countOf(sqlite, 460)).toBe(0);
+    expect(countOf(sqlite, 470)).toBe(0);
   });
 
   it("预检失败不建 job：取人来源未完赛 → 400，schedule_job 无行", async () => {
@@ -489,7 +574,8 @@ describe("赛程生成：循环赛", () => {
     mkTournament(sqlite, 46);
     mkEntries(sqlite, 46, [460, 461, 462, 463]);
     mkStage(sqlite, 460, 46, "round_robin", 1, { loops: 2 });
-    await generate(env, 46, 460); // done 任务一行
+    await generate(env, 46, 460); // 建任务并入队
+    await runQueue(env); // 消费后写入场次，任务 done
     setStatus(
       sqlite,
       sqlGet<{ id: number }>(sqlite, "SELECT id FROM match WHERE stage_id = 460 LIMIT 1")!.id,
@@ -597,7 +683,14 @@ describe("赛程生成：小组赛", () => {
     const res = await generate(env, 47, 470);
     expect(res.status).toBe(202);
     const accepted = (await res.json()) as { jobId: number; status: string };
-    expect(accepted.status).toBe("done"); // app.request 无 executionCtx：内联跑完再返回
+    expect(accepted.status).toBe("pending"); // P2-D2：请求只入队，执行交给 JobRunnerDO
+    expect(
+      sqlAll<{ kind: string; payload: string; status: string }>(
+        sqlite,
+        "SELECT kind, payload, status FROM background_job"
+      )
+    ).toEqual([{ kind: "schedule", payload: String(accepted.jobId), status: "pending" }]);
+    await runQueue(env);
     const job = await readJob(env, 47, 470, accepted.jobId);
     expect(job.kind).toBe("generate_group");
     expect(job.status).toBe("done");
@@ -626,6 +719,7 @@ describe("赛程生成：小组赛", () => {
     const res = await generate(env, 47, 470);
     expect(res.status).toBe(202);
     const accepted = (await res.json()) as { jobId: number };
+    await runQueue(env);
     const job = await readJob(env, 47, 470, accepted.jobId);
     expect(job.status).toBe("done");
     const body = job.result!;
@@ -653,6 +747,7 @@ describe("赛程生成：小组赛", () => {
     const res = await generate(env, 47, 470);
     expect(res.status).toBe(202);
     const accepted = (await res.json()) as { jobId: number };
+    await runQueue(env);
     const job = await readJob(env, 47, 470, accepted.jobId);
     expect(job.kind).toBe("generate_group");
     expect(job.mode).toBe("asymmetric");
@@ -685,6 +780,7 @@ describe("赛程生成：小组赛", () => {
     const res = await generate(env, 47, 470, { mode: "mirror" });
     expect(res.status).toBe(202);
     const accepted = (await res.json()) as { jobId: number };
+    await runQueue(env);
     const job = await readJob(env, 47, 470, accepted.jobId);
     const body = job.result!;
     expect(job.kind).toBe("generate_group");
@@ -709,6 +805,7 @@ describe("赛程生成：小组赛", () => {
 
     const res = await generate(env, 47, 470);
     expect(res.status).toBe(202);
+    await runQueue(env);
     const round1 = rowsOf(sqlite, 470).filter((r) => r.round === 1);
     expect(round1).toHaveLength(2);
     expect(round1.map((r) => r.slot)).toEqual([1, 2]); // A 组第 1 场、B 组第 1 场依次编号
@@ -725,6 +822,7 @@ describe("赛程生成：小组赛", () => {
 
     const res = await generate(env, 47, 470);
     expect(res.status).toBe(202);
+    await runQueue(env);
     const keys = rowsOf(sqlite, 470).map((r) => `${r.round}:${r.slot}`);
     expect(new Set(keys).size).toBe(keys.length);
   });
@@ -739,6 +837,7 @@ describe("赛程生成：小组赛", () => {
     for (const e of [473, 474, 475]) setGroup(sqlite, e, 901);
     const first = await generate(env, 47, 470);
     expect(first.status).toBe(202);
+    await runQueue(env);
     expect(countOf(sqlite, 470)).toBe(6);
 
     for (const e of [470, 471, 472, 473, 474, 475]) setGroup(sqlite, e, null);
@@ -785,6 +884,7 @@ describe("赛程生成：小组赛", () => {
 
     const first = await generate(env, 47, 470);
     expect(first.status).toBe(202);
+    await runQueue(env);
     expect(countOf(sqlite, 470)).toBe(12); // 2 组 × 3 队双循环各 6 场
     setStatus(
       sqlite,

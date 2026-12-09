@@ -23,6 +23,7 @@ import {
   type RebuildSource,
 } from "../../lib/rebuild-guard";
 import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
+import { enqueueBackgroundJob } from "../../lib/background-jobs";
 import {
   claimScheduleJob,
   createOrReuseScheduleJob,
@@ -602,7 +603,7 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
     }
     if (poolList.length < 2) return fail(c, 400, "报名不足 2 支，无法生成赛程");
 
-    // 双循环（spec §6.2）：同步预检已过 → 活跃任务复用/冲突 409 → 建 job 异步执行
+    // 双循环（spec §6.2）：同步预检已过 → 活跃任务复用/冲突 409 → 建 job 入队，由 JobRunnerDO 执行
     if (cfg.loops === 2) {
       // 建任务（含并发窗口）：同 mode 活跃任务复用、异 mode 409；并发撞唯一索引时回读复用，
       // 不让竞争请求漏成 500（设计 §6.2 同阶段单活跃任务）。
@@ -616,26 +617,17 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
       });
       if (!created.ok) return fail(c, 409, "该阶段已有另一种模式的任务在跑");
       if (created.reused) {
-        // 复用：不重复创建，返回同一个 jobId 与当前状态
+        // 复用：不重复创建；pending 补一次入队（幂等），running 不重复投递
+        if (created.status === "pending" && !(await enqueueScheduleJob(env, created.jobId))) {
+          return fail(c, 500, "任务入队失败，请重试");
+        }
         return c.json({ jobId: created.jobId, status: created.status }, 202);
       }
       const jobId = created.jobId;
-      // app.request(...) 没有 ExecutionContext，c.executionCtx 会抛错（spec §6.6）：
-      // 生产走 waitUntil；vitest 内联 await，POST 返回时任务已结束，便于断言 result。
-      const exec = (() => {
-        try {
-          return c.executionCtx;
-        } catch {
-          return null;
-        }
-      })();
-      if (exec) {
-        exec.waitUntil(runScheduleJob(env, jobId));
-        return c.json({ jobId, status: "pending" }, 202);
-      }
-      await runScheduleJob(env, jobId);
-      const job = await readScheduleJob(env.DB, tid, stageId, jobId);
-      return c.json({ jobId, status: job?.status ?? "pending" }, 202);
+      // Free 的请求 CPU 预算只有 10ms：生成放进 JobRunnerDO（30s CPU）消费 background_job，
+      // 请求路径只建任务 + 入队，立即 202；入队失败则任务置 failed，前端可重试。
+      if (!(await enqueueScheduleJob(env, jobId))) return fail(c, 500, "任务入队失败，请重试");
+      return c.json({ jobId, status: "pending" }, 202);
     }
 
     // 单循环：同步写入；活跃双循环任务期间拒绝，避免互相删写（spec §6.2）
@@ -692,24 +684,16 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
     });
     if (!created.ok) return fail(c, 409, "该阶段已有另一种模式的任务在跑");
     if (created.reused) {
+      // 与双循环分支一致：pending 复用补入队（幂等），running 不重复投递
+      if (created.status === "pending" && !(await enqueueScheduleJob(env, created.jobId))) {
+        return fail(c, 500, "任务入队失败，请重试");
+      }
       return c.json({ jobId: created.jobId, status: created.status }, 202);
     }
     const jobId = created.jobId;
-    // 与双循环分支同一套执行策略（spec §6.6）：生产 waitUntil，app.request 内联 await。
-    const exec = (() => {
-      try {
-        return c.executionCtx;
-      } catch {
-        return null;
-      }
-    })();
-    if (exec) {
-      exec.waitUntil(runScheduleJob(env, jobId));
-      return c.json({ jobId, status: "pending" }, 202);
-    }
-    await runScheduleJob(env, jobId);
-    const job = await readScheduleJob(env.DB, tid, stageId, jobId);
-    return c.json({ jobId, status: job?.status ?? "pending" }, 202);
+    // 与双循环分支同一套入队策略（P2-D2）：请求只入队，JobRunnerDO 消费。
+    if (!(await enqueueScheduleJob(env, jobId))) return fail(c, 500, "任务入队失败，请重试");
+    return c.json({ jobId, status: "pending" }, 202);
   }
 
   const injurySnapshot = await snapshotStageEntities(env.DB, stageId);
@@ -730,6 +714,20 @@ const GENERATE_BUDGET_MS = 15000; // §5.8：generate 异步预算
 const GROUP_BUDGET_MS = 4000; // §5.8：group 双循环搜索预算（异步 runner 内使用）
 const ACTIVE_JOB_GUARD = "该阶段已有双循环生成任务在跑，请等它结束";
 const GROUPS_EMPTY_MSG = "先抽签分组（且每组至少 2 队）才能生成小组赛程";
+
+// 入队：请求路径唯一的投递动作。失败时把任务直接置 failed（不静默留在 pending），
+// 返回 false 让路由回 500，前端可立即重试。
+async function enqueueScheduleJob(env: AppEnv["Bindings"], jobId: number): Promise<boolean> {
+  try {
+    await enqueueBackgroundJob(env.DB, "schedule", String(jobId));
+    return true;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    console.error(`[schedule-job] 任务 ${jobId} 入队失败：${message}`);
+    await failScheduleJob(env.DB, jobId, `入队失败：${message}`).catch(() => {});
+    return false;
+  }
+}
 
 // group 循环赛违例的中文描述（§7.3）：team X 的 X 是 entryId
 function describeViolation(v: Violation, pool: EntryRow[]): string {
@@ -985,7 +983,8 @@ async function runGroupScheduleJob(env: AppEnv["Bindings"], job: ScheduleJobExec
 
 // 任务执行器（spec §6.3）：claim → 重新预检 → 生成 → 失败只标记（旧赛程保留）/
 // 成功与场次写入同批提交完成标记。放在本文件以复用 loadStage/takeRangePool/writeAndRebuild，
-// 避免循环依赖。任何异常 failScheduleJob + 记日志，不抛出到请求链（waitUntil 无接收方）。
+// 避免循环依赖。任何异常 failScheduleJob + 记日志，不抛出：任务自身状态已落库，
+// background_job handler 不必失败重试。
 export async function runScheduleJob(env: AppEnv["Bindings"], jobId: number): Promise<void> {
   try {
     // 1) 抢任务：changes=0 说明已被别的执行器领走

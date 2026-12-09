@@ -1,7 +1,7 @@
 import type { Bindings } from "../env";
 
-/** 目前有读模型重建与整点 cron 两种任务；新增任务时在这里加 kind，并在 JobRunnerDO 里注册 handler。 */
-export type BackgroundJobKind = "read-model" | "cron-hourly";
+/** 目前有读模型重建、整点 cron 与赛程生成三种任务；新增任务时在这里加 kind，并在 JobRunnerDO 里注册 handler。 */
+export type BackgroundJobKind = "read-model" | "cron-hourly" | "schedule";
 
 /** 消费时读取的最小行投影（其余列只在 SQL 侧参与判定）。 */
 export type BackgroundJobRow = {

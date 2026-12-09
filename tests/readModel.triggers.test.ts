@@ -6,6 +6,9 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
+import type { Bindings } from "../worker/env";
+import { processBackgroundJobs } from "../worker/lib/background-jobs";
+import { createJobHandlers } from "../worker/lib/job-handlers";
 import { applyMigrations, createTestD1, createTestKV, insertPlayer, sqlAll, sqlGet } from "./d1";
 import { fullEnv as fullSeasonEnv, routeEnvOf } from "./kickoff-season.fixtures";
 
@@ -110,6 +113,10 @@ function stubCompute(env: Env) {
 type JobRow = { kind: string; payload: string; status: string };
 const jobs = (sqlite: DatabaseSync): JobRow[] =>
   sqlAll<JobRow>(sqlite, "SELECT kind, payload, status FROM background_job ORDER BY id");
+
+// 赛程任务已改为入队，测试里手动驱动一遍 JobRunnerDO 的 handler map 到终态。
+const runQueue = (env: Env) =>
+  processBackgroundJobs(env.DB as unknown as D1Database, createJobHandlers(env as unknown as Bindings));
 const clearJobs = (sqlite: DatabaseSync) => sqlite.prepare("DELETE FROM background_job").run();
 
 const execCtx = () => ({ waitUntil: vi.fn(), passThroughOnException: () => {} });
@@ -932,7 +939,7 @@ describe("读模型触发：赛事/报名/赛程", () => {
     ]);
   });
 
-  it("小组赛程生成先完成伤病重算，再入队 rebuild=toplists,stats&tid=8", async () => {
+  it("小组赛程生成：先入队 schedule 任务，消费后再入队 rebuild=toplists,stats&tid=8", async () => {
     const { env, sqlite } = freshEnv();
     seedTournament8(sqlite);
     seedGroupStage8(sqlite);
@@ -941,13 +948,21 @@ describe("读模型触发：赛事/报名/赛程", () => {
     const ordered = enqueueOrderEnv(env);
 
     const res = await post(ordered.env, "/api/admin/tournaments/8/stages/80/generate", {});
-    // 小组赛程改为后台任务（P2-D）：无 executionCtx 时 runner 内联执行，返回时任务已 done。
+    // P2-D2：请求路径只入队 schedule 任务，赛程由 JobRunnerDO 消费。
     expect(res.status).toBe(202);
-    expect((await res.json()).status).toBe("done");
+    expect((await res.json()).status).toBe("pending");
     expect(compute.idFromName).not.toHaveBeenCalled();
-    // group 分支的入队也必须在重算之后（顺序错了这里会是 0）
-    expect(ordered.snapshots).toEqual([1]);
+    // 请求返回时重算还没发生：schedule 入队快照为 0
+    expect(ordered.snapshots).toEqual([0]);
+    expect(jobs(sqlite)).toEqual([{ kind: "schedule", payload: "1", status: "pending" }]);
+
+    await runQueue(ordered.env);
+    expect(sqlGet<{ status: string }>(sqlite, "SELECT status FROM schedule_job")?.status).toBe("done");
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    // group 分支的读模型入队也必须在重算之后（顺序错了这里会是 0）
+    expect(ordered.snapshots).toEqual([0, 1]);
     expect(jobs(sqlite)).toEqual([
+      { kind: "schedule", payload: "1", status: "done" },
       { kind: "read-model", payload: "rebuild=toplists,stats&tid=8", status: "pending" },
     ]);
   });
@@ -957,12 +972,18 @@ describe("读模型触发：赛事/报名/赛程", () => {
     seedTournament8(sqlite, { loops: 2 });
     const compute = stubCompute(env);
 
-    // 没有 executionCtx：runScheduleJob 在请求内联执行，返回时任务已经 done。
+    // P2-D2：请求路径只入队，赛程由 JobRunnerDO 消费后再入队读模型。
     const res = await post(env, "/api/admin/tournaments/8/stages/80/generate", { mode: "asymmetric" });
     expect(res.status).toBe(202);
-    expect((await res.json()).status).toBe("done");
+    expect((await res.json()).status).toBe("pending");
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([{ kind: "schedule", payload: "1", status: "pending" }]);
+
+    await runQueue(env);
+    expect(sqlGet<{ status: string }>(sqlite, "SELECT status FROM schedule_job")?.status).toBe("done");
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
+      { kind: "schedule", payload: "1", status: "done" },
       { kind: "read-model", payload: "rebuild=toplists,stats&tid=8", status: "pending" },
     ]);
   });
