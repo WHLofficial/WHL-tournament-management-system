@@ -197,7 +197,13 @@ describe("scheduleSeason 尊重排期钉子", () => {
     const { db } = solverEnv();
     const r = await scheduleSeason(db, 1, {
       ...OPTS,
-      pins: [pin(9002, 201, 2, "18:00"), pin(9001, 201, 2, "21:00")],
+      // 9002 注入两次（不同档位）：归一化按 matchId 去重，只保留第一次出现的钉子，
+      // 否则重复项会进 fixed 并触发 duplicate 冲突。
+      pins: [
+        pin(9002, 201, 2, "18:00"),
+        pin(9001, 201, 2, "21:00"),
+        pin(9002, 201, 2, "21:00"),
+      ],
     });
     for (const c of r.candidates) expect(c.pinnedMatchIds).toEqual([9001, 9002]);
   });
@@ -343,6 +349,8 @@ describe("赛季排期钉子：预览/提交链路", () => {
   it("与钉子无关的硬冲突仍然 409", async () => {
     const { env, sqlite } = solverEnv();
     // 9002 已开赛并占住末轮的 23:59；9003 会被排到同一时刻，四队同队 0h 间隔。
+    // 依赖固定 seed=7/steps=80 下末轮折叠到 day 7 23:59；换 seed 或改夹具时，
+    // 需要保证每个可用档位都能产生「与钉子无关」的硬冲突，否则本用例前提失效。
     sqlite
       .prepare(
         "UPDATE match SET status = 'finished', kickoff_week = 1, kickoff_day = 7, kickoff_time = '23:59' WHERE id = 9002"

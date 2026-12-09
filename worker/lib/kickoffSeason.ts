@@ -1208,7 +1208,7 @@ export type SeasonCandidate = {
   violations: SeasonViolation[];
   /** 该候选最终状态下仍未排上的可动场（不是搜索前的快照） */
   unplacedMatchIds: number[];
-  /** 该候选最终状态下不动的现有时刻（已开赛 / 已公布段 / 越窗改期 / 范围外） */
+  /** 该候选最终状态下不动的现有时刻（已开赛 / 已公布段 / 越窗改期 / 范围外 / 钉住） */
   fixed: SeasonPlacement[];
   /** 提案指纹：不动场 + 本提案的全量 placements 的 SHA-256（与 revision hash 同口径） */
   hash: string;
