@@ -118,6 +118,16 @@ describe("赛季规则：读写与影响试算", () => {
     expect(rules[0].minGapHours).toBe(36);
   });
 
+  it("PUT minGapHours 0 → 400，规则与表都不变", async () => {
+    // R9：DB 是权威（CHECK min_gap_hours > 0 且 soft/report >= min），三档下限是 1，不是 0。
+    const { env, sqlite } = freshEnv();
+    const res = await putRules(env, [{ ...ALL_WITH_MIN_36, minGapHours: 0 }]);
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { message: string }).message).toContain("1..168");
+    expect((await getRules(env))[0].minGapHours).toBe(48);
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM season_rule").get()).toEqual({ n: 0 });
+  });
+
   it("PUT 空 body / 坏 JSON → 400 而不是 500", async () => {
     const { env } = freshEnv();
     const empty = await call(env, "/api/admin/seasons/1/schedule/rules", {

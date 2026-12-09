@@ -698,7 +698,7 @@ export function validateSeasonRuleSet(rules: SeasonRule[]): string | null {
       softGapHours: r.softGapHours,
       reportGapHours: r.reportGapHours,
     })) {
-      if (!Number.isInteger(value) || value < 0 || value > 168) return `${key} 必须是 0..168 的整数`;
+      if (!Number.isInteger(value) || value < 1 || value > 168) return `${key} 必须是 1..168 的整数`;
     }
     if (!(r.minGapHours <= r.softGapHours && r.softGapHours <= r.reportGapHours))
       return "间隔必须满足 min <= soft <= report";
