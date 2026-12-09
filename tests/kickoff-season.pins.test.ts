@@ -377,7 +377,15 @@ describe("赛季排期钉子", () => {
 
     const res = await putPin(env, 101, { segmentId: 201, day: 7, time: "23:59" });
     expect(res.status).toBe(200);
+    const body = (await res.json()) as { pin: PinDto };
+    expect(body.pin).toMatchObject({ matchId: 101, segmentId: 201, day: 7, time: "23:59" });
     expect(pinCount(sqlite)).toBe(2);
+
+    const preview = await call(env, "/api/admin/seasons/1/schedule/preview", {
+      method: "POST",
+      body: JSON.stringify({ segmentIds: [201] }),
+    });
+    expect(preview.status).toBe(200);
   });
 
   it("已公布段的旧钉子不算间隔：PUT 只按有效钉子校验", async () => {
@@ -392,6 +400,27 @@ describe("赛季排期钉子", () => {
 
     const res = await putPin(env, 103, { segmentId: 203, day: 2, time: "23:59" });
     expect(res.status).toBe(200);
+    const body = (await res.json()) as { pin: PinDto };
+    expect(body.pin).toMatchObject({ matchId: 103, segmentId: 203, day: 2, time: "23:59" });
+    expect(pinCount(sqlite)).toBe(2);
+
+    const preview = await call(env, "/api/admin/seasons/1/schedule/preview", {
+      method: "POST",
+      body: JSON.stringify({ segmentIds: [203] }),
+    });
+    expect(preview.status).toBe(200);
+  });
+
+  it("override 只有标记没有时刻：仍按已改期拒绝，避免写出求解器会丢的钉子", async () => {
+    const { env, sqlite } = pinsEnv();
+    sqlite.prepare("UPDATE match SET kickoff_time = NULL WHERE id = 106").run();
+
+    const res = await putPin(env, 106, { segmentId: 201, day: 2, time: "23:59" });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { message: string }).message).toBe(
+      "该场次已越窗改期，先取消改期再钉住"
+    );
+    expect(pinCount(sqlite)).toBe(0);
   });
 
   it("无双方球队的固定场也算容量：PUT 与 preview 同口径", async () => {
@@ -447,6 +476,40 @@ describe("赛季排期钉子", () => {
         reason: "capacity",
         message: "第 7 天 23:59 档超出容量 2/1",
       },
+    ]);
+  });
+
+  it("无关的旧钉子债务不挡别的场次：PUT 只校验涉及本场的冲突", async () => {
+    const { env, sqlite } = pinsEnv();
+    // 101 和 108 都钉在 cap 1 的 7 天 23:59，形成一笔与 109 无关的容量债。
+    sqlite
+      .prepare(
+        `INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time, note, created_by)
+         VALUES (1, 101, 201, 7, '23:59', NULL, 1), (1, 108, 201, 7, '23:59', NULL, 1)`
+      )
+      .run();
+    expect(pinCount(sqlite)).toBe(2);
+
+    const res = await putPin(env, 109, { segmentId: 201, day: 2, time: "18:00" });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { pin: PinDto };
+    expect(body.pin).toMatchObject({ matchId: 109, segmentId: 201, day: 2, time: "18:00" });
+    expect(pinCount(sqlite)).toBe(3);
+
+    // 把 101 挪到 7 天 18:00（cap 2，且与 108 不共队），旧债解除，仍是 200。
+    const moved = await putPin(env, 101, { segmentId: 201, day: 7, time: "18:00" });
+    expect(moved.status).toBe(200);
+    const movedBody = (await moved.json()) as { pin: PinDto };
+    expect(movedBody.pin).toMatchObject({ matchId: 101, segmentId: 201, day: 7, time: "18:00" });
+    expect(pinCount(sqlite)).toBe(3);
+
+    const rows = sqlite
+      .prepare("SELECT match_id, day, time FROM schedule_pin ORDER BY match_id")
+      .all() as { match_id: number; day: number; time: string }[];
+    expect(rows).toEqual([
+      { match_id: 101, day: 7, time: "18:00" },
+      { match_id: 108, day: 7, time: "23:59" },
+      { match_id: 109, day: 2, time: "18:00" },
     ]);
   });
 

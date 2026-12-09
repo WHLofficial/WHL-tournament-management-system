@@ -57,7 +57,7 @@ function sameRuleValues(a: SeasonRuleDto, b: SeasonRuleDto): boolean {
   );
 }
 
-/** 试算表的范围短名（窄栏里四个字也放得下，不折行） */
+/** 试算表的范围短名（窄栏也能单行放下，不折行） */
 const IMPACT_LABELS: Record<RuleCompetition, string> = {
   all: "容量/未归类",
   top: "顶级",
@@ -271,7 +271,7 @@ export function SeasonRulesDrawer({
                   disabled={busy}
                   onChange={(e) => patchRow(key, { consecutiveHomeExempt: e.target.checked })}
                 />
-                两连主免检
+                两连主只免 64h 软提醒
               </label>
               <label className="season-rule-check">
                 <input

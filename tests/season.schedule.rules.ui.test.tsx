@@ -332,6 +332,30 @@ describe("赛季规则抽屉", () => {
     }
   });
 
+  it("byCompetition 不是数组：影响表仍按四行零值渲染，不崩", async () => {
+    const malformed = {
+      before: { hard: 0, soft: 0, report: 0 },
+      after: { hard: 0, soft: 0, report: 0 },
+      delta: { hard: 0, soft: 0, report: 0 },
+      byCompetition: "oops",
+    } as unknown as RuleImpactDto;
+    installApiMock(undefined, malformed);
+    await mountPage();
+    await click(button("规则"));
+    await click(button("试算影响"));
+
+    const rows = [...host!.querySelectorAll(".season-rule-impact-table tbody tr")];
+    expect(rows).toHaveLength(4);
+    for (const row of rows) {
+      expect([...row.querySelectorAll("td")].map((td) => td.textContent)).toEqual([
+        "0 → 0",
+        "0 → 0",
+        "0 → 0",
+      ]);
+      expect(row.className).toContain("is-zero");
+    }
+  });
+
   it("覆盖全局的赛事行带「覆盖全部赛事」徽标，跟随全局的行没有", async () => {
     installApiMock([
       { competition: "all", ...DEFAULT_RULE },

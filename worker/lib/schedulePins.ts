@@ -157,7 +157,7 @@ export function pinTargetError(
   if (match.homeTeamId == null || match.awayTeamId == null) {
     return { message: "场次没有双方球队", status: 400 };
   }
-  if (match.override && match.kickoffTime != null) {
+  if (match.override) {
     return { message: "该场次已越窗改期，先取消改期再钉住", status: 409 };
   }
   if (match.status !== "pending") return { message: "场次已开打，不能钉住", status: 409 };
