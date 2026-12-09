@@ -6226,6 +6226,72 @@ button.add-stage {
 }
 .season-toast.show { opacity: 1; transform: translateY(0); }
 
+/* 规则抽屉（右侧固定窄栏，mockup §7.1）：375px 下也一列放下，不横向溢出 */
+.season-rule-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 55;
+  width: min(420px, 100vw);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px 20px;
+  background: var(--paper);
+  border-left: 1px solid var(--line-strong);
+  box-shadow: -16px 0 48px rgba(10, 61, 36, 0.16);
+  overflow-y: auto;
+}
+.season-rule-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.season-rule-head h2 { margin: 0 0 4px; font-family: var(--font-display); font-size: 22px; }
+.season-rule-head p { margin: 0; font-size: 12px; line-height: 1.5; }
+.season-rule-rows { display: grid; gap: 10px; }
+.season-rule-row {
+  margin: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: grid;
+  gap: 8px;
+}
+.season-rule-row legend { padding: 0 4px; font-weight: 600; font-size: 13px; }
+.season-rule-row label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.season-rule-row input[type="number"] {
+  width: 84px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.season-rule-row input[type="number"]:focus { outline: 2px solid rgba(15, 81, 50, 0.25); outline-offset: 1px; }
+.season-rule-row label.season-rule-check { justify-content: flex-start; flex-wrap: wrap; }
+.season-rule-row p { margin: 0; font-size: 12px; }
+.season-rule-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.season-rule-impact {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.season-rule-impact p { margin: 2px 0; }
+.season-rule-error { margin: 0; color: var(--hard); font-size: 12px; line-height: 1.5; }
+
 @media (max-width: 820px) {
   .sb-ins-layout { grid-template-columns: 1fr; gap: 14px; }
   .sb-ins-table { border-left: 0; padding-left: 0; border-top: 1px solid var(--border); padding-top: 12px; }

@@ -67,11 +67,37 @@ export type OverviewDto = {
   savedSegmentIds: number[];
   violations: SeasonViolationDto[];
   revisions: RevisionDto[];
+  /** season_rule 全量行（后端保证至少有一行 all）；规则抽屉是它的唯一编辑入口 */
+  rules: SeasonRuleDto[];
   /**
    * 0039 §4.3：stage_round_window 映射行（段=窗口，windowId 即 segments[].id）。
    * 可选字段：后端未部署/未迁移时响应里没有它，展示一律回落裸 round（旧口径）。
    */
   stageRoundWindows?: StageRoundWindowDto[];
+};
+
+/** 与 worker/lib/kickoffSeason.ts 的 SeasonRule 同形（GET/PUT /schedule/rules） */
+export type SeasonRuleDto = {
+  competition: "all" | "top" | "sub" | "cup";
+  minGapHours: number;
+  softGapHours: number;
+  reportGapHours: number;
+  consecutiveHomeExempt: boolean;
+  lastRoundSimultaneous: boolean;
+};
+
+export type RuleImpactCounts = { hard: number; soft: number; report: number };
+
+/** PUT rules?dryRun=true 的试算结果：before=当前库里的规则，after=提交的规则 */
+export type RuleImpactDto = {
+  before: RuleImpactCounts;
+  after: RuleImpactCounts;
+  delta: RuleImpactCounts;
+  byCompetition: Array<{
+    competition: SeasonRuleDto["competition"];
+    before: RuleImpactCounts;
+    after: RuleImpactCounts;
+  }>;
 };
 
 /** 0039 §4.3：GET /schedule 的映射行（worker/routes/admin/kickoffSeason.ts:192 组装） */
@@ -321,6 +347,7 @@ export function useSeasonSchedule(seasonId: number) {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
+  const [ruleImpact, setRuleImpact] = useState<RuleImpactDto | null>(null);
   // 赛季切换后旧请求可能晚回来；用 ref 记当前赛季，别让旧响应覆盖新总览。
   const seasonIdRef = useRef(seasonId);
   useEffect(() => {
@@ -331,13 +358,14 @@ export function useSeasonSchedule(seasonId: number) {
     const requested = seasonId;
     const body = await api<OverviewDto>(`/api/admin/seasons/${requested}/schedule`);
     if (seasonIdRef.current !== requested || body.season.id !== requested) return;
-    setOverview(body);
+    setOverview({ ...body, rules: body.rules ?? [] });
   }, [seasonId]);
 
   useEffect(() => {
     setOverview(null);
     setPreview(null);
     setMsg(null);
+    setRuleImpact(null);
     setLoading(true);
     let alive = true;
     loadOverview()
@@ -382,6 +410,25 @@ export function useSeasonSchedule(seasonId: number) {
       return best
         ? `已生成 3 套方案：最优 ${best.key}（硬 ${best.metrics.hard} / 软 ${best.metrics.soft}）`
         : "没有可排的场次";
+    });
+
+  // —— 规则：PUT 全量替换；先 dryRun 试算影响，再落库并刷新体检 ——
+  const previewRules = (rules: SeasonRuleDto[]) =>
+    act(async () => {
+      const r = await api<{ impact: RuleImpactDto }>(`/api/admin/seasons/${seasonId}/schedule/rules`, {
+        method: "PUT",
+        body: { rules, dryRun: true },
+      });
+      setRuleImpact(r.impact);
+      return null;
+    });
+
+  const saveRules = (rules: SeasonRuleDto[]) =>
+    act(async () => {
+      await api(`/api/admin/seasons/${seasonId}/schedule/rules`, { method: "PUT", body: { rules } });
+      setRuleImpact(null);
+      await refresh();
+      return "规则已保存，已按新规则重算体检。";
     });
 
   const commitCandidate = (candidate: CandidateDto, segmentIds?: number[]) =>
@@ -466,6 +513,9 @@ export function useSeasonSchedule(seasonId: number) {
     msg,
     setMsg,
     refresh,
+    ruleImpact,
+    previewRules,
+    saveRules,
     genPreview,
     commitCandidate,
     applySuggestion,

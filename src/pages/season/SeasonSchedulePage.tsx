@@ -17,6 +17,7 @@ import {
 } from "./data";
 import { buildLanes, CalendarView } from "./CalendarView";
 import { boardMinWidth, BoardView, ProposalSheet } from "./BoardView";
+import { SeasonRulesDrawer } from "./SeasonRulesDrawer";
 
 type View = "calendar" | "board";
 
@@ -85,7 +86,11 @@ export function SeasonSchedulePage() {
     busy,
     loading,
     msg,
+    setMsg,
     refresh,
+    ruleImpact,
+    previewRules,
+    saveRules,
     genPreview,
     commitCandidate,
     applySuggestion,
@@ -133,6 +138,10 @@ export function SeasonSchedulePage() {
   useEffect(() => {
     if (proposalModal && !preview) setProposalModal(null);
   }, [preview, proposalModal]);
+
+  // 规则抽屉：四行规则 + 影响试算；保存后 hook 会刷新总览（体检/违规跟着重算）
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const rules = useMemo(() => overview?.rules ?? [], [overview]);
 
   // 操作反馈 toast：hook 的 msg 更新即弹（沿用 msg 文案范式），2.6s 自动收起
   const [toast, setToast] = useState<string | null>(null);
@@ -202,6 +211,16 @@ export function SeasonSchedulePage() {
               </button>
             )}
           </div>
+          <button
+            className="btn ghost"
+            type="button"
+            onClick={() => {
+              setMsg(null);
+              setRulesOpen(true);
+            }}
+          >
+            规则
+          </button>
           {view === "calendar" ? (
             <button className="btn" type="button" onClick={() => window.print()}>
               导出赛历图
@@ -329,6 +348,17 @@ export function SeasonSchedulePage() {
           )}
         </>
       )}
+
+      <SeasonRulesDrawer
+        open={rulesOpen}
+        rules={rules}
+        busy={busy}
+        impact={ruleImpact}
+        message={msg}
+        onClose={() => setRulesOpen(false)}
+        onPreview={(next) => void previewRules(next)}
+        onSave={(next) => void saveRules(next)}
+      />
 
       <div className={`season-toast${toast ? " show" : ""}`} role="status">
         {toast}
