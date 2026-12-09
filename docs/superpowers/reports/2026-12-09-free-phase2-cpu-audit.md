@@ -125,10 +125,10 @@
 3. `runStageRebuildGuard`（`worker/lib/rebuild-guard.ts:250-292`）：
    - 先 `DB.batch([...writeStmts, pendingMarkStmt, ...firstBatchExtra])`（264）；
    - 再 `runStageFollowUp`（269），最多 2 次尝试（178），逐步骤执行（201-216）；
-   - 步骤 1：目标阶段复位（107-122）；
-   - 步骤 2：`buildAutoFillPlan`（127-151）——`takeRangePool` 读积分榜取人（`worker/routes/admin/schedule.ts:2311`）、`readTargetState` 读目标阶段（2329）、必要时 `DELETE FROM match`（2345）、`roundRobinSchedule` 以 `GROUP_BUDGET_MS=4000` 的预算生成（2351-2355）、每场一条 `INSERT INTO match`（2261-2266）；
-   - 步骤 3：`buildStandingsForStagesStmts`（153-156）——对目标阶段及下游按 `sort_order` 级联，每个阶段约 6 次 D1 读（stage/entries/stages/totals/deducts/finished matches，`worker/lib/standings.ts:196-271`）再对每个 entry 一条 `INSERT`；
-   - 步骤末尾在 219-223 逐受影响阶段调 `recalcInjuriesForStage(db, stageId, "schedule_generate", snapshot, ...)`（`replacedStageIds` 并集用于返回值/日志，不是重算入参）；伤停重算先按 `(teamId, seasonId)` 逐实体查 injury id（`worker/lib/injuryTriggers.ts:152-166`，每个实体一次 D1 读），最多 50 条（38），每条 `recalcInjuryLifecycle` 内部预算放开（190-193），请求级 1500ms 是软预算（183-186，检查在每条之前）；
+   - 步骤 1（107-122）：读目标阶段 `kind`；阶段已删则整赛事重算，淘汰阶段在 `source==="scoring"` 时走 `buildAdvanceStmts`（晋级填位），否则走 `buildStandingsChainStmts`（积分榜链，含下游按 `sort_order` 的级联）；每个阶段约 6 次 D1 读（stage/entries/stages/totals/deducts/finished matches，`worker/lib/standings.ts:196-271`）再对每个 entry 一条 `INSERT`；
+   - 步骤 2（127-151，仅 `source==="scoring"` 且有 `autoFill`）：`buildAutoFillPlan`——`takeRangePool` 读积分榜取人（`worker/routes/admin/schedule.ts:2311`）、`readTargetState` 读目标阶段（2329）、必要时 `DELETE FROM match`（2345）、`roundRobinSchedule` 以 `GROUP_BUDGET_MS=4000` 的预算生成（2351-2355）、每场一条 `INSERT INTO match`（2261-2266）；被替换阶段先取 `snapshotStageEntities`（139-145）；
+   - 步骤 3（153-156）：只对步骤 2 实际填过的阶段重算榜（`filledStageIds`），清掉旧榜行；
+   - 三个步骤都跑完后，219-223 对 `snapshots` 里的每个受影响阶段调 `recalcInjuriesForStage(db, stageId, "schedule_generate", snapshot, ...)`（`replacedStageIds` 并集用于返回值/日志，不是重算入参）；伤停重算先按 `(teamId, seasonId)` 逐实体查 injury id（`worker/lib/injuryTriggers.ts:152-166`，每个实体一次 D1 读），最多 50 条（38），每条 `recalcInjuryLifecycle` 内部预算放开（190-193），请求级 1500ms 是软预算（183-186，检查在每条之前）；
    - 失败记录 `last_error/attempts`（235-241），成功清 pending（280）。
 4. `AdvancerError` 时回滚终场写入 + 清 mark，409（360-385）。
 5. `followUpOk` 时 `publicTournamentUrls`（20 个 URL，`worker/lib/public-cache.ts:9-46`）+ `purgePublicUrls`（1 次外部 fetch，`worker/lib/public-cache.ts:52-85`）挂 `waitUntil`（`worker/routes/admin/scoring.ts:389-402`）；随后 1 行 `enqueueReadModelRebuild("rebuild=all&tid=&mid=")`（406-410）。
@@ -145,7 +145,7 @@
 
 ### 4.3 其他同步伤停重算的调用点
 
-`grep -rn "recalcInjuriesForMatches|recalcInjuriesForStage" worker/` 共 **18 个调用点**（不含 `worker/lib/injuryTriggers.ts` 的定义）。全部在写路径的 commit 之后同步执行，并紧跟一次 `enqueueReadModelRebuildSafe`：
+`grep -rn "recalcInjuriesForMatches|recalcInjuriesForStage" worker/` 共 **18 个调用点**（不含 `worker/lib/injuryTriggers.ts` 的定义）。全部在写路径的 commit 之后同步执行；除 `rebuild-guard` 由调用方入队外，各路由随后紧跟一次 `enqueueReadModelRebuildSafe`：
 
 - `worker/lib/rebuild-guard.ts:220`：所有 `runStageRebuildGuard` 的共用点（finish、schedule 的 `writeAndRebuild`、tournaments 的结转/扣分），`recalcInjuriesForStage(..., "schedule_generate", ...)`。
 - `worker/routes/admin/kickoff.ts:682`（kickoff_commit）、`762`（kickoff_clear）、`932`（kickoff_restore）、`1023`（kickoff_clear）、`1135`（kickoff_patch）。
