@@ -6013,6 +6013,10 @@ button.add-stage {
 }
 .sb-tag.ok { color: var(--pitch-800); border-color: #bfd8c7; background: #f0f7f2; }
 .sb-tag.hard { color: var(--hard); border-color: #e2c2bc; background: var(--hard-soft); }
+/* 钉子：状态列里的「已钉住」徽标 + 行内动作（不另加列，保持 5 列场次表宽度） */
+.sb-tag.pin { color: var(--pitch-800); border-color: #c8d9cc; background: #eef6f0; }
+.sb-pin-btn { margin-left: 6px; }
+.sb-pin-btn:disabled { color: var(--muted); cursor: not-allowed; text-decoration: none; }
 .sb-conflict-box {
   border: 1px solid #edd4cf;
   border-left: 3px solid var(--hard);
@@ -6153,6 +6157,21 @@ button.add-stage {
   flex: 0 0 auto;
 }
 .season-sheet-body { padding: 16px 18px 20px; }
+
+/* 钉子弹层：窄表单（日期 / 档位 / 备注 + 操作） */
+.pin-sheet { width: min(420px, 100%); }
+.pin-form { display: grid; gap: 12px; }
+.pin-field { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
+.pin-field select,
+.pin-field input {
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: #fff;
+}
+.pin-error { margin: 0; color: var(--hard); font-size: 12px; }
+.pin-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* 三套排法 */
 .sb-proposals {

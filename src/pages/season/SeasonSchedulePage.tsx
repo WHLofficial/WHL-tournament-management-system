@@ -16,7 +16,7 @@ import {
   type RevisionDto,
 } from "./data";
 import { buildLanes, CalendarView } from "./CalendarView";
-import { boardMinWidth, BoardView, ProposalSheet } from "./BoardView";
+import { boardMinWidth, BoardView, PinDialog, ProposalSheet } from "./BoardView";
 import { SeasonRulesDrawer } from "./SeasonRulesDrawer";
 
 type View = "calendar" | "board";
@@ -97,6 +97,8 @@ export function SeasonSchedulePage() {
     applySuggestion,
     publishRevision,
     restoreRevision,
+    setPin,
+    clearPin,
   } = useSeasonSchedule(seasonId);
   const rows = useMemo(() => tournamentRows(overview), [overview]);
   const lanes = useMemo(() => buildLanes(overview), [overview]);
@@ -143,6 +145,23 @@ export function SeasonSchedulePage() {
   // 规则抽屉：四行规则 + 影响试算；保存后 hook 会刷新总览（体检/违规跟着重算）
   const [rulesOpen, setRulesOpen] = useState(false);
   const rules = useMemo(() => overview?.rules ?? [], [overview]);
+
+  // 钉子弹层：行来自 placements，段 id 由该场反查；切赛季清掉旧目标
+  const [pinTarget, setPinTarget] = useState<{ matchId: number; segmentId: number } | null>(null);
+  useEffect(() => {
+    setPinTarget(null);
+  }, [seasonId]);
+  const openPin = (matchId: number) => {
+    const placement = overview?.placements.find((p) => p.matchId === matchId);
+    if (!placement) return;
+    setMsg(null);
+    setPinTarget({ matchId, segmentId: placement.segmentId });
+  };
+  // 刷新后仍按 matchId 取最新落点，弹层默认值跟着服务端数据走
+  const pinSeg = pinTarget ? (overview?.segments.find((s) => s.id === pinTarget.segmentId) ?? null) : null;
+  const pinPlacement = pinTarget
+    ? (overview?.placements.find((p) => p.matchId === pinTarget.matchId) ?? null)
+    : null;
 
   // 操作反馈 toast：hook 的 msg 更新即弹（沿用 msg 文案范式），2.6s 自动收起
   const [toast, setToast] = useState<string | null>(null);
@@ -336,8 +355,11 @@ export function SeasonSchedulePage() {
             overview={overview}
             lanes={lanes}
             violationsBySegment={violBySeg}
+            pins={overview.pins ?? []}
             busy={busy}
             ops={{ genPreview, commitCandidate, applySuggestion, publishRevision, restoreRevision }}
+            onPin={openPin}
+            onUnpin={(matchId) => void clearPin(matchId)}
           />
           {proposalModal && preview && (
             <ProposalSheet
@@ -346,6 +368,29 @@ export function SeasonSchedulePage() {
               busy={busy}
               onCommit={(cand, segmentIds) => commitCandidate(cand, segmentIds)}
               onClose={() => setProposalModal(null)}
+            />
+          )}
+          {pinTarget && pinSeg && (
+            <PinDialog
+              key={pinTarget.matchId}
+              matchId={pinTarget.matchId}
+              seg={pinSeg}
+              placement={pinPlacement}
+              busy={busy}
+              error={msg}
+              onClose={() => setPinTarget(null)}
+              onConfirm={(input) => {
+                void (async () => {
+                  const ok = await setPin(pinTarget.matchId, {
+                    segmentId: pinTarget.segmentId,
+                    day: input.day,
+                    time: input.time,
+                    ...(input.note ? { note: input.note } : {}),
+                  });
+                  // 失败保持弹层打开，msg 里是服务端文案（R57）
+                  if (ok) setPinTarget(null);
+                })();
+              }}
             />
           )}
         </>

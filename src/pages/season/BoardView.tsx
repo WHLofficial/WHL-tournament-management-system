@@ -11,11 +11,19 @@ import type {
   OverviewDto,
   PreviewDto,
   RevisionDto,
+  SeasonPinDto,
   SeasonViolationDto,
   SegmentDto,
   SegmentStatus,
 } from "./data";
-import { pickBest, revisionStatusText, segmentRoundDisplay, segmentStatus } from "./data";
+import {
+  pickBest,
+  revisionStatusText,
+  segmentHasKickoffSlots,
+  segmentPoolTimes,
+  segmentRoundDisplay,
+  segmentStatus,
+} from "./data";
 import { kickoffText } from "../../lib/kickoff";
 import { dayRangeText, phaseOf, type CalLane } from "./CalendarView";
 
@@ -64,14 +72,20 @@ export function BoardView({
   overview,
   lanes,
   violationsBySegment,
+  pins,
   busy,
   ops,
+  onPin,
+  onUnpin,
 }: {
   overview: OverviewDto;
   lanes: CalLane[];
   violationsBySegment: Map<number, SeasonViolationDto[]>;
+  pins: SeasonPinDto[];
   busy: boolean;
   ops: BoardOps;
+  onPin: (matchId: number) => void;
+  onUnpin: (matchId: number) => void;
 }) {
   const navigate = useNavigate();
   const weeks = Math.max(1, overview.season.weeks);
@@ -80,6 +94,12 @@ export function BoardView({
   // 选中态：segId（inspector 内容）+ week（列高亮 / 全季尺选中）。空 = 未选中。
   const [sel, setSel] = useState<{ segId: number | null; week: number | null }>({ segId: null, week: null });
   const [conflictsOpen, setConflictsOpen] = useState(false);
+
+  // 已公布段冻结：钉住 / 取消钉住都置灰（后端同样 409）
+  const lockedSegmentIds = useMemo(
+    () => new Set(overview.segments.filter((s) => s.lockedAt != null).map((s) => s.id)),
+    [overview.segments],
+  );
 
   const segmentsByWeekLane = useMemo(() => {
     // key = `${week}:${tournamentId}`，value = 该赛事该周的段（同周多段按 lane 顺序堆叠）
@@ -362,6 +382,8 @@ export function BoardView({
               roundDisplay={segmentRoundDisplay(overview, selectedSeg)}
               violations={violationsBySegment.get(selectedSeg.id) ?? []}
               placements={placementsBySegment.get(selectedSeg.id) ?? []}
+              pins={pins}
+              lockedSegmentIds={lockedSegmentIds}
               busy={busy}
               onJumpWeek={() => scrollToWeekCol(selectedSeg.week)}
               onOpenKickoff={() =>
@@ -372,6 +394,8 @@ export function BoardView({
                 )
               }
               onOpenConflicts={() => setConflictsOpen(true)}
+              onPin={onPin}
+              onUnpin={onUnpin}
             />
           )}
         </aside>
@@ -499,10 +523,14 @@ function BoardInspector({
   roundDisplay,
   violations,
   placements,
+  pins,
+  lockedSegmentIds,
   busy,
   onJumpWeek,
   onOpenKickoff,
   onOpenConflicts,
+  onPin,
+  onUnpin,
 }: {
   seg: SegmentDto;
   status: SegmentStatus;
@@ -510,16 +538,27 @@ function BoardInspector({
   roundDisplay: { stream: string; round: string };
   violations: SeasonViolationDto[];
   placements: Placement[];
+  pins: SeasonPinDto[];
+  lockedSegmentIds: Set<number>;
   busy: boolean;
   onJumpWeek: () => void;
   onOpenKickoff: () => void;
   onOpenConflicts: () => void;
+  onPin: (matchId: number) => void;
+  onUnpin: (matchId: number) => void;
 }) {
   const hard = violations.filter((v) => v.level === "hard");
   const soft = violations.filter((v) => v.level === "soft");
   const report = violations.filter((v) => v.level === "report");
   const statusText = status === "published" ? "已公布" : status === "saved" ? "已保存" : "草稿";
   const unscheduled = seg.matchCount - seg.scheduledCount;
+  // 钉子按钮的两种置灰：已公布段冻结；带池子但池子全空（池子缺失按未知处理，仍可提交）
+  const locked = lockedSegmentIds.has(seg.id);
+  const pinDisabledTitle = locked
+    ? "该轮次安排已公布，不能钉住"
+    : !segmentHasKickoffSlots(seg)
+      ? "该阶段没有可开球档位"
+      : undefined;
   const conflictTitle =
     hard.length > 0
       ? `必须解决的时间冲突 ${hard.length} 处`
@@ -626,6 +665,33 @@ function BoardInspector({
                     <td className="time">{kickoffText(p.week, p.day, p.time) ?? "—"}</td>
                     <td>
                       {p.override ? <span className="sb-tag hard">改期</span> : <span className="sb-tag ok">已定</span>}
+                      {(() => {
+                        const pin = pins.find((item) => item.matchId === p.matchId) ?? null;
+                        return pin ? (
+                          <>
+                            <span className="sb-tag pin">已钉住</span>
+                            <button
+                              type="button"
+                              className="sb-link-btn sb-pin-btn"
+                              disabled={locked || busy}
+                              title={locked ? "该轮次安排已公布，不能取消钉子" : undefined}
+                              onClick={() => onUnpin(p.matchId)}
+                            >
+                              取消钉住
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="sb-link-btn sb-pin-btn"
+                            disabled={locked || busy || !segmentHasKickoffSlots(seg)}
+                            title={pinDisabledTitle}
+                            onClick={() => onPin(p.matchId)}
+                          >
+                            钉住
+                          </button>
+                        );
+                      })()}
                       {p.reason ? <span className="sb-why">{p.reason}</span> : null}
                     </td>
                   </tr>
@@ -636,6 +702,155 @@ function BoardInspector({
           {busy && <p className="sb-muted">操作进行中…</p>}
         </div>
       </div>
+    </div>
+  );
+}
+
+// —— 钉子弹层：改 day/time（档位来自该段池子，没池子回落时间输入）+ 可选备注 ——
+
+export function PinDialog({
+  matchId,
+  seg,
+  placement,
+  busy,
+  error,
+  onConfirm,
+  onClose,
+}: {
+  matchId: number;
+  seg: SegmentDto;
+  /** 当前落点：已排的场次默认钉当前 slot；null 时取窗口第一天 */
+  placement: Placement | null;
+  busy: boolean;
+  /** 写失败的服务端文案（弹层保持打开，R57） */
+  error: string | null;
+  onConfirm: (input: { day: number; time: string; note: string | null }) => void;
+  onClose: () => void;
+}) {
+  const days = useMemo(() => {
+    const list: number[] = [];
+    for (let day = seg.dayStart; day <= seg.dayEnd; day++) list.push(day);
+    return list;
+  }, [seg.dayStart, seg.dayEnd]);
+  const current = placement != null && placement.day >= seg.dayStart && placement.day <= seg.dayEnd ? placement : null;
+  const initialDay = current?.day ?? seg.dayStart;
+  const initialTime = segmentPoolTimes(seg, initialDay)[0] ?? current?.time ?? "";
+  const [day, setDay] = useState(initialDay);
+  const [time, setTime] = useState(initialTime);
+  const [note, setNote] = useState("");
+  // 池子缺失（GET /schedule 未带）时用时间输入；有池子但当天为空时下拉只有占位项
+  const poolKnown = seg.pool != null;
+  const times = segmentPoolTimes(seg, day);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
+
+  const pickDay = (next: number) => {
+    setDay(next);
+    const slots = segmentPoolTimes(seg, next);
+    setTime(slots[0] ?? (placement?.day === next ? placement.time : ""));
+  };
+
+  return (
+    <div className="season-modal-backdrop">
+      <section
+        className="season-sheet pin-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`钉住 #${matchId}`}
+      >
+        <div className="season-sheet-head">
+          <div>
+            <h2>钉住 #{matchId}</h2>
+            <p>
+              钉子只把场次固定到该段的一天一档；窗口归属仍由赛历决定，已开打 / 已公布的场次不能钉。
+            </p>
+          </div>
+          <button type="button" className="season-close" aria-label="关闭" onClick={onClose} disabled={busy}>
+            ×
+          </button>
+        </div>
+        <div className="season-sheet-body pin-form">
+          <label className="pin-field">
+            <span>日期</span>
+            <select
+              aria-label="钉子日期"
+              value={String(day)}
+              onChange={(e) => pickDay(Number(e.target.value))}
+              disabled={busy}
+            >
+              {days.map((d) => (
+                <option key={d} value={d}>
+                  D{d}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="pin-field">
+            <span>开球档位</span>
+            {poolKnown ? (
+              <select
+                aria-label="开球档位"
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                disabled={busy || times.length === 0}
+              >
+                {times.length === 0 ? (
+                  <option value="">当天没有档位</option>
+                ) : (
+                  times.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))
+                )}
+              </select>
+            ) : (
+              <input
+                aria-label="开球档位"
+                type="time"
+                step={60}
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                disabled={busy}
+              />
+            )}
+          </label>
+          <label className="pin-field">
+            <span>备注（可选）</span>
+            <input
+              aria-label="备注"
+              value={note}
+              maxLength={200}
+              onChange={(e) => setNote(e.target.value)}
+              disabled={busy}
+            />
+          </label>
+          {error && (
+            <p className="pin-error" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="pin-actions">
+            <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busy || time === ""}
+              onClick={() => onConfirm({ day, time, note: note.trim() || null })}
+            >
+              保存钉子
+            </button>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

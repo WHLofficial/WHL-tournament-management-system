@@ -24,6 +24,30 @@ export type SegmentDto = {
   matchCount: number;
   scheduledCount: number;
   playableCount: number;
+  /**
+   * 该段的时刻池（day → 档位），与 worker/lib/kickoffSeason.ts 的 SegmentPool.pool 同形。
+   * 可选：GET /schedule 目前不返回池子；缺省时钉子弹层回落时间输入，由 PUT 校验档位。
+   */
+  pool?: Record<number, Array<{ time: string }>>;
+};
+
+/** 赛季级排期钉子（worker/routes/admin/kickoffSeason.ts 的 pins 形状） */
+export type SeasonPinDto = {
+  matchId: number;
+  segmentId: number;
+  day: number;
+  time: string;
+  note: string | null;
+  createdBy?: number | null;
+  createdAt?: string;
+};
+
+/** PUT /schedule/pins/:matchId 的请求体；note 省略 = 不写备注 */
+export type SeasonPinInput = {
+  segmentId: number;
+  day: number;
+  time: string;
+  note?: string | null;
 };
 
 export type SeasonViolationDto = {
@@ -69,6 +93,8 @@ export type OverviewDto = {
   revisions: RevisionDto[];
   /** season_rule 全量行（后端保证至少有一行 all）；规则抽屉是它的唯一编辑入口 */
   rules: SeasonRuleDto[];
+  /** 赛季级钉子（Task 3 起 GET /schedule 内联；旧后端没有时按空数组） */
+  pins?: SeasonPinDto[];
   /**
    * 0039 §4.3：stage_round_window 映射行（段=窗口，windowId 即 segments[].id）。
    * 可选字段：后端未部署/未迁移时响应里没有它，展示一律回落裸 round（旧口径）。
@@ -179,6 +205,21 @@ export type SegmentStatus = "published" | "saved" | "draft";
 export function segmentStatus(seg: SegmentDto, savedSegmentIds: readonly number[]): SegmentStatus {
   if (seg.lockedAt != null) return "published";
   return savedSegmentIds.includes(seg.id) ? "saved" : "draft";
+}
+
+/** 该段某一天的候选档位（去重升序）；池子缺失时返回空数组，由调用方决定回落方式 */
+export function segmentPoolTimes(seg: SegmentDto, day: number): string[] {
+  const slots = seg.pool?.[day] ?? [];
+  return [...new Set(slots.map((slot) => slot.time))].sort();
+}
+
+/**
+ * 段是否还有可开球档位：池子缺失视为「未知」→ 保持可点（PUT 会以 400 兜底），
+ * 带池子但全空才是真的没档位（钉住按钮置灰）。
+ */
+export function segmentHasKickoffSlots(seg: SegmentDto): boolean {
+  if (seg.pool == null) return true;
+  return Object.values(seg.pool).some((slots) => slots.length > 0);
 }
 
 /** 三套候选里挑综合最优：先排除自己还有未落档场次的候选，再按硬→软→报告比较 */
@@ -397,6 +438,29 @@ export function useSeasonSchedule(seasonId: number) {
     }
   }, []);
 
+  /**
+   * 钉子写操作：与 act 同一套 busy/msg 纪律，但返回是否成功——
+   * 弹层失败要保持打开并显示服务端文案（R57），成功后 hook 侧已重拉总览。
+   */
+  const pinWrite = useCallback(
+    async (fn: () => Promise<void>, note: string): Promise<boolean> => {
+      setBusy(true);
+      setMsg(null);
+      try {
+        await fn();
+        await refresh();
+        setMsg(note);
+        return true;
+      } catch (e) {
+        setMsg(e instanceof Error ? e.message : "操作失败");
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refresh],
+  );
+
   // —— 排法预览：整季三套候选 ——
   const genPreview = () =>
     act(async () => {
@@ -509,6 +573,17 @@ export function useSeasonSchedule(seasonId: number) {
       }`;
     });
 
+  // —— 钉子：PUT 是 upsert，DELETE 取消；写完重拉总览（徽标只认 pins） ——
+  const setPin = (matchId: number, input: SeasonPinInput) =>
+    pinWrite(async () => {
+      await api(`/api/admin/seasons/${seasonId}/schedule/pins/${matchId}`, { method: "PUT", body: input });
+    }, "已钉住。");
+
+  const clearPin = (matchId: number) =>
+    pinWrite(async () => {
+      await api(`/api/admin/seasons/${seasonId}/schedule/pins/${matchId}`, { method: "DELETE" });
+    }, "已取消钉住。");
+
   return {
     overview,
     preview,
@@ -526,5 +601,7 @@ export function useSeasonSchedule(seasonId: number) {
     applySuggestion,
     publishRevision,
     restoreRevision,
+    setPin,
+    clearPin,
   };
 }
