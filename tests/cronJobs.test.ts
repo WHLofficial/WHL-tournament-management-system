@@ -185,6 +185,69 @@ describe("runHourlyCron 顺序", () => {
       "rebuild=active&kinds=standings,toplists,stats"
     );
   });
+
+  // 五个依赖逐个当「最后一个」：其余四个都 settle 后仍不能入队，只有它也 settle 才入队。
+  // 只断言「全部 settle 后入队」钉不住等待集合——allSettled 少等一个成员时，
+  // 上面那个大用例只要该成员恰好先完成就照样通过。这里每人单独当尾巴才会杀掉缩水。
+  const members = ["sync", "sweep", "account", "heal", "recover"] as const;
+
+  it.each(members)("%s 未 settle 时不得入队，最后一个 settle 后才入队一次", async (last) => {
+    const freeze = deferred<Awaited<ReturnType<typeof freezeClosedSeasonInjuries>>>();
+    const sync = deferred<Awaited<ReturnType<typeof runRosterSync>>>();
+    const sweep = deferred<Awaited<ReturnType<typeof sweepInjuryLifecycle>>>();
+    const account = deferred<Awaited<ReturnType<typeof runAccountMirror>>>();
+    const heal = deferred<Awaited<ReturnType<typeof healPendingRebuilds>>>();
+    const recover = deferred<Awaited<ReturnType<typeof recoverScheduleJobs>>>();
+
+    vi.mocked(freezeClosedSeasonInjuries).mockImplementation(() => freeze.promise);
+    vi.mocked(runRosterSync).mockImplementation(() => sync.promise);
+    vi.mocked(sweepInjuryLifecycle).mockImplementation(() => sweep.promise);
+    vi.mocked(runAccountMirror).mockImplementation(() => account.promise);
+    vi.mocked(healPendingRebuilds).mockImplementation(() => heal.promise);
+    vi.mocked(recoverScheduleJobs).mockImplementation(() => recover.promise);
+
+    const env = envWith();
+    const run = runHourlyCron(env);
+    freeze.resolve(0);
+    await flush();
+
+    // 除 last 外的四个先 settle；sync 链里的回填不用管，走 beforeEach 的默认实现。
+    const jobs = [
+      {
+        name: "sync" as const,
+        resolve: () => sync.resolve({ ok: true, summary: null, touchedPlayerIds: [] }),
+      },
+      {
+        name: "sweep" as const,
+        resolve: () =>
+          sweep.resolve({
+            ok: true,
+            scanned: 0,
+            recalculated: 0,
+            healed: 0,
+            failed: [],
+            deferred: 0,
+            results: [],
+          }),
+      },
+      { name: "account" as const, resolve: () => account.resolve(undefined) },
+      { name: "heal" as const, resolve: () => heal.resolve({ healed: 0, failed: 0 }) },
+      { name: "recover" as const, resolve: () => recover.resolve(undefined) },
+    ];
+    for (const job of jobs) if (job.name !== last) job.resolve();
+    await flush();
+
+    expect(enqueueReadModelRebuildSafe).not.toHaveBeenCalled();
+
+    jobs.find((job) => job.name === last)!.resolve();
+    await run;
+
+    expect(enqueueReadModelRebuildSafe).toHaveBeenCalledTimes(1);
+    expect(enqueueReadModelRebuildSafe).toHaveBeenCalledWith(
+      env,
+      "rebuild=active&kinds=standings,toplists,stats"
+    );
+  });
 });
 
 describe("runHourlyCron 并发", () => {
