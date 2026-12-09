@@ -151,6 +151,31 @@ export type SeasonViolation = {
   time?: string;
 };
 
+/** P2 解释落位：把某场假设放到一个 slot，问「会撞什么、同段别处怎么样」。 */
+export type SeasonExplainInput = {
+  matchId: number;
+  segmentId: number;
+  day: number;
+  time: string;
+};
+
+export type SeasonExplainAlternative = {
+  segmentId: number;
+  day: number;
+  time: string;
+  /** 只统计本场（matchId / relatedMatchId）的违规，不含赛季既有的其他冲突 */
+  counts: RuleImpactCounts;
+};
+
+export type SeasonExplain = {
+  /** 段已公布：blockers 照常算，但不给 alternatives（锁定后不能改） */
+  locked: boolean;
+  /** 假设落位后与本场直接相关的违规（matchId 或 relatedMatchId 是本场） */
+  blockers: SeasonViolation[];
+  /** 同段池子里除当前 slot 外的档位，按本场违规数升序，最多 5 条 */
+  alternatives: SeasonExplainAlternative[];
+};
+
 export type RevisionStatus = "draft" | "committed" | "published" | "restored";
 
 export type RevisionMetrics = {
@@ -205,6 +230,26 @@ export class SeasonRevisionError extends Error {
   ) {
     super(message);
     this.name = "SeasonRevisionError";
+  }
+}
+
+/** P2 解释落位的业务错误：match_not_found → 404，其余 → 400（路由映射，不落 500）。 */
+export type SeasonExplainErrorCode =
+  | "match_not_found"
+  | "match_not_pending"
+  | "segment_not_found"
+  | "segment_mismatch"
+  | "teams_unknown"
+  | "day_out_of_window"
+  | "time_not_in_pool";
+
+export class SeasonExplainError extends Error {
+  constructor(
+    public readonly code: SeasonExplainErrorCode,
+    message: string
+  ) {
+    super(message);
+    this.name = "SeasonExplainError";
   }
 }
 
@@ -1114,6 +1159,124 @@ export function validateSeason(
   rules: SeasonRule[] = []
 ): SeasonViolation[] {
   return auditSeason(data, rules).violations;
+}
+
+// ---------- P2：解释落位 ----------
+
+const EXPLAIN_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** 只看与本场直接相关的违规：同队间隔类可能记在 relatedMatchId 上。 */
+function ownViolations(violations: SeasonViolation[], matchId: number): SeasonViolation[] {
+  return violations.filter((v) => v.matchId === matchId || v.relatedMatchId === matchId);
+}
+
+/**
+ * 解释落位（P2，只读）：把假设的 slot 放进本赛季的副本里再跑整季体检，
+ * 只报与本场直接相关的违规；同段候选按「本场违规数」升序给前 5 个。
+ * 段已公布（locked_at）时不抛 409：blockers 照常返回，alternatives 为空。
+ */
+export async function explainSeasonPlacement(
+  db: D1Database,
+  seasonId: number,
+  input: SeasonExplainInput
+): Promise<SeasonExplain> {
+  const data = await loadSeasonData(db, seasonId);
+  const match = data.matches.find((m) => m.id === input.matchId);
+  if (!match) throw new SeasonExplainError("match_not_found", `场次 ${input.matchId} 不存在`);
+  if (match.status !== "pending") {
+    throw new SeasonExplainError("match_not_pending", `场次 ${input.matchId} 只有待排状态能调整落位`);
+  }
+  const seg = data.segments.find((s) => s.id === input.segmentId);
+  if (!seg) throw new SeasonExplainError("segment_not_found", `排期段 ${input.segmentId} 不存在`);
+  if (match.segmentId !== seg.id) {
+    throw new SeasonExplainError("segment_mismatch", `场次 ${match.id} 不属于排期段 ${seg.id}`);
+  }
+  if (match.homeTeamId == null || match.awayTeamId == null) {
+    throw new SeasonExplainError("teams_unknown", `场次 ${match.id} 的双方球队尚未确定`);
+  }
+  // R37：day 是 1..7（不是 0..7），且必须落在段窗口内
+  if (!Number.isInteger(input.day) || input.day < 1 || input.day > 7) {
+    throw new SeasonExplainError("day_out_of_window", "day 要是 1–7 的整数");
+  }
+  if (input.day < seg.dayStart || input.day > seg.dayEnd) {
+    throw new SeasonExplainError(
+      "day_out_of_window",
+      `第 ${input.day} 天不在排期段 ${seg.dayStart}–${seg.dayEnd}`
+    );
+  }
+  if (typeof input.time !== "string" || !EXPLAIN_TIME.test(input.time)) {
+    throw new SeasonExplainError("time_not_in_pool", "time 要是 HH:MM 格式");
+  }
+  const pool = data.pools.find((p) => p.segmentId === seg.id);
+  // 有池子的段：时刻必须是该天池子里的真实档位（空池交给 auditSeason 报「不在池子」）。
+  if (
+    pool &&
+    slotCountOf(pool) > 0 &&
+    !(pool.pool[input.day] ?? []).some((s) => s.time === input.time)
+  ) {
+    throw new SeasonExplainError(
+      "time_not_in_pool",
+      `时刻 ${input.time} 不在第 ${input.day} 天的可开球档位`
+    );
+  }
+
+  const rules = await loadSeasonRules(db, seasonId);
+  // R30：假设落位按段窗口口径（override=false / reason=null），周次、天窗口、池子都照常校验。
+  const hypothetical: SeasonData = {
+    ...data,
+    placements: [
+      ...data.placements.filter((p) => p.matchId !== match.id),
+      {
+        matchId: match.id,
+        segmentId: seg.id,
+        week: seg.week,
+        day: input.day,
+        time: input.time,
+        override: false,
+        reason: null,
+        homeTeamId: match.homeTeamId,
+        awayTeamId: match.awayTeamId,
+      },
+    ],
+  };
+  // R33：容量类违规 matchId=0，不算本场的锅；同队间隔只认 matchId / relatedMatchId。
+  const blockers = ownViolations(auditSeason(hypothetical, rules).violations, match.id);
+  if (seg.lockedAt) return { locked: true, blockers, alternatives: [] };
+
+  // R34：候选只取本段池子的真实档位；跳过当前 slot、段窗口外的天、按 day|time 去重。
+  const seen = new Set<string>();
+  const alternatives: SeasonExplainAlternative[] = [];
+  for (const [rawDay, slots] of Object.entries(pool?.pool ?? {})) {
+    const day = Number(rawDay);
+    // 池子按 phase 配了整周的天，段窗口只开其中几天；窗口外的档位落下去必是 hard。
+    if (day < seg.dayStart || day > seg.dayEnd) continue;
+    for (const slot of slots) {
+      const key = `${day}|${slot.time}`;
+      if ((day === input.day && slot.time === input.time) || seen.has(key)) continue;
+      seen.add(key);
+      const trial: SeasonData = {
+        ...hypothetical,
+        placements: hypothetical.placements.map((p) =>
+          p.matchId === match.id ? { ...p, day, time: slot.time } : p
+        ),
+      };
+      alternatives.push({
+        segmentId: seg.id,
+        day,
+        time: slot.time,
+        counts: countsOf(ownViolations(auditSeason(trial, rules).violations, match.id)),
+      });
+    }
+  }
+  alternatives.sort(
+    (a, b) =>
+      a.counts.hard - b.counts.hard ||
+      a.counts.soft - b.counts.soft ||
+      a.counts.report - b.counts.report ||
+      a.day - b.day ||
+      a.time.localeCompare(b.time)
+  );
+  return { locked: false, blockers, alternatives: alternatives.slice(0, 5) };
 }
 
 /**

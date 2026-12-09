@@ -20,7 +20,9 @@ import type { AppEnv } from "../../env";
 import { auditStmt } from "../../lib/audit";
 import {
   SeasonRevisionError,
+  SeasonExplainError,
   archiveSeasonRevision,
+  explainSeasonPlacement,
   guardChangesStmt,
   guardRevisionStmt,
   hashSeasonAssignments,
@@ -38,6 +40,7 @@ import {
   validateSeasonRuleSet,
   withoutPinCausedViolations,
   SeasonPinConflictError,
+  type SeasonExplainInput,
   type SeasonPlacement,
   type SeasonRule,
   type SeasonViolation,
@@ -129,6 +132,14 @@ function seasonError(c: Context<AppEnv>, err: unknown) {
   throw err;
 }
 
+// 解释落位的业务错误：match_not_found → 404，其余（状态/段不符/时刻不合法）→ 400。
+function explainError(c: Context<AppEnv>, err: unknown) {
+  if (err instanceof SeasonExplainError) {
+    return c.json({ message: err.message }, err.code === "match_not_found" ? 404 : 400);
+  }
+  return seasonError(c, err);
+}
+
 /** 读 JSON body；空 body 视为 {}。JSON 坏了返回 null 由调用方 400。 */
 async function readJsonBody(c: Context<AppEnv>): Promise<Record<string, unknown> | null> {
   const raw = await c.req.text();
@@ -168,6 +179,22 @@ function parsePinBody(
   if (typeof note === "string" && note.length > 200)
     return { ok: false, message: "note 不能超过 200 字" };
   return { ok: true, input: { segmentId, day, time, note: note ?? null } };
+}
+
+/** 解释落位请求体的严格校验（R36）：坏 body 一律 400，不能落到下游变 500。 */
+function parseExplainBody(
+  body: Record<string, unknown>
+): { ok: true; input: SeasonExplainInput } | { ok: false; message: string } {
+  const { matchId, segmentId, day, time } = body;
+  if (typeof matchId !== "number" || !Number.isInteger(matchId) || matchId <= 0)
+    return { ok: false, message: "matchId 要是正整数" };
+  if (typeof segmentId !== "number" || !Number.isInteger(segmentId) || segmentId <= 0)
+    return { ok: false, message: "segmentId 要是正整数" };
+  if (typeof day !== "number" || !Number.isInteger(day) || day < 1 || day > 7)
+    return { ok: false, message: "day 要是 1–7 的整数" };
+  if (typeof time !== "string" || !PIN_TIME.test(time))
+    return { ok: false, message: "time 要是 HH:MM 格式" };
+  return { ok: true, input: { matchId, segmentId, day, time } };
 }
 
 /** seed/steps 的请求上限。steps 不封顶，steps=1e9 会直接把 Worker CPU 烧穿。 */
@@ -365,6 +392,27 @@ app.delete("/:id/schedule/pins/:matchId", async (c) => {
     return c.json({ message: "钉子不存在" }, 404);
   }
   return c.json({ ok: true });
+});
+
+// POST /seasons/:id/schedule/explain —— 解释落位（P2，只读：不写 match / 审计 / 钉子）
+// body: { matchId: number; segmentId: number; day: 1..7; time: "HH:MM" }
+// 200 → { locked, blockers, alternatives }；场次不存在 404；状态/段/时刻不合法 400。
+app.post("/:id/schedule/explain", async (c) => {
+  const seasonId = parseSeasonId(c.req.param("id"));
+  if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
+  const body = await readJsonBody(c);
+  if (body == null) return c.json({ message: "请求体不是合法 JSON" }, 400);
+  const parsed = parseExplainBody(body);
+  if (!parsed.ok) return c.json({ message: parsed.message }, 400);
+  const season = await c.env.DB.prepare("SELECT id FROM season WHERE id = ?")
+    .bind(seasonId)
+    .first();
+  if (!season) return seasonNotFound(c);
+  try {
+    return c.json(await explainSeasonPlacement(c.env.DB, seasonId, parsed.input));
+  } catch (err) {
+    return explainError(c, err);
+  }
 });
 
 // PUT /seasons/:id/schedule/rules —— 全量替换赛季规则；dryRun 只返回体检前后对比，不写库。
