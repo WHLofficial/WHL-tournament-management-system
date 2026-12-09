@@ -2,6 +2,8 @@
 
 按接口看 Cloudflare Workers 的真实 CPU time。一个 Tail Worker 同时消费 `tour` 和 `whl-club` 的 invocation 事件，写进 Analytics Engine 数据集 `whl_cpu`；用 SQL 按 `worker + route + method + limit` 聚合。
 
+> **分支状态（`feat/free-phase2`）**：生产 `wrangler.jsonc` 已移除 `tail_consumers`；本分支**不部署**监控 Worker 与数据集（`whl-cpu-tail`、`whl_cpu` 不由本分支创建）。日后回到 Paid 需要恢复 CPU 采样时，手动执行下面的部署步骤并把 `tail_consumers` 加回主 Worker 后重新部署。监控代码保留在本目录，不随分支删除。
+
 ## 为什么不用 Workers Metrics
 
 Cloudflare 自带的 Workers Metrics 只有整体 CPU 分位，**不能按 URL/path 拆**；GraphQL Analytics 也没有 URL 维度。Tail Worker 的 `TraceItem` 带 `cpuTime` / `wallTime` / `scriptName` / `request.url`，这是拿到 per-request CPU 的直接来源。

@@ -74,12 +74,6 @@
   "observability": {
     "enabled": true
   },
-  // CPU 监控（2026-12）：把本 Worker 的 invocation 事件发给 whl-cpu-tail，
-  // 由它归一化后写 Analytics Engine。Tail Workers 仅 Paid/Enterprise 可用；
-  // 降 Free 前删掉本段并重新部署。tail worker 见 monitoring/cpu-tail/。
-  "tail_consumers": [
-    { "service": "whl-cpu-tail" }
-  ],
   // 同主域子系统共享登录态（竞猜系统 guess.whleague.win）：设为主域根
   // 注意：vars 会被 wrangler deploy 覆盖，用 secret 更稳：npx wrangler secret put COOKIE_DOMAIN  ->  ".whleague.win"
   // "vars": { "COOKIE_DOMAIN": ".whleague.win" },
