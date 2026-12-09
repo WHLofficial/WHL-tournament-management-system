@@ -1,7 +1,9 @@
 // 赛季级排期 S4：求解器尊重排期钉子（schedule_pin）。
 // 钉子只改「哪一天哪一档」，不改窗口归属；求解器把它当不动场写进 fixed，
-// 不进 assignments / state，局部搜索碰不到它。钉 vs 钉、钉 vs 不动场的冲突
-// 在求解前就以 SeasonPinConflictError 拒绝（路由层映射成 409 钉子冲突）。
+// 不进 assignments / state，局部搜索碰不到它。求解前按「有效档位池」校验：
+// 末轮折叠后没有这一档 = pool，钉子超出档位容量 = capacity，与不动场/其他钉子
+// 的同队间隔不足 = gap（两连主豁免照旧）。冲突以 SeasonPinConflictError 拒绝
+// （路由层映射成 409 钉子冲突）。
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { applyMigrations, createTestD1 } from "./d1";
@@ -89,6 +91,23 @@ const pin = (matchId: number, segmentId: number, day: number, time: string): Sea
 const pinnedPlacement = (placements: SeasonPlacement[], matchId: number) =>
   placements.find((p) => p.matchId === matchId);
 
+/** 把一场改成「已开打并占住某档」：不动场，参与钉子校验的 fixed / 间隔比较。 */
+function finishMatch(sqlite: DatabaseSync, matchId: number, day: number, time: string) {
+  sqlite
+    .prepare(
+      "UPDATE match SET status = 'finished', kickoff_week = 1, kickoff_day = ?, kickoff_time = ? WHERE id = ?"
+    )
+    .run(day, time, matchId);
+}
+
+/** 直接落库造出「PUT 会先拦下」的历史钉子状态（钉 vs 钉冲突只可能这样进库）。 */
+function insertPins(sqlite: DatabaseSync, rows: Array<[number, number, number, string]>) {
+  const stmt = sqlite.prepare(
+    "INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time) VALUES (1, ?, ?, ?, ?)"
+  );
+  for (const [matchId, segmentId, day, time] of rows) stmt.run(matchId, segmentId, day, time);
+}
+
 async function expectPinConflict(run: Promise<unknown>, conflicts: SeasonPinConflict[]) {
   const err = await run.then(
     () => null,
@@ -128,24 +147,143 @@ describe("scheduleSeason 尊重排期钉子", () => {
     });
   });
 
-  it("两颗钉子抢同一档位：求解前拒绝，reason=duplicate", async () => {
+  it("两颗钉子同档且容量够（cap 2）：合法，不再按『同档』拒绝", async () => {
+    const { db } = solverEnv();
+    const r = await scheduleSeason(db, 1, {
+      ...OPTS,
+      pins: [pin(9002, 201, 2, "18:00"), pin(9001, 201, 2, "18:00")],
+    });
+    for (const c of r.candidates) expect(c.pinnedMatchIds).toEqual([9001, 9002]);
+  });
+
+  it("两颗钉子抢同一档且超容量（23:59 cap 1）：两场各报一条 capacity", async () => {
     const { db } = solverEnv();
     await expectPinConflict(
       scheduleSeason(db, 1, {
         ...OPTS,
-        pins: [pin(9002, 201, 2, "18:00"), pin(9001, 201, 2, "18:00")],
+        pins: [pin(9002, 201, 7, "23:59"), pin(9001, 201, 7, "23:59")],
       }),
-      [{ aMatchId: 9001, bMatchId: 9002, segmentId: 201, day: 2, time: "18:00", reason: "duplicate" }]
+      [
+        {
+          aMatchId: 9001,
+          bMatchId: null,
+          segmentId: 201,
+          day: 7,
+          time: "23:59",
+          reason: "capacity",
+          message: "第 7 天 23:59 档超出容量 2/1",
+        },
+        {
+          aMatchId: 9002,
+          bMatchId: null,
+          segmentId: 201,
+          day: 7,
+          time: "23:59",
+          reason: "capacity",
+          message: "第 7 天 23:59 档超出容量 2/1",
+        },
+      ]
     );
   });
 
-  it("钉子撞上不动场（已开赛占位）：求解前拒绝，reason=fixed", async () => {
+  it("钉子与不动场同档、容量够（cap 2）：合法", async () => {
     const { db, sqlite } = solverEnv();
+    finishMatch(sqlite, 9002, 2, "18:00");
+    const r = await scheduleSeason(db, 1, { ...OPTS, pins: [pin(9001, 201, 2, "18:00")] });
+    for (const c of r.candidates) {
+      expect(c.pinnedMatchIds).toEqual([9001]);
+      expect(pinnedPlacement(c.fixed, 9002)).toMatchObject({
+        segmentId: 201,
+        day: 2,
+        time: "18:00",
+      });
+    }
+  });
+
+  it("钉子与不动场同档、超容量（23:59 cap 1）：capacity", async () => {
+    const { db, sqlite } = solverEnv();
+    finishMatch(sqlite, 9002, 7, "23:59");
+    await expectPinConflict(scheduleSeason(db, 1, { ...OPTS, pins: [pin(9001, 201, 7, "23:59")] }), [
+      {
+        aMatchId: 9001,
+        bMatchId: null,
+        segmentId: 201,
+        day: 7,
+        time: "23:59",
+        reason: "capacity",
+        message: "第 7 天 23:59 档超出容量 2/1",
+      },
+    ]);
+  });
+
+  it("钉子与不动场的同队间隔不足：gap，bMatchId 指向另一场", async () => {
+    const { db, sqlite } = solverEnv();
+    finishMatch(sqlite, 9001, 7, "18:00");
+    // 9003 在末轮 202，只能落在折叠档 23:59；蓝队(2) 与 9001 相隔 6h。
+    await expectPinConflict(scheduleSeason(db, 1, { ...OPTS, pins: [pin(9003, 202, 7, "23:59")] }), [
+      {
+        aMatchId: 9003,
+        bMatchId: 9001,
+        segmentId: 202,
+        day: 7,
+        time: "23:59",
+        reason: "gap",
+        teamId: 2,
+        message: "队伍 2 间隔 6.0h < 48h",
+      },
+    ]);
+  });
+
+  it("两连主豁免：上一场和本场都是该队主场时不报 gap", async () => {
+    const { db, sqlite } = solverEnv();
+    // 9001 主客互换，让蓝队(2) 在 9001 和 9003 都是主场
+    sqlite.prepare("UPDATE match SET home_entry_id = 902, away_entry_id = 901 WHERE id = 9001").run();
+    finishMatch(sqlite, 9001, 7, "18:00");
+    const r = await scheduleSeason(db, 1, { ...OPTS, pins: [pin(9003, 202, 7, "23:59")] });
+    for (const c of r.candidates) expect(c.pinnedMatchIds).toEqual([9003]);
+  });
+
+  it("两连主豁免被 season_rule 关掉时，同一个两连主夹具就报 gap", async () => {
+    const { db, sqlite } = solverEnv();
+    sqlite.prepare("UPDATE match SET home_entry_id = 902, away_entry_id = 901 WHERE id = 9001").run();
+    finishMatch(sqlite, 9001, 7, "18:00");
     sqlite
-      .prepare("UPDATE match SET status = 'finished', kickoff_week = 1, kickoff_day = 2, kickoff_time = '18:00' WHERE id = 9002")
+      .prepare(
+        "INSERT INTO season_rule (season_id, competition, min_gap_hours, soft_gap_hours, report_gap_hours, consecutive_home_exempt, last_round_simultaneous) VALUES (1, 'all', 48, 64, 72, 0, 1)"
+      )
       .run();
-    await expectPinConflict(scheduleSeason(db, 1, { ...OPTS, pins: [pin(9001, 201, 2, "18:00")] }), [
-      { aMatchId: 9001, bMatchId: 9002, segmentId: 201, day: 2, time: "18:00", reason: "fixed" },
+    await expectPinConflict(scheduleSeason(db, 1, { ...OPTS, pins: [pin(9003, 202, 7, "23:59")] }), [
+      {
+        aMatchId: 9003,
+        bMatchId: 9001,
+        segmentId: 202,
+        day: 7,
+        time: "23:59",
+        reason: "gap",
+        teamId: 2,
+        message: "队伍 2 间隔 6.0h < 48h",
+      },
+    ]);
+  });
+
+  it("末轮同开：钉子落在折叠后的档位合法", async () => {
+    const { db } = solverEnv();
+    const r = await scheduleSeason(db, 1, { ...OPTS, pins: [pin(9003, 202, 7, "23:59")] });
+    for (const c of r.candidates) expect(c.pinnedMatchIds).toEqual([9003]);
+  });
+
+  it("末轮同开：钉子落在原始池但不在折叠档位 → pool 冲突", async () => {
+    const { db } = solverEnv();
+    await expectPinConflict(scheduleSeason(db, 1, { ...OPTS, pins: [pin(9003, 202, 2, "18:00")] }), [
+      {
+        aMatchId: 9003,
+        bMatchId: null,
+        segmentId: 202,
+        day: 2,
+        time: "18:00",
+        reason: "pool",
+        message: "钉子时刻不在该段有效档位（末轮需同开）",
+      },
     ]);
   });
 
@@ -198,7 +336,7 @@ describe("scheduleSeason 尊重排期钉子", () => {
     const r = await scheduleSeason(db, 1, {
       ...OPTS,
       // 9002 注入两次（不同档位）：归一化按 matchId 去重，只保留第一次出现的钉子，
-      // 否则重复项会进 fixed 并触发 duplicate 冲突。
+      // 否则重复项会进 fixed 并多算一次容量。
       pins: [
         pin(9002, 201, 2, "18:00"),
         pin(9001, 201, 2, "21:00"),
@@ -210,22 +348,37 @@ describe("scheduleSeason 尊重排期钉子", () => {
 });
 
 describe("赛季排期钉子：预览/提交链路", () => {
-  it("两颗钉子同档：preview 返回 409 钉子冲突（duplicate）", async () => {
-    const { env } = solverEnv();
-    const put = (matchId: number) =>
-      call(env, `/api/admin/seasons/1/schedule/pins/${matchId}`, {
-        method: "PUT",
-        body: JSON.stringify({ segmentId: 201, day: 2, time: "18:00" }),
-      });
-    expect((await put(9001)).status).toBe(200);
-    expect((await put(9002)).status).toBe(200);
+  it("库里已有两颗超容量钉子：preview 返回 409 钉子冲突（capacity）", async () => {
+    const { env, sqlite } = solverEnv();
+    // PUT 现在会先拦下第二颗；这里直接落库模拟「历史/并发写入」的超容量状态。
+    insertPins(sqlite, [
+      [9001, 201, 7, "23:59"],
+      [9002, 201, 7, "23:59"],
+    ]);
 
     const res = await post(env, "/api/admin/seasons/1/schedule/preview", OPTS);
     expect(res.status).toBe(409);
     const body = (await res.json()) as { message: string; conflicts: SeasonPinConflict[] };
     expect(body.message).toBe("钉子冲突");
     expect(body.conflicts).toEqual([
-      { aMatchId: 9001, bMatchId: 9002, segmentId: 201, day: 2, time: "18:00", reason: "duplicate" },
+      {
+        aMatchId: 9001,
+        bMatchId: null,
+        segmentId: 201,
+        day: 7,
+        time: "23:59",
+        reason: "capacity",
+        message: "第 7 天 23:59 档超出容量 2/1",
+      },
+      {
+        aMatchId: 9002,
+        bMatchId: null,
+        segmentId: 201,
+        day: 7,
+        time: "23:59",
+        reason: "capacity",
+        message: "第 7 天 23:59 档超出容量 2/1",
+      },
     ]);
   });
 
@@ -306,17 +459,19 @@ describe("赛季排期钉子：预览/提交链路", () => {
     expect(publish.status, JSON.stringify(await publish.clone().json())).toBe(200);
   });
 
-  it("钉子造成的 48h 硬冲突不拦 commit，但保留在 violations 里", async () => {
-    const { env } = solverEnv();
-    const putPin = (matchId: number, segmentId: number, day: number, time: string) =>
-      call(env, `/api/admin/seasons/1/schedule/pins/${matchId}`, {
-        method: "PUT",
-        body: JSON.stringify({ segmentId, day, time }),
-      });
-    // 9001 与 9003 都有蓝队，3h 间隔；两场都是钉子。
-    expect((await putPin(9001, 201, 2, "18:00")).status).toBe(200);
-    expect((await putPin(9003, 202, 2, "21:00")).status).toBe(200);
+  it("钉子造成的 48h 硬冲突不再豁免：preview 200 保留违规，commit 409", async () => {
+    const { env, sqlite } = solverEnv();
+    expect(
+      (
+        await call(env, "/api/admin/seasons/1/schedule/pins/9001", {
+          method: "PUT",
+          body: JSON.stringify({ segmentId: 201, day: 7, time: "21:00" }),
+        })
+      ).status
+    ).toBe(200);
 
+    // 9001（蓝队）钉在第 7 天 21:00；9003 在末轮 202，只能落在折叠档 23:59，
+    // 与钉子相隔 3h。9003 是可动场，钉子校验不拦它，但求解后硬冲突仍在。
     const preview = await post(env, "/api/admin/seasons/1/schedule/preview", OPTS);
     expect(preview.status).toBe(200);
     const body = (await preview.json()) as {
@@ -340,10 +495,18 @@ describe("赛季排期钉子：预览/提交链路", () => {
       message?: string;
       violations: Array<{ level: string; reason: string }>;
     };
-    expect(res.status, JSON.stringify(resBody)).toBe(200);
+    expect(res.status, JSON.stringify(resBody)).toBe(409);
+    expect(resBody.message).toContain("硬冲突");
     expect(
       resBody.violations.some((v) => v.level === "hard" && v.reason.includes("间隔 3.0h < 48h"))
     ).toBe(true);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT kickoff_week AS w, kickoff_day AS d, kickoff_time AS t FROM match WHERE id = 9001"
+        )
+        .get()
+    ).toEqual({ w: null, d: null, t: null });
   });
 
   it("与钉子无关的硬冲突仍然 409", async () => {
@@ -391,7 +554,8 @@ describe("赛季排期钉子：预览/提交链路", () => {
       (
         await call(env, "/api/admin/seasons/1/schedule/pins/9003", {
           method: "PUT",
-          body: JSON.stringify({ segmentId: 202, day: 2, time: "18:00" }),
+          // 202 是末轮：只有折叠后的 day 7 23:59 是有效档位
+          body: JSON.stringify({ segmentId: 202, day: 7, time: "23:59" }),
         })
       ).status
     ).toBe(200);

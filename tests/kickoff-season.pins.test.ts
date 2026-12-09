@@ -17,6 +17,17 @@ type PinDto = {
   createdAt: string;
 };
 
+type ConflictDto = {
+  aMatchId: number;
+  bMatchId: number | null;
+  segmentId: number;
+  day: number;
+  time: string;
+  reason: "pool" | "capacity" | "gap";
+  teamId?: number;
+  message: string;
+};
+
 type AuditRow = {
   actor_user_id: number | null;
   action: string;
@@ -90,9 +101,15 @@ function pinsEnv() {
   // 没有 stage_round_window 映射的场次
   insertMatch.run(104, 99, 1, 901, 902, "pending", null, null, null, 0, null);
   // 已开打 / 越窗改期 / 未定双方球队
-  insertMatch.run(105, 1, 2, 902, 904, "finished", 1, 1, "18:00", 0, null);
+  // 105 不落开球时刻：落了就会被新钉子校验当成固定场，与 101 的 24h 间隔冲突；
+  // 「已开打」的判据是 status，不是有没有时刻。
+  insertMatch.run(105, 1, 2, 902, 904, "finished", null, null, null, 0, null);
   insertMatch.run(106, 1, 3, 901, 904, "pending", 5, 6, "20:00", 1, "转播");
   insertMatch.run(107, 1, 4, null, null, "pending", null, null, null, 0, null);
+  // 108/109 与 101 同轮（段 201），用来测「同档容量够」与「同队间隔不足」。
+  // 109 让队伍 1 打客场：101/109 都是队伍 1 的主场就命中连续主场豁免，测不出间隔冲突。
+  insertMatch.run(108, 1, 2, 903, 904, "pending", null, null, null, 0, null);
+  insertMatch.run(109, 1, 2, 904, 901, "pending", null, null, null, 0, null);
 
   return { env: routeEnvOf(sqlite), sqlite };
 }
@@ -237,7 +254,7 @@ describe("赛季排期钉子", () => {
     expect(pinCount(sqlite)).toBe(0);
   });
 
-  it("找不到场次回 404；无映射或段号对不上回 400", async () => {
+  it("找不到场次回 404；无映射回 400；段号对不上回 404", async () => {
     const { env } = pinsEnv();
     const missing = await putPin(env, 9999, { segmentId: 201, day: 2, time: "18:00" });
     expect(missing.status).toBe(404);
@@ -248,26 +265,129 @@ describe("赛季排期钉子", () => {
     expect(((await unmapped.json()) as { message: string }).message).toContain("没有对应");
 
     const wrongSegment = await putPin(env, 103, { segmentId: 201, day: 2, time: "18:00" });
-    expect(wrongSegment.status).toBe(400);
+    expect(wrongSegment.status).toBe(404);
     expect(((await wrongSegment.json()) as { message: string }).message).toContain("不属于");
   });
 
-  it("不可用场次（已开打 / 越窗改期 / 无双方球队）回 400", async () => {
+  it("不可用场次：已开打 / 越窗改期回 409，无双方球队回 400", async () => {
     const { env, sqlite } = pinsEnv();
     const body = { segmentId: 201, day: 2, time: "18:00" };
 
     const finished = await putPin(env, 105, body);
-    expect(finished.status).toBe(400);
+    expect(finished.status).toBe(409);
     expect(((await finished.json()) as { message: string }).message).toContain("已开打");
 
     const overridden = await putPin(env, 106, body);
-    expect(overridden.status).toBe(400);
+    expect(overridden.status).toBe(409);
     expect(((await overridden.json()) as { message: string }).message).toContain("越窗");
 
     const noTeams = await putPin(env, 107, body);
     expect(noTeams.status).toBe(400);
     expect(((await noTeams.json()) as { message: string }).message).toContain("双方球队");
     expect(pinCount(sqlite)).toBe(0);
+  });
+
+  it("同档两颗钉子容量够（cap 2）：两颗都写得进，不按『同档』拒绝", async () => {
+    const { env, sqlite } = pinsEnv();
+    expect((await putPin(env, 101, { segmentId: 201, day: 2, time: "18:00" })).status).toBe(200);
+    const second = await putPin(env, 108, { segmentId: 201, day: 2, time: "18:00" });
+    expect(second.status).toBe(200);
+    expect(pinCount(sqlite)).toBe(2);
+  });
+
+  it("钉子与已有钉子同队 3h 间隔：409 conflicts，候选钉子不落库", async () => {
+    const { env, sqlite } = pinsEnv();
+    expect((await putPin(env, 101, { segmentId: 201, day: 2, time: "18:00" })).status).toBe(200);
+
+    const res = await putPin(env, 109, { segmentId: 201, day: 2, time: "21:00" });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { message: string; conflicts: ConflictDto[] };
+    expect(body.message).toBe("钉子冲突");
+    expect(body.conflicts).toEqual([
+      // 冲突是「按钉子各算一次」：候选 109 两边各命中一条，调用方按 aMatchId 就能找到自己
+      {
+        aMatchId: 101,
+        bMatchId: 109,
+        segmentId: 201,
+        day: 2,
+        time: "18:00",
+        reason: "gap",
+        teamId: 1,
+        message: "队伍 1 间隔 3.0h < 48h",
+      },
+      {
+        aMatchId: 109,
+        bMatchId: 101,
+        segmentId: 201,
+        day: 2,
+        time: "21:00",
+        reason: "gap",
+        teamId: 1,
+        message: "队伍 1 间隔 3.0h < 48h",
+      },
+    ]);
+    expect(pinCount(sqlite)).toBe(1);
+    expect(auditRows(sqlite, "schedule_pin_set")).toHaveLength(1);
+  });
+
+  it("钉子与不动场同档超容量：409 conflicts（capacity + gap），不落库", async () => {
+    const { env, sqlite } = pinsEnv();
+    sqlite
+      .prepare(
+        "UPDATE match SET status = 'finished', kickoff_week = 1, kickoff_day = 7, kickoff_time = '23:59' WHERE id = 105"
+      )
+      .run();
+
+    const res = await putPin(env, 101, { segmentId: 201, day: 7, time: "23:59" });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { message: string; conflicts: ConflictDto[] };
+    expect(body.message).toBe("钉子冲突");
+    expect(body.conflicts).toEqual([
+      {
+        aMatchId: 101,
+        bMatchId: null,
+        segmentId: 201,
+        day: 7,
+        time: "23:59",
+        reason: "capacity",
+        message: "第 7 天 23:59 档超出容量 2/1",
+      },
+      {
+        aMatchId: 101,
+        bMatchId: 105,
+        segmentId: 201,
+        day: 7,
+        time: "23:59",
+        reason: "gap",
+        teamId: 2,
+        message: "队伍 2 间隔 0.0h < 48h",
+      },
+    ]);
+    expect(pinCount(sqlite)).toBe(0);
+  });
+
+  it("末轮同开：原始池里有、折叠后没有的档位 409 pool；折叠档位 200", async () => {
+    const { env, sqlite } = pinsEnv();
+    const offFold = await putPin(env, 103, { segmentId: 203, day: 2, time: "18:00" });
+    expect(offFold.status).toBe(409);
+    const body = (await offFold.json()) as { message: string; conflicts: ConflictDto[] };
+    expect(body.message).toBe("钉子冲突");
+    expect(body.conflicts).toEqual([
+      {
+        aMatchId: 103,
+        bMatchId: null,
+        segmentId: 203,
+        day: 2,
+        time: "18:00",
+        reason: "pool",
+        message: "钉子时刻不在该段有效档位（末轮需同开）",
+      },
+    ]);
+    expect(pinCount(sqlite)).toBe(0);
+
+    const folded = await putPin(env, 103, { segmentId: 203, day: 2, time: "23:59" });
+    expect(folded.status).toBe(200);
+    expect(pinCount(sqlite)).toBe(1);
   });
 
   it("请求体严格校验：非法字段一律 400，不写库也不留审计", async () => {

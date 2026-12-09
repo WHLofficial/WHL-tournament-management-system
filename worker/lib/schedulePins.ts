@@ -129,7 +129,8 @@ export async function clearSeasonPin(
 
 /**
  * 写钉子前的目标校验：场次存在、有窗口映射、段未公布、日期在窗口内、时刻在档位池里、
- * 场次可排。返回 null 表示可以写。状态码：找不到场次 404，段已公布 409，其余 400。
+ * 场次可排。返回 null 表示可以写。状态码：目标不存在（场次 / 段 / 段号不符）404，
+ * 段已公布 / 场次已开打 / 越窗改期 409，其余参数问题 400。
  */
 export function pinTargetError(
   data: SeasonData,
@@ -139,10 +140,10 @@ export function pinTargetError(
   const match = data.matches.find((m) => m.id === matchId);
   if (!match) return { message: "场次不存在", status: 404 };
   if (match.segmentId == null) return { message: "该场次没有对应的轮次安排", status: 400 };
-  if (match.segmentId !== input.segmentId) return { message: "场次不属于这个轮次安排", status: 400 };
+  if (match.segmentId !== input.segmentId) return { message: "场次不属于这个轮次安排", status: 404 };
 
   const segment = data.segments.find((s) => s.id === input.segmentId);
-  if (!segment) return { message: "轮次安排不存在", status: 400 };
+  if (!segment) return { message: "轮次安排不存在", status: 404 };
   if (segment.lockedAt) return { message: "该轮次安排已公布，不能钉住", status: 409 };
   if (input.day < segment.dayStart || input.day > segment.dayEnd) {
     return { message: "钉子日期不在该段窗口内", status: 400 };
@@ -157,8 +158,8 @@ export function pinTargetError(
     return { message: "场次没有双方球队", status: 400 };
   }
   if (match.override && match.kickoffTime != null) {
-    return { message: "该场次已越窗改期，先取消改期再钉住", status: 400 };
+    return { message: "该场次已越窗改期，先取消改期再钉住", status: 409 };
   }
-  if (match.status !== "pending") return { message: "场次已开打，不能钉住", status: 400 };
+  if (match.status !== "pending") return { message: "场次已开打，不能钉住", status: 409 };
   return null;
 }

@@ -37,8 +37,8 @@ import {
   scheduleSeason,
   seasonCommitGate,
   validateSeason,
+  validateSeasonPins,
   validateSeasonRuleSet,
-  withoutPinCausedViolations,
   SeasonPinConflictError,
   type SeasonExplainInput,
   type SeasonPlacement,
@@ -107,7 +107,7 @@ function seasonNotFound(c: Context<AppEnv>) {
 //   season_not_found / revision_not_found → 404
 //   segment_not_found → 400（preview/commit 的 segmentIds 参数不合法）
 //   empty_schedule / hash_mismatch / segment_locked → 409
-// SeasonPinConflictError 单独映射成 409 钉子冲突（钉 vs 钉 / 钉 vs 不动场）。
+// SeasonPinConflictError 单独映射成 409 钉子冲突（无效档位 / 超容量 / 同队间隔不足）。
 function seasonError(c: Context<AppEnv>, err: unknown) {
   if (err instanceof SeasonPinConflictError) {
     return c.json({ message: "钉子冲突", conflicts: err.conflicts }, 409);
@@ -371,6 +371,46 @@ app.put("/:id/schedule/pins/:matchId", async (c) => {
   const err = pinTargetError(data, matchId, parsed.input);
   if (err) return c.json({ message: err.message }, err.status);
 
+  // 写之前按「有效池 + 容量 + 同队间隔」再校验：只关心候选钉子自己的冲突，
+  // 库里其他钉子之间的旧账不能挡住这一次修复。
+  const [rules, existingPins] = await Promise.all([
+    loadSeasonRules(c.env.DB, seasonId),
+    listSeasonPins(c.env.DB, seasonId),
+  ]);
+  const candidatePins = existingPins
+    .filter((p) => p.matchId !== matchId)
+    .concat({
+      matchId,
+      segmentId: parsed.input.segmentId,
+      day: parsed.input.day,
+      time: parsed.input.time,
+      note: parsed.input.note ?? null,
+      createdBy: null,
+      createdAt: "",
+    });
+  const matchesById = new Map(data.matches.map((m) => [m.id, m]));
+  const segmentsById = new Map(data.segments.map((s) => [s.id, s]));
+  const hasSlots = (segmentId: number) =>
+    data.pools.some(
+      (pool) =>
+        pool.segmentId === segmentId && Object.values(pool.pool).some((slots) => slots.length > 0)
+    );
+  // 可动场 = 已排时刻、待开打、未越窗改期、段已解锁且有档位池：它们会给钉子让位
+  const movableMatchIds = new Set<number>();
+  for (const p of data.placements) {
+    if (p.segmentId == null) continue;
+    const m = matchesById.get(p.matchId);
+    if (!m || m.status !== "pending" || m.override) continue;
+    const segment = segmentsById.get(p.segmentId);
+    if (!segment || segment.lockedAt != null) continue;
+    if (!hasSlots(p.segmentId)) continue;
+    movableMatchIds.add(p.matchId);
+  }
+  const conflicts = validateSeasonPins(data, candidatePins, movableMatchIds, rules).filter(
+    (cf) => cf.aMatchId === matchId || cf.bMatchId === matchId
+  );
+  if (conflicts.length > 0) return c.json({ message: "钉子冲突", conflicts }, 409);
+
   const user = c.get("user")!;
   return c.json({ pin: await setSeasonPin(c.env.DB, seasonId, matchId, parsed.input, user.id) });
 });
@@ -509,10 +549,7 @@ app.post("/:id/schedule/commit", async (c) => {
     const gateViolations = gateScope
       ? scopedCommitViolations(candidate.violations, gateScope, candidateMatchIds)
       : candidate.violations;
-    // R28：钉子造成的 48h / 容量硬冲突保留在 violations 里，但不拦 commit。
-    const gate = seasonCommitGate(
-      withoutPinCausedViolations(gateViolations, candidate.pinnedMatchIds, pinPlacements)
-    );
+    const gate = seasonCommitGate(gateViolations);
     if (!gate.canCommit) {
       return c.json({ message: "存在硬冲突，不能提交", violations: gate.hard }, 409);
     }
@@ -575,9 +612,7 @@ app.post("/:id/schedule/commit", async (c) => {
     const gateAfterViolations = gateScope
       ? scopedCommitViolations(violations, gateScope, updatedScopeMatchIds)
       : violations;
-    const gateAfter = seasonCommitGate(
-      withoutPinCausedViolations(gateAfterViolations, candidate.pinnedMatchIds, pinPlacements)
-    );
+    const gateAfter = seasonCommitGate(gateAfterViolations);
     if (!gateAfter.canCommit) {
       return c.json({ message: "存在硬冲突，不能提交", violations: gateAfter.hard }, 409);
     }

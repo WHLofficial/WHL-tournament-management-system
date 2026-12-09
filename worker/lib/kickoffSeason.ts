@@ -144,8 +144,7 @@ export type SeasonViolation = {
   relatedMatchId?: number;
   /**
    * 容量类违规（matchId=0）指向的档位：段 + 天 + 时刻。
-   * 钉子落在这个档位造成的容量硬冲突，commit 门槛按钉子豁免（R28），
-   * 但体检结果里仍保留这条违规。
+   * 只用于把体检结果指到具体档位；commit 门槛不按钉子豁免任何硬冲突。
    */
   day?: number;
   time?: string;
@@ -1318,41 +1317,6 @@ export function seasonCommitGate(violations: SeasonViolation[]): {
   return { canCommit: hard.length === 0, hard };
 }
 
-/**
- * R28：钉子只影响「哪一天哪一档」，不改窗口规则；钉子造成的 48h / 容量硬冲突
- * 仍留在 auditSeason 的结果里，但不该把整次提交卡成 409。
- * 只豁免直接牵涉钉子的违规：钉子场本身、间隔违规的另一场是钉子、
- * 或容量违规正好落在钉子占用的档位。与钉子无关的硬冲突照旧由
- * seasonCommitGate 拦下。
- */
-export function withoutPinCausedViolations(
-  violations: SeasonViolation[],
-  pinnedMatchIds: Iterable<number>,
-  pinPlacements: Array<Pick<SeasonPlacement, "segmentId" | "day" | "time">>
-): SeasonViolation[] {
-  const pinned = new Set(pinnedMatchIds);
-  if (pinned.size === 0) return violations;
-  const pinSlots = new Set(
-    pinPlacements
-      .filter((p) => p.segmentId != null)
-      .map((p) => `${p.segmentId}|${p.day}|${p.time}`)
-  );
-  return violations.filter((v) => {
-    if (v.matchId !== 0 && pinned.has(v.matchId)) return false;
-    if (v.relatedMatchId != null && pinned.has(v.relatedMatchId)) return false;
-    if (
-      v.matchId === 0 &&
-      v.segmentId != null &&
-      v.day != null &&
-      v.time != null &&
-      pinSlots.has(`${v.segmentId}|${v.day}|${v.time}`)
-    ) {
-      return false;
-    }
-    return true;
-  });
-}
-
 // ---------- 引擎 ----------
 
 /** 默认固定 seed：可复现验收的锚点。三套候选分别用 seed / seed+7919 / seed+2×7919。 */
@@ -1466,14 +1430,16 @@ function applySeasonMove(state: Map<number, SlotPos>, move: SeasonMove): void {
   state.set(move.matchId, { segmentId: move.segmentId, day: move.day, time: move.time });
 }
 
-/** 求解前就能判定的钉子冲突：钉 vs 钉（duplicate）、钉 vs 不动场（fixed）。 */
+/** 求解前就能判定的钉子冲突：档位不在有效池、超容量、同队间隔不足。 */
 export type SeasonPinConflict = {
   aMatchId: number;
   bMatchId: number | null;
   segmentId: number;
   day: number;
   time: string;
-  reason: "duplicate" | "fixed";
+  reason: "pool" | "capacity" | "gap";
+  teamId?: number;
+  message: string;
 };
 
 export class SeasonPinConflictError extends Error {
@@ -1486,53 +1452,172 @@ export class SeasonPinConflictError extends Error {
 }
 
 /**
- * 钉子静态检查（求解前）：
- *   - 钉 vs 钉抢同一（段, 天, 时刻）→ duplicate；
- *   - 钉 vs 不动场占同一档 → fixed。
- * 钉和「可动场」撞档不算冲突：可动场由求解器让位（局部搜索碰不到钉子）。
- * 调用方要先剔除失效钉子（段不在范围/已公布、场次不存在/已开赛/越窗改期、段不符）。
+ * 钉子静态检查（求解前 / 写钉子前）：
+ *   - pool：钉子时刻不在该段「有效池」里（末轮同开的段只留折叠后的那一档）；
+ *   - capacity：钉子档位上的不动场 + 全部钉子超过档位容量；
+ *   - gap：钉子和不动场 / 其他钉子同队间隔不足 minGapHours（两连主按规则豁免）。
+ * 可动场由求解器让位，不参与检查；调用方要先剔除失效钉子（段不在范围/已公布、
+ * 场次不存在/已开赛/越窗改期、段不符）。
  */
 export function validateSeasonPins(
   data: SeasonData,
   pins: SeasonPin[],
-  movableMatchIds: Set<number>
+  movableMatchIds: Set<number>,
+  rules: SeasonRule[]
 ): SeasonPinConflict[] {
-  const conflicts: SeasonPinConflict[] = [];
+  const segmentsById = new Map(data.segments.map((s) => [s.id, s]));
+  const matchesById = new Map(data.matches.map((m) => [m.id, m]));
   const pinIds = new Set(pins.map((p) => p.matchId));
   const slotKey = (segmentId: number, day: number, time: string) => `${segmentId}|${day}|${time}`;
-  // 不动场（已开赛 / 越窗改期 / 范围外 / 已公布段）占掉的档位；可动场和钉子自己的旧位置不算
-  const fixedSlots = new Map<string, number>();
+  const sortedPins = [...pins].sort((a, b) => a.matchId - b.matchId);
+
+  // 有效池：末轮同开的段折叠成单档，容量放开到整轮场次（与求解器同口径）
+  const playableBySegment = new Map<number, number>();
+  for (const m of data.matches) {
+    if (m.segmentId == null || m.homeTeamId == null || m.awayTeamId == null) continue;
+    playableBySegment.set(m.segmentId, (playableBySegment.get(m.segmentId) ?? 0) + 1);
+  }
+  const effectivePools = new Map<number, EffectivePool>();
+  for (const raw of data.pools) {
+    const seg = segmentsById.get(raw.segmentId);
+    if (!seg) continue;
+    effectivePools.set(
+      raw.segmentId,
+      effectivePoolOf(
+        raw,
+        resolveSeasonRule(rules, seg.competition),
+        playableBySegment.get(raw.segmentId) ?? 0
+      )
+    );
+  }
+
+  // 档位占用：不动场 + 全部钉子（可动场会让位，不计）
+  type FixedPlacement = SeasonPlacement & { segmentId: number };
+  const fixedPlacements: FixedPlacement[] = [];
   for (const p of data.placements) {
     if (p.segmentId == null) continue;
     if (movableMatchIds.has(p.matchId) || pinIds.has(p.matchId)) continue;
-    fixedSlots.set(slotKey(p.segmentId, p.day, p.time), p.matchId);
+    fixedPlacements.push({ ...p, segmentId: p.segmentId });
   }
-  const bySlot = new Map<string, SeasonPin>();
-  for (const p of [...pins].sort((a, b) => a.matchId - b.matchId)) {
-    const key = slotKey(p.segmentId, p.day, p.time);
-    const prev = bySlot.get(key);
-    if (prev) {
-      conflicts.push({
-        aMatchId: prev.matchId,
-        bMatchId: p.matchId,
-        segmentId: p.segmentId,
-        day: p.day,
-        time: p.time,
-        reason: "duplicate",
+  const slotCounts = new Map<string, number>();
+  const bump = (segmentId: number, day: number, time: string) => {
+    const key = slotKey(segmentId, day, time);
+    slotCounts.set(key, (slotCounts.get(key) ?? 0) + 1);
+  };
+  for (const p of fixedPlacements) bump(p.segmentId, p.day, p.time);
+  for (const p of sortedPins) bump(p.segmentId, p.day, p.time);
+
+  // 同队时间轴：不动场 + 钉子（钉住场的 week 取自所属段）
+  type GapEntry = { matchId: number; at: number; wasHome: boolean };
+  const byTeam = new Map<number, GapEntry[]>();
+  const addTeams = (
+    matchId: number,
+    at: number,
+    homeTeamId: number | null,
+    awayTeamId: number | null
+  ) => {
+    for (const [team, wasHome] of [
+      [homeTeamId, true],
+      [awayTeamId, false],
+    ] as const) {
+      if (team == null) continue;
+      const list = byTeam.get(team);
+      const entry = { matchId, at, wasHome };
+      if (list) list.push(entry);
+      else byTeam.set(team, [entry]);
+    }
+  };
+  for (const p of fixedPlacements) {
+    try {
+      addTeams(p.matchId, absHours(p.week, p.day, p.time), p.homeTeamId, p.awayTeamId);
+    } catch {
+      // 脏数据由 auditSeason 报 hard，这里不能把它变成 500
+    }
+  }
+  for (const pin of sortedPins) {
+    const segment = segmentsById.get(pin.segmentId);
+    const match = matchesById.get(pin.matchId);
+    if (!segment || !match) continue;
+    try {
+      addTeams(pin.matchId, absHours(segment.week, pin.day, pin.time), match.homeTeamId, match.awayTeamId);
+    } catch {
+      // 同上的脏数据兜底
+    }
+  }
+
+  const conflicts: SeasonPinConflict[] = [];
+  const seen = new Set<string>();
+  const push = (conflict: SeasonPinConflict) => {
+    const key = `${conflict.aMatchId}|${conflict.bMatchId ?? ""}|${conflict.reason}|${
+      conflict.teamId ?? ""
+    }|${conflict.segmentId}|${conflict.day}|${conflict.time}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    conflicts.push(conflict);
+  };
+
+  for (const pin of sortedPins) {
+    const match = matchesById.get(pin.matchId);
+    if (!match) continue;
+    const segment = segmentsById.get(pin.segmentId);
+    const rule = resolveSeasonRule(rules, segment?.competition ?? null);
+
+    const slot = effectivePools
+      .get(pin.segmentId)
+      ?.pool[pin.day]?.find((s) => s.time === pin.time);
+    if (!slot) {
+      push({
+        aMatchId: pin.matchId,
+        bMatchId: null,
+        segmentId: pin.segmentId,
+        day: pin.day,
+        time: pin.time,
+        reason: "pool",
+        message: "钉子时刻不在该段有效档位（末轮需同开）",
       });
+    } else {
+      const used = slotCounts.get(slotKey(pin.segmentId, pin.day, pin.time)) ?? 0;
+      if (used > slot.cap) {
+        push({
+          aMatchId: pin.matchId,
+          bMatchId: null,
+          segmentId: pin.segmentId,
+          day: pin.day,
+          time: pin.time,
+          reason: "capacity",
+          message: `第 ${pin.day} 天 ${pin.time} 档超出容量 ${used}/${slot.cap}`,
+        });
+      }
+    }
+
+    if (!segment) continue;
+    let at: number;
+    try {
+      at = absHours(segment.week, pin.day, pin.time);
+    } catch {
       continue;
     }
-    bySlot.set(key, p);
-    const fixedMatch = fixedSlots.get(key);
-    if (fixedMatch != null) {
-      conflicts.push({
-        aMatchId: p.matchId,
-        bMatchId: fixedMatch,
-        segmentId: p.segmentId,
-        day: p.day,
-        time: p.time,
-        reason: "fixed",
-      });
+    for (const [team, wasHome] of [
+      [match.homeTeamId, true],
+      [match.awayTeamId, false],
+    ] as const) {
+      if (team == null) continue;
+      for (const other of byTeam.get(team) ?? []) {
+        if (other.matchId === pin.matchId) continue;
+        const gap = Math.abs(at - other.at);
+        if (gap >= rule.minGapHours) continue;
+        if (rule.consecutiveHomeExempt && wasHome && other.wasHome) continue;
+        push({
+          aMatchId: pin.matchId,
+          bMatchId: other.matchId,
+          segmentId: pin.segmentId,
+          day: pin.day,
+          time: pin.time,
+          reason: "gap",
+          teamId: team,
+          message: `队伍 ${team} 间隔 ${gap.toFixed(1)}h < ${rule.minGapHours}h`,
+        });
+      }
     }
   }
   return conflicts;
@@ -1652,7 +1737,7 @@ export async function scheduleSeason(
   }
 
   // 钉子只和不动场/其他钉子比档位；可动场交给求解器让位。冲突在求解前拒绝。
-  const pinConflicts = validateSeasonPins(data, pins, new Set(movable.keys()));
+  const pinConflicts = validateSeasonPins(data, pins, new Set(movable.keys()), rules);
   if (pinConflicts.length > 0) throw new SeasonPinConflictError(pinConflicts);
   for (const id of pinByMatch.keys()) movable.delete(id);
 
