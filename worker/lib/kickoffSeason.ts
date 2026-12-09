@@ -142,6 +142,13 @@ export type SeasonViolation = {
    * 本窗口重排修不了，不该卡窗口提交（Medium-2）。
    */
   relatedMatchId?: number;
+  /**
+   * 容量类违规（matchId=0）指向的档位：段 + 天 + 时刻。
+   * 钉子落在这个档位造成的容量硬冲突，commit 门槛按钉子豁免（R28），
+   * 但体检结果里仍保留这条违规。
+   */
+  day?: number;
+  time?: string;
 };
 
 export type RevisionStatus = "draft" | "committed" | "published" | "restored";
@@ -1048,6 +1055,8 @@ export function auditSeason(
       matchId: 0,
       level: "hard",
       segmentId: meta.segmentId,
+      day: meta.day,
+      time: meta.time,
       reason: `第 ${meta.day} 天 ${meta.time} 档超出容量 ${n}/${slot.cap}`,
     });
   }
@@ -1117,6 +1126,41 @@ export function seasonCommitGate(violations: SeasonViolation[]): {
 } {
   const hard = violations.filter((v) => v.level === "hard");
   return { canCommit: hard.length === 0, hard };
+}
+
+/**
+ * R28：钉子只影响「哪一天哪一档」，不改窗口规则；钉子造成的 48h / 容量硬冲突
+ * 仍留在 auditSeason 的结果里，但不该把整次提交卡成 409。
+ * 只豁免直接牵涉钉子的违规：钉子场本身、间隔违规的另一场是钉子、
+ * 或容量违规正好落在钉子占用的档位。与钉子无关的硬冲突照旧由
+ * seasonCommitGate 拦下。
+ */
+export function withoutPinCausedViolations(
+  violations: SeasonViolation[],
+  pinnedMatchIds: Iterable<number>,
+  pinPlacements: Array<Pick<SeasonPlacement, "segmentId" | "day" | "time">>
+): SeasonViolation[] {
+  const pinned = new Set(pinnedMatchIds);
+  if (pinned.size === 0) return violations;
+  const pinSlots = new Set(
+    pinPlacements
+      .filter((p) => p.segmentId != null)
+      .map((p) => `${p.segmentId}|${p.day}|${p.time}`)
+  );
+  return violations.filter((v) => {
+    if (v.matchId !== 0 && pinned.has(v.matchId)) return false;
+    if (v.relatedMatchId != null && pinned.has(v.relatedMatchId)) return false;
+    if (
+      v.matchId === 0 &&
+      v.segmentId != null &&
+      v.day != null &&
+      v.time != null &&
+      pinSlots.has(`${v.segmentId}|${v.day}|${v.time}`)
+    ) {
+      return false;
+    }
+    return true;
+  });
 }
 
 // ---------- 引擎 ----------

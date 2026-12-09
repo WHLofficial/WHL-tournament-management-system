@@ -150,14 +150,26 @@ describe("scheduleSeason 尊重排期钉子", () => {
   });
 
   it("状态不满足的钉子被忽略：已开赛 / 越窗改期 / 已公布段 / 段不符", async () => {
-    // 已开赛
+    // 已开赛（且已有真实时刻）：钉子被忽略，场次留在实际时刻
     const a = solverEnv();
-    a.sqlite.prepare("UPDATE match SET status = 'finished' WHERE id = 9002").run();
+    a.sqlite
+      .prepare(
+        "UPDATE match SET status = 'finished', kickoff_week = 1, kickoff_day = 2, kickoff_time = '18:00' WHERE id = 9002"
+      )
+      .run();
     const ra = await scheduleSeason(a.db, 1, {
       ...OPTS,
-      pins: [pin(9002, 201, 2, "18:00"), pin(9001, 201, 2, "21:00")],
+      pins: [pin(9002, 201, 2, "21:00"), pin(9001, 201, 2, "21:00")],
     });
-    for (const c of ra.candidates) expect(c.pinnedMatchIds).toEqual([9001]);
+    for (const c of ra.candidates) {
+      expect(c.pinnedMatchIds).toEqual([9001]);
+      expect(pinnedPlacement(c.fixed, 9002)).toMatchObject({
+        segmentId: 201,
+        day: 2,
+        time: "18:00",
+      });
+      expect(c.assignments.some((x) => x.matchId === 9002)).toBe(false);
+    }
 
     // 越窗改期（override 且已有开球时刻）
     const b = solverEnv();
@@ -211,8 +223,8 @@ describe("赛季排期钉子：预览/提交链路", () => {
     ]);
   });
 
-  it("预览后改了钉子，拿旧 key/hash 提交 → 409 预览已过期", async () => {
-    const { env } = solverEnv();
+  it("预览后改了钉子，拿旧 key/hash 提交 → 409 预览已过期且不写库", async () => {
+    const { env, sqlite } = solverEnv();
     const putPin = (day: number, time: string) =>
       call(env, "/api/admin/seasons/1/schedule/pins/9001", {
         method: "PUT",
@@ -236,6 +248,15 @@ describe("赛季排期钉子：预览/提交链路", () => {
     });
     expect(stale.status).toBe(409);
     expect(((await stale.json()) as { message: string }).message).toContain("预览已过期");
+    expect(
+      sqlite
+        .prepare(
+          "SELECT kickoff_week AS w, kickoff_day AS d, kickoff_time AS t, kickoff_reason AS r FROM match WHERE id = 9001"
+        )
+        .get()
+    ).toEqual({ w: null, d: null, t: null, r: null });
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM schedule_revision WHERE season_id = 1").get()).toEqual({ n: 0 });
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM schedule_revision_assignment").get()).toEqual({ n: 0 });
   });
 
   it("commit 把钉子写进 match.kickoff_*（钉子不在 assignments 里也要落库）", async () => {
@@ -266,12 +287,129 @@ describe("赛季排期钉子：预览/提交链路", () => {
     expect(
       sqlite
         .prepare(
-          "SELECT kickoff_week AS w, kickoff_day AS d, kickoff_time AS t, kickoff_override AS o FROM match WHERE id = 9001"
+          "SELECT kickoff_week AS w, kickoff_day AS d, kickoff_time AS t, kickoff_override AS o, kickoff_reason AS r FROM match WHERE id = 9001"
         )
         .get()
-    ).toEqual({ w: 1, d: 2, t: "21:00", o: 0 });
+    ).toEqual({ w: 1, d: 2, t: "21:00", o: 0, r: "钉住" });
     expect(sqlite.prepare("SELECT match_id, day, time FROM schedule_pin WHERE season_id = 1").all()).toEqual([
       { match_id: 9001, day: 2, time: "21:00" },
     ]);
+
+    // C1 回归：reason 落库后，publish 的 hash 才能和版本对齐，不能永远 409。
+    const publish = await post(env, "/api/admin/seasons/1/schedule/publish", {});
+    expect(publish.status, JSON.stringify(await publish.clone().json())).toBe(200);
+  });
+
+  it("钉子造成的 48h 硬冲突不拦 commit，但保留在 violations 里", async () => {
+    const { env } = solverEnv();
+    const putPin = (matchId: number, segmentId: number, day: number, time: string) =>
+      call(env, `/api/admin/seasons/1/schedule/pins/${matchId}`, {
+        method: "PUT",
+        body: JSON.stringify({ segmentId, day, time }),
+      });
+    // 9001 与 9003 都有蓝队，3h 间隔；两场都是钉子。
+    expect((await putPin(9001, 201, 2, "18:00")).status).toBe(200);
+    expect((await putPin(9003, 202, 2, "21:00")).status).toBe(200);
+
+    const preview = await post(env, "/api/admin/seasons/1/schedule/preview", OPTS);
+    expect(preview.status).toBe(200);
+    const body = (await preview.json()) as {
+      candidates: Array<{
+        key: string;
+        hash: string;
+        violations: Array<{ level: string; reason: string }>;
+      }>;
+    };
+    const pick = body.candidates[0];
+    expect(
+      pick.violations.some((v) => v.level === "hard" && v.reason.includes("间隔 3.0h < 48h"))
+    ).toBe(true);
+
+    const res = await post(env, "/api/admin/seasons/1/schedule/commit", {
+      key: pick.key,
+      hash: pick.hash,
+      ...OPTS,
+    });
+    const resBody = (await res.json()) as {
+      message?: string;
+      violations: Array<{ level: string; reason: string }>;
+    };
+    expect(res.status, JSON.stringify(resBody)).toBe(200);
+    expect(
+      resBody.violations.some((v) => v.level === "hard" && v.reason.includes("间隔 3.0h < 48h"))
+    ).toBe(true);
+  });
+
+  it("与钉子无关的硬冲突仍然 409", async () => {
+    const { env, sqlite } = solverEnv();
+    // 9002 已开赛并占住末轮的 23:59；9003 会被排到同一时刻，四队同队 0h 间隔。
+    sqlite
+      .prepare(
+        "UPDATE match SET status = 'finished', kickoff_week = 1, kickoff_day = 7, kickoff_time = '23:59' WHERE id = 9002"
+      )
+      .run();
+    expect(
+      (
+        await call(env, "/api/admin/seasons/1/schedule/pins/9001", {
+          method: "PUT",
+          body: JSON.stringify({ segmentId: 201, day: 2, time: "18:00" }),
+        })
+      ).status
+    ).toBe(200);
+
+    const preview = await post(env, "/api/admin/seasons/1/schedule/preview", OPTS);
+    expect(preview.status).toBe(200);
+    const body = (await preview.json()) as {
+      candidates: Array<{ key: string; hash: string }>;
+    };
+    const pick = body.candidates[0];
+    const res = await post(env, "/api/admin/seasons/1/schedule/commit", {
+      key: pick.key,
+      hash: pick.hash,
+      ...OPTS,
+    });
+    expect(res.status).toBe(409);
+    const resBody = (await res.json()) as {
+      message: string;
+      violations: Array<{ level: string; reason: string }>;
+    };
+    expect(resBody.message).toContain("硬冲突");
+    expect(resBody.violations.some((v) => v.level === "hard" && v.reason.includes("间隔 0.0h"))).toBe(true);
+  });
+
+  it("范围外的钉子不参与本次求解：场次不动、钉子保留", async () => {
+    const { env, sqlite } = solverEnv();
+    expect(
+      (
+        await call(env, "/api/admin/seasons/1/schedule/pins/9003", {
+          method: "PUT",
+          body: JSON.stringify({ segmentId: 202, day: 2, time: "18:00" }),
+        })
+      ).status
+    ).toBe(200);
+
+    const opts = { segmentIds: [201], seed: 7, steps: 80 };
+    const preview = await post(env, "/api/admin/seasons/1/schedule/preview", opts);
+    expect(preview.status).toBe(200);
+    const body = (await preview.json()) as {
+      candidates: Array<{ key: string; hash: string; pinnedMatchIds: number[] }>;
+    };
+    const pick = body.candidates[0];
+    expect(pick.pinnedMatchIds).toEqual([]);
+
+    const res = await post(env, "/api/admin/seasons/1/schedule/commit", {
+      key: pick.key,
+      hash: pick.hash,
+      ...opts,
+    });
+    expect(res.status).toBe(200);
+    expect(
+      sqlite
+        .prepare("SELECT kickoff_week AS w, kickoff_day AS d, kickoff_time AS t FROM match WHERE id = 9003")
+        .get()
+    ).toEqual({ w: null, d: null, t: null });
+    expect(
+      sqlite.prepare("SELECT COUNT(*) AS n FROM schedule_pin WHERE season_id = 1 AND match_id = 9003").get()
+    ).toEqual({ n: 1 });
   });
 });

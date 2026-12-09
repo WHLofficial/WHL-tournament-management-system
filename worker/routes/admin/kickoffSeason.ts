@@ -36,6 +36,7 @@ import {
   seasonCommitGate,
   validateSeason,
   validateSeasonRuleSet,
+  withoutPinCausedViolations,
   SeasonPinConflictError,
   type SeasonPlacement,
   type SeasonRule,
@@ -458,7 +459,10 @@ app.post("/:id/schedule/commit", async (c) => {
     const gateViolations = gateScope
       ? scopedCommitViolations(candidate.violations, gateScope, candidateMatchIds)
       : candidate.violations;
-    const gate = seasonCommitGate(gateViolations);
+    // R28：钉子造成的 48h / 容量硬冲突保留在 violations 里，但不拦 commit。
+    const gate = seasonCommitGate(
+      withoutPinCausedViolations(gateViolations, candidate.pinnedMatchIds, pinPlacements)
+    );
     if (!gate.canCommit) {
       return c.json({ message: "存在硬冲突，不能提交", violations: gate.hard }, 409);
     }
@@ -521,7 +525,9 @@ app.post("/:id/schedule/commit", async (c) => {
     const gateAfterViolations = gateScope
       ? scopedCommitViolations(violations, gateScope, updatedScopeMatchIds)
       : violations;
-    const gateAfter = seasonCommitGate(gateAfterViolations);
+    const gateAfter = seasonCommitGate(
+      withoutPinCausedViolations(gateAfterViolations, candidate.pinnedMatchIds, pinPlacements)
+    );
     if (!gateAfter.canCommit) {
       return c.json({ message: "存在硬冲突，不能提交", violations: gateAfter.hard }, 409);
     }
@@ -567,7 +573,7 @@ app.post("/:id/schedule/commit", async (c) => {
                       kickoff_day = CAST(json_extract(j.value, '$.day') AS INTEGER),
                       kickoff_time = json_extract(j.value, '$.time'),
                       kickoff_override = 0,
-                      kickoff_reason = NULL
+                      kickoff_reason = json_extract(j.value, '$.reason')
                  FROM json_each(?) AS j
                 WHERE m.id = CAST(json_extract(j.value, '$.matchId') AS INTEGER)
                   AND m.status = 'pending'
@@ -582,6 +588,7 @@ app.post("/:id/schedule/commit", async (c) => {
                   week: a.week,
                   day: a.day,
                   time: a.time,
+                  reason: a.reason ?? null,
                 }))
               )
             )
