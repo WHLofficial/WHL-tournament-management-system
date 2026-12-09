@@ -26,9 +26,10 @@ export type SegmentDto = {
   playableCount: number;
   /**
    * 该段的时刻池（day → 档位），与 worker/lib/kickoffSeason.ts 的 SegmentPool.pool 同形。
-   * 可选：GET /schedule 目前不返回池子；缺省时钉子弹层回落时间输入，由 PUT 校验档位。
+   * GET /schedule 现在会带池子；null 表示该段没有池子（旧响应 / 周次异常），
+   * 钉子弹层此时回落时间输入，由 PUT 校验档位。
    */
-  pool?: Record<number, Array<{ time: string }>>;
+  pool?: Record<number, Array<{ time: string }>> | null;
 };
 
 /** 赛季级排期钉子（worker/routes/admin/kickoffSeason.ts 的 pins 形状） */

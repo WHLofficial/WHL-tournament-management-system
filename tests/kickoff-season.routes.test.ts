@@ -31,6 +31,7 @@ type OverviewBody = {
     matchCount: number;
     scheduledCount: number;
     lockedAt: string | null;
+    hasOverride: boolean;
     pool: Record<string, Array<{ time: string }>> | null;
   }>;
   placements: Array<{
@@ -110,7 +111,8 @@ describe("赛季级排期 S5：五端点全链路", () => {
       expect(p.awayTeamName === null || p.awayTeamName.length > 0).toBe(true);
     }
 
-    // 段 DTO 带可开球池子（day → slots）：钉子弹层据此默认档位 / 判空（R54/R56）
+    // 段 DTO 都带 pool 键（有池子 → day→slots；没配池子 → {}），钉子弹层据此选档位 / 判空
+    for (const s of before.segments) expect("pool" in s).toBe(true);
     const pooledSeg = before.segments.find((s) => s.pool != null)!;
     expect(pooledSeg).toBeTruthy();
     const pooledDays = Object.entries(pooledSeg.pool!);
@@ -367,5 +369,26 @@ describe("赛季级排期 S5：旧窗口接口兼容性回归", () => {
     expect(snaps.revisions[0]).toMatchObject({ revision: 2, status: "committed" });
     expect(snaps.revisions[0].note).toContain("单场改期");
     expect(snaps.revisions[1]).toMatchObject({ revision: 1, status: "published" });
+  });
+
+  it("总览段 DTO：每个段都有 pool 键；缺池子的段回 {}（不是 null）", async () => {
+    const { sqlite } = fullEnv();
+    // 清掉赛季时刻池：没走 slot_override 的段都没有可开球档位
+    sqlite.prepare("DELETE FROM time_pool WHERE season_id = 1").run();
+    const env = routeEnvOf(sqlite);
+
+    const res = await call(env, "/api/admin/seasons/1/schedule");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as OverviewBody;
+    expect(body.segments.length).toBeGreaterThan(0);
+    for (const s of body.segments) expect("pool" in s).toBe(true);
+
+    const plain = body.segments.filter((s) => !s.hasOverride);
+    expect(plain.length).toBeGreaterThan(0);
+    for (const s of plain) expect(s.pool).toEqual({});
+    // slot_override 的段不依赖 time_pool，仍有自己的档位
+    for (const s of body.segments.filter((s) => s.hasOverride)) {
+      expect(Object.keys(s.pool ?? {}).length).toBeGreaterThan(0);
+    }
   });
 });

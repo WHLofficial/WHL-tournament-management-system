@@ -300,7 +300,7 @@ app.get("/:id/schedule", async (c) => {
         (m) => m.kickoffWeek != null && m.kickoffDay != null && m.kickoffTime != null
       ).length,
       playableCount: matches.filter((m) => m.homeTeamId != null && m.awayTeamId != null).length,
-      // 段的可开球池子（day → slots）：前端钉子弹层据此选档位 / 判空（R54/R56）
+      // 段的可开球池子（day → slots；没配池子的段为 {}）：前端钉子弹层据此选档位 / 判空
       pool: data.pools.find((p) => p.segmentId === s.id)?.pool ?? null,
     };
   });

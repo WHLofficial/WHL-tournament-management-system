@@ -37,10 +37,10 @@ let pinNote: string | null = null;
 function overviewFixture(): OverviewDto {
   return {
     season: { id: 1, name: "S9", weeks: 31 },
-    counts: { segments: 4, matches: 7, scheduled: 7, unscheduled: 0, unmatched: 0, unplayable: 0 },
+    counts: { segments: 5, matches: 5, scheduled: 5, unscheduled: 0, unmatched: 0, unplayable: 0 },
     segments: [
       {
-        // 无池子（GET /schedule 当前口径）：弹层回落时间输入，按钮保持可点
+        // 无池子（旧响应 / 段没配池子）：弹层回落时间输入，按钮保持可点
         id: 201,
         tournamentId: 13,
         tournamentName: "S9 | 顶级联赛",
@@ -115,6 +115,25 @@ function overviewFixture(): OverviewDto {
         pool: { 2: [{ time: "18:00" }, { time: "21:00" }], 3: [{ time: "19:00" }, { time: "22:00" }] },
       },
       {
+        // 池子只在周三有档位，落点在周二：当天无档位时不能沿用落点时刻
+        id: 213,
+        tournamentId: 14,
+        tournamentName: "S9 | 冠军杯",
+        competition: "cup",
+        stream: "group",
+        round: 3,
+        leg: null,
+        week: 3,
+        dayStart: 2,
+        dayEnd: 3,
+        lockedAt: null,
+        hasOverride: false,
+        matchCount: 1,
+        scheduledCount: 1,
+        playableCount: 1,
+        pool: { 3: [{ time: "20:00" }] },
+      },
+      {
         id: 214,
         tournamentId: 14,
         tournamentName: "S9 | 冠军杯",
@@ -138,6 +157,7 @@ function overviewFixture(): OverviewDto {
       { matchId: 9003, segmentId: 211, week: 2, day: 2, time: "18:00", override: false, reason: null, homeTeamName: "红五", awayTeamName: "蓝六" },
       { matchId: 9004, segmentId: 214, week: 8, day: 2, time: "18:00", override: false, reason: null, homeTeamName: "红七", awayTeamName: "蓝八" },
       { matchId: 9005, segmentId: 212, week: 2, day: 2, time: "21:00", override: false, reason: null, homeTeamName: "红九", awayTeamName: "蓝十" },
+      { matchId: 9006, segmentId: 213, week: 3, day: 2, time: "18:00", override: false, reason: null, homeTeamName: "红甲", awayTeamName: "蓝乙" },
     ],
     unmatchedMatchIds: [],
     savedSegmentIds: [],
@@ -210,6 +230,14 @@ async function mountPage(): Promise<void> {
 }
 
 const dialog = (): HTMLElement | null => host!.querySelector('[role="dialog"]');
+
+function saveButton(): HTMLButtonElement {
+  const found = [...dialog()!.querySelectorAll("button")].find(
+    (b) => (b.textContent ?? "").trim() === "保存钉子",
+  );
+  if (!found) throw new Error("弹层里找不到按钮「保存钉子」");
+  return found;
+}
 
 /** inspector 里某个场次的行（按 #matchId 定位） */
 function rowOf(matchId: number): HTMLTableRowElement {
@@ -296,7 +324,7 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     expect(sheet).not.toBeNull();
     expect(sheet.textContent).toContain("钉住 #9001");
 
-    // 无池子：回落时间输入；改到 D3 后时间清空，避免沿用 D2 的旧值
+    // 无池子：回落时间输入；改到周三后时间清空，避免沿用周二的旧值
     const daySelect = sheet.querySelector<HTMLSelectElement>('select[aria-label="钉子日期"]')!;
     expect([...daySelect.options].map((o) => o.value)).toEqual(["2", "3"]);
     // 日期文案走 weekdayCn（周一…周日），不是 D2/D3
@@ -402,6 +430,8 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     await click(host!.querySelector('[data-seg="201"]')!);
     const badge = rowOf(9001).querySelector(".sb-tag.pin")!;
     expect(badge.getAttribute("title")).toBe("第 1 周 · 周二 18:00 · 备注：踩场确认");
+    // 非锁定段的「取消钉住」也带同一份 title（备注在 focusable 按钮上也可见）
+    expect(rowButton(9001, "取消钉住").getAttribute("title")).toBe("第 1 周 · 周二 18:00 · 备注：踩场确认");
   });
 
   it("备注：填写后随 PUT 提交 note 字段", async () => {
@@ -428,12 +458,37 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     const timeSelect = sheet.querySelector<HTMLSelectElement>('select[aria-label="开球档位"]')!;
     // 落点 21:00 在当天池子里：预选 21:00，而不是首档 18:00
     expect(timeSelect.value).toBe("21:00");
+    expect(saveButton().disabled).toBe(false);
 
     await selectOption(daySelect, "3");
     expect([...timeSelect.options].map((o) => o.value)).toEqual(["19:00", "22:00"]);
     expect(timeSelect.value).toBe("19:00");
+    expect(saveButton().disabled).toBe(false);
 
     await selectOption(daySelect, "2");
     expect(timeSelect.value).toBe("21:00");
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it("池子当天没档位：不沿用落点时刻，保存置灰；切到有档位的日恢复", async () => {
+    await mountPage();
+    await click(host!.querySelector('[data-seg="213"]')!);
+    await click(rowButton(9006, "钉住"));
+
+    const sheet = dialog()!;
+    const daySelect = sheet.querySelector<HTMLSelectElement>('select[aria-label="钉子日期"]')!;
+    const timeSelect = sheet.querySelector<HTMLSelectElement>('select[aria-label="开球档位"]')!;
+    // 周二没有档位：即使落点是周二 18:00 也留空，下拉只剩占位项，保存置灰
+    expect(timeSelect.value).toBe("");
+    expect([...timeSelect.options].map((o) => o.value)).toEqual([""]);
+    expect(saveButton().disabled).toBe(true);
+
+    await selectOption(daySelect, "3");
+    expect(timeSelect.value).toBe("20:00");
+    expect(saveButton().disabled).toBe(false);
+
+    await selectOption(daySelect, "2");
+    expect(timeSelect.value).toBe("");
+    expect(saveButton().disabled).toBe(true);
   });
 });

@@ -681,7 +681,7 @@ function BoardInspector({
                               type="button"
                               className="sb-link-btn sb-pin-btn"
                               disabled={locked || busy}
-                              title={locked ? "该轮次安排已公布，不能取消钉子" : undefined}
+                              title={locked ? "该轮次安排已公布，不能取消钉子" : pinTitle(pin)}
                               onClick={() => onUnpin(p.matchId)}
                             >
                               取消钉住
@@ -715,11 +715,13 @@ function BoardInspector({
 
 // —— 钉子弹层：改 day/time（档位来自该段池子，没池子回落时间输入）+ 可选备注 ——
 
-/** 默认档位：当前落点时刻在该日池子里就沿用（不是首档），否则取当天首档；没池子时沿用落点时刻 */
+/** 默认档位：有池子时严格落在池子里（当天没档位就留空，保存按钮随之置灰）；无池子沿用落点时刻 */
 function pinDefaultTime(seg: SegmentDto, day: number, placement: Placement | null): string {
   const slots = segmentPoolTimes(seg, day);
-  if (placement?.day === day && slots.includes(placement.time)) return placement.time;
-  return slots[0] ?? (placement?.day === day ? placement.time : "");
+  if (seg.pool != null) {
+    return placement?.day === day && slots.includes(placement.time) ? placement.time : (slots[0] ?? "");
+  }
+  return placement?.day === day ? placement.time : "";
 }
 
 export function PinDialog({
@@ -752,7 +754,7 @@ export function PinDialog({
   const [day, setDay] = useState(initialDay);
   const [time, setTime] = useState(initialTime);
   const [note, setNote] = useState("");
-  // 池子缺失（GET /schedule 未带）时用时间输入；有池子但当天为空时下拉只有占位项
+  // 池子为 null 时（旧响应 / 周次异常）用时间输入；有池子但当天为空时下拉只有占位项，保存置灰
   const poolKnown = seg.pool != null;
   const times = segmentPoolTimes(seg, day);
 
