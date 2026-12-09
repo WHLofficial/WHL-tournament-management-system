@@ -181,6 +181,23 @@ describe("ScheduleTab 小组赛异步任务结果", () => {
     expect(reload).toHaveBeenCalled();
   });
 
+  it("done（loops=1 结果无 balanced）：不显示硬约束告警", async () => {
+    await startGenerate();
+    prime({
+      id: 55,
+      kind: "generate_group",
+      mode: "asymmetric",
+      status: "done",
+      // 真实 loops=1 形状：没有 balanced 字段，warnings 为空
+      result: { created: 6, rounds: 3, skippedGroups: [], warnings: [] },
+      error: null,
+    });
+    await runPolling();
+
+    expect(text()).not.toContain("未满足硬约束");
+    expect(reload).toHaveBeenCalled();
+  });
+
   it("failed：展示任务 error + 旧赛程提示，不给双循环换模式重试", async () => {
     await startGenerate();
     prime({

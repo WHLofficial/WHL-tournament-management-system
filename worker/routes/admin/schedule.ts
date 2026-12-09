@@ -831,12 +831,13 @@ type ScheduleJobExecRow = {
 };
 
 // 小组赛任务结果（P2-D）：存 schedule_job.result_json，状态查询原样回传。
-// loops=1 也带 balanced/warnings（空违例），字段形状与 loops=2 统一。
+// balanced 只在 loops=2（有 hard/soft 违例上下文）时输出；loops=1 省略该字段，
+// 否则 4 队单循环这类结构性无解会被客户端误报“未满足硬约束”。
 type GroupGenerateResult = {
   created: number;
   rounds: number;
   skippedGroups: string[];
-  balanced: boolean;
+  balanced?: boolean;
   warnings: string[];
 };
 
@@ -891,7 +892,8 @@ async function runGroupScheduleJob(env: AppEnv["Bindings"], job: ScheduleJobExec
     const skippedGroups: string[] = [];
     let rounds = 0;
     let created = 0;
-    // loops=2 才有违例数据（spec §7.3）：全组 hard=0 才 balanced=true；违例按组名拼中文
+    // balanced 只对 loops=2 有意义（spec §7.3）：全组 hard=0 才 true；
+    // loops=1 没有违例数据，结果里干脆不输出 balanced（避免客户端误报）。
     let groupsBalanced = true;
     const groupWarnings: string[] = [];
     const stmts: D1PreparedStatement[] = [
@@ -921,7 +923,7 @@ async function runGroupScheduleJob(env: AppEnv["Bindings"], job: ScheduleJobExec
               budgetMs: job.budgetMs,
             })
           : roundRobinSchedule(members.length, 1);
-      if (!sched.balanced) groupsBalanced = false;
+      if (loops === 2 && !sched.balanced) groupsBalanced = false;
       for (const v of [...(sched.violations?.hard ?? []), ...(sched.violations?.soft ?? [])]) {
         groupWarnings.push(`${g.name} 组：${describeViolation(v, members)}`);
       }
@@ -952,8 +954,9 @@ async function runGroupScheduleJob(env: AppEnv["Bindings"], job: ScheduleJobExec
       created,
       rounds,
       skippedGroups,
-      balanced: groupsBalanced,
       warnings: groupWarnings,
+      // loops=1 不输出 balanced：单循环没有违例数据，输出 false 会被误读成硬约束失败
+      ...(loops === 2 ? { balanced: groupsBalanced } : {}),
     };
     // 伤停触发（spec 2026-12-05 §9.1 #3）：删除前快照实体，提交后同请求重算；
     // 快照/重算失败只记日志，不回滚赛程（§9.4）。

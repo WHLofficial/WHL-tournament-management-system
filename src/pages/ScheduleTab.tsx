@@ -212,7 +212,9 @@ export default function ScheduleTab({
       if (job.status === "done") {
         const result = job.result ?? {};
         const parts: string[] = [];
-        // group（P2-D）：结果字段在 job.result 里，不再走同步响应分支
+        // group（P2-D）：结果字段在 job.result 里，不再走同步响应分支。
+        // balanced 只在 loops=2 结果中出现；loops=1 没有违例（warnings 为空），
+        // 不能仅凭 balanced===false 弹硬约束提示，必须真有违例文本才提示。
         if (stage.kind === "group") {
           const warnings = result.warnings ?? [];
           if (warnings.length > 0) {
@@ -221,8 +223,6 @@ export default function ScheduleTab({
                 ? `赛程已生成，但部分组未满足硬约束：${warnings.join("；")}。`
                 : `${warnings.join("；")}。`
             );
-          } else if (result.balanced === false) {
-            parts.push("赛程已生成，但部分组未满足硬约束。");
           }
           const skipped = result.skippedGroups ?? [];
           if (skipped.length > 0) {

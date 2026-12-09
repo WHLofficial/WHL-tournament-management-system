@@ -601,12 +601,11 @@ describe("赛程生成：小组赛", () => {
     const job = await readJob(env, 47, 470, accepted.jobId);
     expect(job.kind).toBe("generate_group");
     expect(job.status).toBe("done");
-    // 新契约：小组赛结果统一五字段；loops=1 不再走同步响应
+    // loops=1 结果不带 balanced：单循环没有违例上下文，输出 false 会被误报硬约束
     expect(job.result).toEqual({
       created: 6,
       rounds: 3,
       skippedGroups: ["C"],
-      balanced: true,
       warnings: [],
     });
 
@@ -614,6 +613,27 @@ describe("赛程生成：小组赛", () => {
     const inA = pairsOf(rows).every(([h, a]) => [470, 471, 472].includes(h) === [470, 471, 472].includes(a));
     expect(inA).toBe(true); // 不会跨组配对
     expect(rows.every((r) => r.leg === null && r.winner_entry_id === null)).toBe(true);
+  });
+
+  it("group loops=1 4 队单循环（结构性无法均衡）：结果不带 balanced，避免误报硬约束", async () => {
+    const { env, sqlite } = freshEnv();
+    mkTournament(sqlite, 47);
+    mkEntries(sqlite, 47, [470, 471, 472, 473]);
+    mkStage(sqlite, 470, 47, "group", 1, { group_count: 1, group_size: 4, loops: 1 });
+    mkGroups(sqlite, 470, ["A"]);
+    for (const e of [470, 471, 472, 473]) setGroup(sqlite, e, 900);
+
+    const res = await generate(env, 47, 470);
+    expect(res.status).toBe(202);
+    const accepted = (await res.json()) as { jobId: number };
+    const job = await readJob(env, 47, 470, accepted.jobId);
+    expect(job.status).toBe("done");
+    const body = job.result!;
+    // 单循环没有 hard/soft 违例：不输出 balanced，也不产生“未满足硬约束”告警
+    expect(body).not.toHaveProperty("balanced");
+    expect(body.warnings).toEqual([]);
+    expect(body.created).toBe(6);
+    expect(countOf(sqlite, 470)).toBe(6);
   });
 
   it("group loops=2（默认 asymmetric）：balanced=true，每组双循环（软约束告警允许）", async () => {
