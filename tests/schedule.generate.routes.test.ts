@@ -7,6 +7,7 @@
 import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
+import * as scheduleRoute from "../worker/routes/admin/schedule";
 import { completeDoubleOrder } from "../worker/lib/doubleSchedule";
 import { recoverScheduleJobs } from "../worker/lib/schedule-jobs";
 import type { Bindings } from "../worker/env";
@@ -134,13 +135,14 @@ function mkJob(
   tid: number,
   stageId: number,
   mode: "mirror" | "asymmetric",
-  status: "pending" | "running"
+  status: "pending" | "running",
+  kind: "generate_double" | "generate_group" = "generate_double"
 ) {
   sqlite
     .prepare(
-      "INSERT INTO schedule_job (id, tournament_id, stage_id, kind, mode, status, seed, budget_ms, created_at) VALUES (?, ?, ?, 'generate_double', ?, ?, 42, 15000, ?)"
+      "INSERT INTO schedule_job (id, tournament_id, stage_id, kind, mode, status, seed, budget_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, 42, 15000, ?)"
     )
-    .run(id, tid, stageId, mode, status, ISO);
+    .run(id, tid, stageId, kind, mode, status, ISO);
 }
 
 type JobResponse = {
@@ -157,12 +159,25 @@ type JobResponse = {
     asymmetric?: { nonMirrorRounds: number; swaps: number; ms: number };
     kickoffCleared?: number;
     warnings?: string[];
+    skippedGroups?: string[];
   } | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
 };
+
+async function readJob(env: Env, tid: number, stageId: number, jobId: number) {
+  const res = await get(env, jobUrl(tid, stageId, jobId));
+  expect(res.status).toBe(200);
+  return (await res.json()) as JobResponse;
+}
+
+// 小组 runner 的失败回滚要绕过路由直接跑任务；路由的内联执行无法在中途注入失败。
+type RunScheduleJob = (env: Bindings, jobId: number) => Promise<void>;
+const runScheduleJob = (
+  scheduleRoute as unknown as { runScheduleJob?: RunScheduleJob }
+).runScheduleJob;
 
 describe("赛程生成：淘汰赛已改为手动落位", () => {
   it("淘汰赛阶段调用自动生成 → 400（不再自动生成对阵）", async () => {
@@ -506,11 +521,14 @@ describe("赛程生成：循环赛", () => {
     expect(res.status).toBe(409);
     expect(await msg(res)).toBe("该阶段已有双循环生成任务在跑，请等它结束");
 
-    // group：活跃 job → 409
-    mkJob(sqlite, 9002, 46, 470, "asymmetric", "pending");
+    // group：同 mode 复用活跃 job（202 同一 jobId），换 mode → 409
+    mkJob(sqlite, 9002, 46, 470, "asymmetric", "pending", "generate_group");
     const resGroup = await generate(env, 46, 470);
-    expect(resGroup.status).toBe(409);
-    expect(await msg(resGroup)).toBe("该阶段已有双循环生成任务在跑，请等它结束");
+    expect(resGroup.status).toBe(202);
+    expect(await resGroup.json()).toEqual({ jobId: 9002, status: "pending" });
+    const resGroupMirror = await generate(env, 46, 470, { mode: "mirror" });
+    expect(resGroupMirror.status).toBe(409);
+    expect(await msg(resGroupMirror)).toBe("该阶段已有另一种模式的任务在跑");
 
     // complete-double：独立 stage 先同步生成第一循环（无活跃 job），再插活跃 job → 409
     mkStage(sqlite, 480, 46, "round_robin", 3, { loops: 1 });
@@ -562,7 +580,7 @@ describe("赛程生成：循环赛", () => {
 });
 
 describe("赛程生成：小组赛", () => {
-  it("每个 ≥2 队的组各出一份循环赛程，空组进 skippedGroups", async () => {
+  it("每个 ≥2 队的组各出一份循环赛程（202 + generate_group 任务），空组进 skippedGroups", async () => {
     const { env, sqlite } = freshEnv();
     mkTournament(sqlite, 47);
     mkEntries(sqlite, 47, [470, 471, 472, 473, 474, 475]);
@@ -577,8 +595,20 @@ describe("赛程生成：小组赛", () => {
     for (const e of [473, 474, 475]) setGroup(sqlite, e, 901);
 
     const res = await generate(env, 47, 470);
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ created: 6, rounds: 3, skippedGroups: ["C"] });
+    expect(res.status).toBe(202);
+    const accepted = (await res.json()) as { jobId: number; status: string };
+    expect(accepted.status).toBe("done"); // app.request 无 executionCtx：内联跑完再返回
+    const job = await readJob(env, 47, 470, accepted.jobId);
+    expect(job.kind).toBe("generate_group");
+    expect(job.status).toBe("done");
+    // 新契约：小组赛结果统一五字段；loops=1 不再走同步响应
+    expect(job.result).toEqual({
+      created: 6,
+      rounds: 3,
+      skippedGroups: ["C"],
+      balanced: true,
+      warnings: [],
+    });
 
     const rows = rowsOf(sqlite, 470);
     const inA = pairsOf(rows).every(([h, a]) => [470, 471, 472].includes(h) === [470, 471, 472].includes(a));
@@ -601,20 +631,21 @@ describe("赛程生成：小组赛", () => {
     for (const e of [474, 475, 476, 477]) setGroup(sqlite, e, 901);
 
     const res = await generate(env, 47, 470);
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      created: number;
-      rounds: number;
-      skippedGroups: string[];
-      balanced: boolean;
-      warnings: string[];
-    };
+    expect(res.status).toBe(202);
+    const accepted = (await res.json()) as { jobId: number };
+    const job = await readJob(env, 47, 470, accepted.jobId);
+    expect(job.kind).toBe("generate_group");
+    expect(job.mode).toBe("asymmetric");
+    expect(job.status).toBe("done");
+    const body = job.result!;
     expect(body.balanced).toBe(true); // 两组 hard=0
     // 软约束（前两场同侧）是 best-effort（§5.2/§5.5）：为最大化 nonMirrorRounds 允许保留，
     // 因此告警只断言「不含硬违例（三连/末两场）」，而不是要求空数组。
-    for (const w of body.warnings) expect(w).toMatch(/两主开始|两客开始/);
+    for (const w of body.warnings ?? []) expect(w).toMatch(/两主开始|两客开始/);
     expect(body.created).toBe(24); // 2 组 × 4 队双循环各 12 场
     expect(body.rounds).toBe(6);
+    expect(body.skippedGroups).toEqual([]);
+    expect(countOf(sqlite, 470)).toBe(24);
   });
 
   it("group loops=2 单组 unbalanced（mirror n=4 结构性无解）：不阻塞写入，warnings 按组名报违例", async () => {
@@ -632,13 +663,16 @@ describe("赛程生成：小组赛", () => {
     for (const e of [474, 475, 476, 477]) setGroup(sqlite, e, 901);
 
     const res = await generate(env, 47, 470, { mode: "mirror" });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { created: number; balanced: boolean; warnings: string[] };
+    expect(res.status).toBe(202);
+    const accepted = (await res.json()) as { jobId: number };
+    const job = await readJob(env, 47, 470, accepted.jobId);
+    const body = job.result!;
+    expect(job.kind).toBe("generate_group");
     expect(body.balanced).toBe(false); // 两组都是 n=4 mirror → hard>0
     // mirror 失败态每组有多条违例（streak/lastTwo/firstTwo 各按队计），按组名前缀归组
-    expect(body.warnings.filter((w) => w.startsWith("A 组：")).length).toBeGreaterThan(0);
-    expect(body.warnings.filter((w) => w.startsWith("B 组：")).length).toBeGreaterThan(0);
-    expect(body.warnings.every((w) => /^(A|B) 组：team \d+ (三连|两)(主|客)/.test(w))).toBe(true);
+    expect((body.warnings ?? []).filter((w) => w.startsWith("A 组：")).length).toBeGreaterThan(0);
+    expect((body.warnings ?? []).filter((w) => w.startsWith("B 组：")).length).toBeGreaterThan(0);
+    expect((body.warnings ?? []).every((w) => /^(A|B) 组：team \d+ (三连|两)(主|客)/.test(w))).toBe(true);
     // 单组 unbalanced 不阻塞：照常写入
     expect(body.created).toBe(24);
     expect(countOf(sqlite, 470)).toBe(24);
@@ -653,7 +687,8 @@ describe("赛程生成：小组赛", () => {
     for (const e of [470, 471, 472]) setGroup(sqlite, e, 900);
     for (const e of [473, 474, 475]) setGroup(sqlite, e, 901);
 
-    await generate(env, 47, 470);
+    const res = await generate(env, 47, 470);
+    expect(res.status).toBe(202);
     const round1 = rowsOf(sqlite, 470).filter((r) => r.round === 1);
     expect(round1).toHaveLength(2);
     expect(round1.map((r) => r.slot)).toEqual([1, 2]); // A 组第 1 场、B 组第 1 场依次编号
@@ -668,12 +703,13 @@ describe("赛程生成：小组赛", () => {
     for (const e of [470, 471, 472]) setGroup(sqlite, e, 900);
     for (const e of [473, 474, 475]) setGroup(sqlite, e, 901);
 
-    await generate(env, 47, 470);
+    const res = await generate(env, 47, 470);
+    expect(res.status).toBe(202);
     const keys = rowsOf(sqlite, 470).map((r) => `${r.round}:${r.slot}`);
     expect(new Set(keys).size).toBe(keys.length);
   });
 
-  it("所有组都凑不出比赛：400 且不清空已有场次", async () => {
+  it("所有组都凑不出比赛：路由预检 400，不建 job、不清空已有场次", async () => {
     const { env, sqlite } = freshEnv();
     mkTournament(sqlite, 47);
     mkEntries(sqlite, 47, [470, 471, 472, 473, 474, 475]);
@@ -681,14 +717,71 @@ describe("赛程生成：小组赛", () => {
     mkGroups(sqlite, 470, ["A", "B"]);
     for (const e of [470, 471, 472]) setGroup(sqlite, e, 900);
     for (const e of [473, 474, 475]) setGroup(sqlite, e, 901);
-    await generate(env, 47, 470);
+    const first = await generate(env, 47, 470);
+    expect(first.status).toBe(202);
     expect(countOf(sqlite, 470)).toBe(6);
 
     for (const e of [470, 471, 472, 473, 474, 475]) setGroup(sqlite, e, null);
     const res = await generate(env, 47, 470);
     expect(res.status).toBe(400);
     expect(await msg(res)).toBe("先抽签分组（且每组至少 2 队）才能生成小组赛程");
-    expect(countOf(sqlite, 470)).toBe(6); // 守卫在 batch 之前返回，清空语句没执行
+    expect(countOf(sqlite, 470)).toBe(6); // 守卫在 DELETE 之前返回，旧场次保留
+    // 守卫在建 job 之前返回：只有第一次生成留下的 1 个 done 任务
+    expect(sqlAll<{ id: number }>(sqlite, "SELECT id FROM schedule_job")).toHaveLength(1);
+  });
+
+  it("没有可比赛的小组（无分组行 / 每组不足 2 队）→ 400 且不建 job", async () => {
+    const { env, sqlite } = freshEnv();
+    mkTournament(sqlite, 47);
+    mkEntries(sqlite, 47, [470, 471, 472, 473]);
+    mkStage(sqlite, 470, 47, "group", 1, { group_count: 2, group_size: 2, loops: 1 });
+    mkStage(sqlite, 471, 47, "group", 2, { group_count: 2, group_size: 2, loops: 1 });
+    // 470：有分组行但每组只有 1 队；471：连分组行都没有
+    mkGroups(sqlite, 470, ["A", "B"]);
+    setGroup(sqlite, 470, 900);
+    setGroup(sqlite, 471, 901);
+
+    for (const stageId of [470, 471]) {
+      const res = await generate(env, 47, stageId);
+      expect(res.status).toBe(400);
+      expect(await msg(res)).toBe("先抽签分组（且每组至少 2 队）才能生成小组赛程");
+    }
+    expect(sqlAll<{ id: number }>(sqlite, "SELECT id FROM schedule_job")).toHaveLength(0);
+  });
+
+  it("group runner 失败（建 job 后阶段已开打）：job failed，旧场次原样保留", async () => {
+    const { env, sqlite } = freshEnv();
+    mkTournament(sqlite, 47);
+    mkEntries(sqlite, 47, [470, 471, 472, 473, 474, 475]);
+    mkStage(sqlite, 470, 47, "group", 1, {
+      group_count: 2,
+      group_size: 3,
+      loops: 2,
+      qualify_per_group: 2,
+    });
+    mkGroups(sqlite, 470, ["A", "B"]);
+    for (const e of [470, 471, 472]) setGroup(sqlite, e, 900);
+    for (const e of [473, 474, 475]) setGroup(sqlite, e, 901);
+
+    const first = await generate(env, 47, 470);
+    expect(first.status).toBe(202);
+    expect(countOf(sqlite, 470)).toBe(12); // 2 组 × 3 队双循环各 6 场
+    setStatus(
+      sqlite,
+      sqlGet<{ id: number }>(sqlite, "SELECT id FROM match WHERE stage_id = 470 LIMIT 1")!.id,
+      "live"
+    );
+    const before = rowsOf(sqlite, 470);
+    // 模拟建 job 之后、runner 执行之前出现了开打场次
+    mkJob(sqlite, 9100, 47, 470, "asymmetric", "pending", "generate_group");
+
+    expect(runScheduleJob).toBeTypeOf("function");
+    await runScheduleJob!(env as unknown as Bindings, 9100);
+    const job = await readJob(env, 47, 470, 9100);
+    expect(job.kind).toBe("generate_group");
+    expect(job.status).toBe("failed");
+    expect(job.error).toBe("该阶段已有开打或完赛的场次，不能重新生成");
+    expect(rowsOf(sqlite, 470)).toEqual(before); // runner 重检失败，未 DELETE 旧赛程
   });
 });
 

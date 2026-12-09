@@ -304,6 +304,46 @@ describe("createOrReuseScheduleJob", () => {
     expect(jobCount(sqlite)).toBe(1);
   });
 
+  it("kind 透传：默认 generate_double，可写 generate_group（create 与 createOrReuse 都生效）", async () => {
+    const { db, sqlite } = createTestDb();
+    const groupId = await createScheduleJob(db, {
+      tournamentId: 7,
+      stageId: 61,
+      kind: "generate_group",
+      mode: "asymmetric",
+      seed: 9,
+      budgetMs: 4000,
+    });
+    expect(sqlGet<{ kind: string }>(sqlite, "SELECT kind FROM schedule_job WHERE id = ?", groupId)?.kind).toBe(
+      "generate_group"
+    );
+
+    const defaultId = await createScheduleJob(db, {
+      tournamentId: 7,
+      stageId: 62,
+      mode: "mirror",
+      seed: 1,
+      budgetMs: 15000,
+    });
+    expect(sqlGet<{ kind: string }>(sqlite, "SELECT kind FROM schedule_job WHERE id = ?", defaultId)?.kind).toBe(
+      "generate_double"
+    );
+
+    const r = await createOrReuseScheduleJob(db, {
+      tournamentId: 7,
+      stageId: 63,
+      kind: "generate_group",
+      mode: "mirror",
+      seed: 2,
+      budgetMs: 4000,
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(sqlGet<{ kind: string }>(sqlite, "SELECT kind FROM schedule_job WHERE id = ?", r.jobId)?.kind).toBe(
+      "generate_group"
+    );
+  });
+
   it("同 mode 活跃任务复用，不新建", async () => {
     const { db, sqlite } = createTestDb();
     insertJob(sqlite, { id: 5, stageId: 60, status: "pending", createdMinAgo: 1 });

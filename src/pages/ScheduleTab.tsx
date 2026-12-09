@@ -80,15 +80,13 @@ type LoopMode = "mirror" | "asymmetric";
 const secondLoopModeOf = (stage: StageDTO): LoopMode =>
   (stage.config as { secondLoopMode?: string }).secondLoopMode === "mirror" ? "mirror" : "asymmetric";
 
-// 生成响应（spec §7.1）：round_robin+loops=2 返回 { jobId }（异步任务，需轮询）；
-// 其余分支返回同步结果（loops=1 / group）。用 'jobId' in res 判别，不固定形状。
+// 生成响应（spec §7.1）：round_robin+loops=2 与 group 返回 { jobId }（异步任务，需轮询）；
+// round_robin+loops=1 返回同步结果。用 'jobId' in res 判别，不固定形状。
 type GenerateAsyncResult = { jobId: number; status: string };
 type GenerateSyncResult = {
   created: number;
   rounds: number;
   balanced?: boolean;
-  skippedGroups?: string[];
-  warnings?: string[];
 };
 type GenerateResponse = GenerateAsyncResult | GenerateSyncResult;
 
@@ -107,6 +105,8 @@ type ScheduleJobState = {
     asymmetric?: { nonMirrorRounds: number; swaps: number; ms: number };
     kickoffCleared?: number;
     warnings?: string[];
+    // group 任务结果（P2-D）：跳过的小组与 hard 违例告警，均在 result 里
+    skippedGroups?: string[];
   } | null;
   error: string | null;
 };
@@ -194,9 +194,9 @@ export default function ScheduleTab({
       pollTimersRef.current.push(t);
     });
 
-  // 轮询双循环生成任务（spec §6.6/§8.2）：1.5s 间隔、最多 60s；期间 busy=true（act 未返回）。
-  // done → 展示警告并交由 act 收尾刷新；failed → 展示 error + 硬违例明细并挂「改用另一模式重试」；
-  // 组件卸载（pollAbortedRef）即停止轮询与 setState。
+  // 轮询双循环/小组生成任务（spec §6.6/§8.2）：1.5s 间隔、最多 60s；期间 busy=true（act 未返回）。
+  // done → 展示结果（开球时间清理 / 违例告警）并交由 act 收尾刷新；failed → 双循环展示 error + 硬违例明细
+  // 并挂「改用另一模式重试」；小组只展示 error（旧赛程保留）。组件卸载（pollAbortedRef）即停止轮询与 setState。
   const pollScheduleJob = async (stage: StageDTO, jobId: number, mode: LoopMode) => {
     setMessage("正在生成赛程…（后台运行）");
     const url = `/api/admin/tournaments/${detail.tournament.id}/stages/${stage.id}/schedule-jobs/${jobId}`;
@@ -212,6 +212,25 @@ export default function ScheduleTab({
       if (job.status === "done") {
         const result = job.result ?? {};
         const parts: string[] = [];
+        // group（P2-D）：结果字段在 job.result 里，不再走同步响应分支
+        if (stage.kind === "group") {
+          const warnings = result.warnings ?? [];
+          if (warnings.length > 0) {
+            parts.push(
+              result.balanced === false
+                ? `赛程已生成，但部分组未满足硬约束：${warnings.join("；")}。`
+                : `${warnings.join("；")}。`
+            );
+          } else if (result.balanced === false) {
+            parts.push("赛程已生成，但部分组未满足硬约束。");
+          }
+          const skipped = result.skippedGroups ?? [];
+          if (skipped.length > 0) {
+            parts.push(`未生成：${skipped.join("、")}（不足 2 队）。`);
+          }
+          setMessage(parts.length > 0 ? parts.join("") : null);
+          return; // act 收尾统一 refetch + reload
+        }
         if ((result.kickoffCleared ?? 0) > 0) {
           parts.push(`已清空 ${result.kickoffCleared} 场已排的开球时间，需重新排期。`);
         }
@@ -228,6 +247,11 @@ export default function ScheduleTab({
         return; // act 收尾统一 refetch + reload
       }
       if (job.status === "failed") {
+        // group 失败只有 error（旧赛程保留），没有「改用另一模式重试」入口
+        if (stage.kind === "group") {
+          setMessage(`赛程未生成：${job.error ?? "未知原因"}。旧赛程保持不变。`);
+          return;
+        }
         setRetryGenerate({ stage, mode: mode === "asymmetric" ? "mirror" : "asymmetric" });
         const hard = job.result?.violations?.hard ?? [];
         const detailText =
@@ -254,15 +278,7 @@ export default function ScheduleTab({
           await pollScheduleJob(stage, res.jobId, mode ?? secondLoopModeOf(stage));
           return;
         }
-        // 同步结果：group 展示 balanced/warnings（spec §7.3）；单循环展示均衡降级提示
-        if (stage.kind === "group") {
-          if (res.balanced === false) {
-            setMessage(`赛程已生成，但部分组未满足硬约束：${(res.warnings ?? []).join("；")}`);
-          } else if ((res.warnings ?? []).length > 0) {
-            setMessage((res.warnings ?? []).join("；"));
-          }
-          return;
-        }
+        // 同步结果：group 已改后台任务（见 pollScheduleJob），这里只剩单循环均衡降级提示
         if (res.balanced === false) {
           setMessage(
             "赛程已生成，但当前队数下无法做到每队前两场一主一客、后两场一主一客（如 4 队单循环），已尽量均衡。"

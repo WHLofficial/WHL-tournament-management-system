@@ -31,6 +31,7 @@ import {
   latestScheduleJob,
   readScheduleJob,
   scheduleJobDoneStmt,
+  type ScheduleJobKind,
   type ScheduleJobRow,
 } from "../../lib/schedule-jobs";
 import { completeDoubleOrder, hash32, mulberry32, type Violation } from "../../lib/doubleSchedule";
@@ -67,6 +68,7 @@ type StageRow = {
 };
 
 type EntryRow = { id: number; seed: number | null; group_id: number | null };
+type GroupRow = { id: number; name: string; sort_order: number };
 
 // 载入并校验赛事/阶段归属；任何阶段存在已开打或已完赛的场次时禁止重排/重抽
 async function loadStage(
@@ -663,99 +665,51 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
       created++;
     }
   } else {
-    // 活跃双循环任务期间拒绝（spec §6.2）
-    if (await findActiveScheduleJob(env.DB, stageId)) {
-      return fail(c, 409, ACTIVE_JOB_GUARD);
-    }
-    // group：每组独立循环；未抽签或某组不足 2 队时跳过该组
-    const groups = await env.DB.prepare(
-      'SELECT id, name, sort_order FROM "group" WHERE stage_id = ? ORDER BY sort_order'
-    )
-      .bind(stageId)
-      .all<{ id: number; name: string; sort_order: number }>();
+    // 小组赛：原同步批量生成搬进 schedule_job（P2-D）——请求路径只做轻量预检 + 建/复用任务，
+    // 每组双循环搜索与批量写入都在 runner 里跑，避免一次请求拖住 D1。
     const cfg = (JSON.parse(stage.config_json || "{}") ?? {}) as {
       loops?: number;
       secondLoopMode?: string;
     };
-    const loops = cfg.loops === 2 ? 2 : 1;
     const mode = normMode(body.mode) ?? normMode(cfg.secondLoopMode) ?? "asymmetric";
-    const byGroup = new Map<number, EntryRow[]>();
-    for (const e of list) {
-      if (e.group_id == null) continue;
-      const arr = byGroup.get(e.group_id) ?? [];
-      arr.push(e);
-      byGroup.set(e.group_id, arr);
+    const groups = await env.DB.prepare(
+      'SELECT id, name, sort_order FROM "group" WHERE stage_id = ? ORDER BY sort_order'
+    )
+      .bind(stageId)
+      .all<GroupRow>();
+    const byGroup = groupMembersOf(list);
+    if (!(groups.results ?? []).some((g) => (byGroup.get(g.id)?.length ?? 0) >= 2)) {
+      return fail(c, 400, GROUPS_EMPTY_MSG);
     }
-    const skipped: string[] = [];
-    // loops=2 才有（spec §7.3）：全组 hard=0 才 balanced=true；违例按组名拼中文
-    let groupsBalanced = true;
-    const groupWarnings: string[] = [];
-    // 轮内序号计数器放在小组循环外：同阶段 (round, slot) 必须唯一——
-    // byRS（standings.ts）与单回合 COUNT 判定（scoring.ts）都拿它当唯一键，
-    // 且列表 ORDER BY round, slot 时重号会导致组间交错（缺陷 D5）。
-    // 组内轮次顺序不变；每轮内场次按组循环顺序聚簇（A 组在前、B 组在后）。
-    const slotOf = new Map<number, number>();
-    for (const g of groups.results ?? []) {
-      const members = shuffle(byGroup.get(g.id) ?? []);
-      if (members.length < 2) {
-        skipped.push(g.name);
-        continue;
-      }
-      // 双循环（spec §5.8）：单组 hard>0 不阻塞整阶段，照常写入；小预算同步跑（§4.2/§5.8）
-      // 每组独立派生确定性 seed：stage + 组身份的稳定哈希
-      const sched =
-        loops === 2
-          ? roundRobinSchedule(members.length, 2, {
-              mode,
-              seed: hash32(stageId, [
-                { round: g.sort_order, slot: g.id, home: members.length, away: 0 },
-              ]),
-              budgetMs: GROUP_BUDGET_MS,
-            })
-          : roundRobinSchedule(members.length, 1);
-      if (!sched.balanced) groupsBalanced = false;
-      for (const v of [...(sched.violations?.hard ?? []), ...(sched.violations?.soft ?? [])]) {
-        groupWarnings.push(`${g.name} 组：${describeViolation(v, members)}`);
-      }
-      rounds = Math.max(rounds, sched.matches.reduce((mx, m) => Math.max(mx, m.round), 0));
-      for (const m of sched.matches) {
-        const slot = (slotOf.get(m.round) ?? 0) + 1;
-        slotOf.set(m.round, slot);
-        stmts.push(
-          env.DB.prepare(insertMatch).bind(
-            stageId,
-            m.round,
-            slot,
-            null,
-            members[m.home].id,
-            members[m.away].id,
-            null,
-            null
-          )
-        );
-        created++;
-      }
-    }
-    if (created === 0) {
-      return fail(c, 400, "先抽签分组（且每组至少 2 队）才能生成小组赛程");
-    }
-    // 伤停触发（spec 2026-12-05 §9.1 #3）：删除前快照实体，提交后同请求重算；
-    // 快照/重算失败只记日志，不回滚赛程（§9.4）。
-    const injurySnapshot = await snapshotStageEntities(env.DB, stageId);
-    const followUpOk = await writeAndRebuild(env.DB, tid, stageId, "generate", stmts);
-    // 伤停重算必须在入队之前：toplists 的 injured 直接读 injury 表，JobRunnerDO 的
-    // alarm 可能在任何时刻领走 job；recalc 内部 catch，不会改变成功路径。
-    await recalcInjuriesForStage(env.DB, stageId, "schedule_generate", injurySnapshot, {
-      actorUserId: c.get("user")!.id,
+    const created = await createOrReuseScheduleJob(env.DB, {
+      tournamentId: tid,
+      stageId,
+      kind: "generate_group",
+      mode,
+      seed: crypto.getRandomValues(new Uint32Array(1))[0],
+      budgetMs: GROUP_BUDGET_MS,
+      createdBy: c.get("user")!.id,
     });
-    // 赛程生成成功后异步重建该赛事的 toplists/stats；守卫失败（后续步骤已降级）就不排。
-    if (followUpOk) {
-      await enqueueReadModelRebuildSafe(env, `rebuild=toplists,stats&tid=${tid}`);
+    if (!created.ok) return fail(c, 409, "该阶段已有另一种模式的任务在跑");
+    if (created.reused) {
+      return c.json({ jobId: created.jobId, status: created.status }, 202);
     }
-    // loops=2 响应增加 balanced/warnings（spec §7.3）；loops=1 响应保持现状不新增字段
-    return loops === 2
-      ? c.json({ created, rounds, skippedGroups: skipped, balanced: groupsBalanced, warnings: groupWarnings })
-      : c.json({ created, rounds, skippedGroups: skipped });
+    const jobId = created.jobId;
+    // 与双循环分支同一套执行策略（spec §6.6）：生产 waitUntil，app.request 内联 await。
+    const exec = (() => {
+      try {
+        return c.executionCtx;
+      } catch {
+        return null;
+      }
+    })();
+    if (exec) {
+      exec.waitUntil(runScheduleJob(env, jobId));
+      return c.json({ jobId, status: "pending" }, 202);
+    }
+    await runScheduleJob(env, jobId);
+    const job = await readScheduleJob(env.DB, tid, stageId, jobId);
+    return c.json({ jobId, status: job?.status ?? "pending" }, 202);
   }
 
   const injurySnapshot = await snapshotStageEntities(env.DB, stageId);
@@ -773,8 +727,9 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
 // ---------- 双循环异步任务（spec §6.2–§6.4、§7.1） ----------
 
 const GENERATE_BUDGET_MS = 15000; // §5.8：generate 异步预算
-const GROUP_BUDGET_MS = 4000; // §5.8：group 同步小预算
+const GROUP_BUDGET_MS = 4000; // §5.8：group 双循环搜索预算（异步 runner 内使用）
 const ACTIVE_JOB_GUARD = "该阶段已有双循环生成任务在跑，请等它结束";
+const GROUPS_EMPTY_MSG = "先抽签分组（且每组至少 2 队）才能生成小组赛程";
 
 // group 循环赛违例的中文描述（§7.3）：team X 的 X 是 entryId
 function describeViolation(v: Violation, pool: EntryRow[]): string {
@@ -862,28 +817,190 @@ async function preflightGenerateDouble(
   return { stage, poolList };
 }
 
+// schedule_job 行在 runner 里重读时的形状：kind 决定走双循环还是小组赛执行器，
+// createdBy 供伤停重算记录 actor（P2-D）。
+type ScheduleJobExecRow = {
+  id: number;
+  tid: number;
+  stageId: number;
+  kind: ScheduleJobKind;
+  mode: "mirror" | "asymmetric";
+  seed: number;
+  budgetMs: number;
+  createdBy: number | null;
+};
+
+// 小组赛任务结果（P2-D）：存 schedule_job.result_json，状态查询原样回传。
+// loops=1 也带 balanced/warnings（空违例），字段形状与 loops=2 统一。
+type GroupGenerateResult = {
+  created: number;
+  rounds: number;
+  skippedGroups: string[];
+  balanced: boolean;
+  warnings: string[];
+};
+
+function groupMembersOf(entries: EntryRow[]): Map<number, EntryRow[]> {
+  const byGroup = new Map<number, EntryRow[]>();
+  for (const e of entries) {
+    if (e.group_id == null) continue;
+    const arr = byGroup.get(e.group_id) ?? [];
+    arr.push(e);
+    byGroup.set(e.group_id, arr);
+  }
+  return byGroup;
+}
+
+// 小组赛 runner 的重检（与路由侧预检同口径）：归属 / 未开打 / 小组赛 / 至少一组 ≥2 队。
+// 失败抛 HttpError，由执行器转 failScheduleJob；不写任何 match 行。
+async function preflightGenerateGroup(
+  db: D1Database,
+  tid: number,
+  stageId: number
+): Promise<{ stage: StageRow; groups: GroupRow[]; byGroup: Map<number, EntryRow[]> }> {
+  const { stage, started } = await loadStage(db, tid, stageId);
+  if (started > 0) {
+    throw new HttpError(409, "该阶段已有开打或完赛的场次，不能重新生成");
+  }
+  if (stage.kind !== "group") {
+    throw new HttpError(400, "自动生成只适用于小组赛阶段");
+  }
+  const entries = await db
+    .prepare("SELECT id, seed, group_id FROM entry WHERE tournament_id = ? ORDER BY seed")
+    .bind(tid)
+    .all<EntryRow>();
+  const groups = await db
+    .prepare('SELECT id, name, sort_order FROM "group" WHERE stage_id = ? ORDER BY sort_order')
+    .bind(stageId)
+    .all<GroupRow>();
+  const list = groups.results ?? [];
+  const byGroup = groupMembersOf(entries.results ?? []);
+  if (!list.some((g) => (byGroup.get(g.id)?.length ?? 0) >= 2)) {
+    throw new HttpError(400, GROUPS_EMPTY_MSG);
+  }
+  return { stage, groups: list, byGroup };
+}
+
+// 小组赛任务执行器（P2-D）：原同步批量生成搬进 schedule_job。
+// 与双循环 runner 不同，单组 hard>0 不阻塞整阶段（spec §7.3）：照常写入、balanced=false 告警。
+async function runGroupScheduleJob(env: AppEnv["Bindings"], job: ScheduleJobExecRow): Promise<void> {
+  try {
+    const { stage, groups, byGroup } = await preflightGenerateGroup(env.DB, job.tid, job.stageId);
+    const cfg = (JSON.parse(stage.config_json || "{}") ?? {}) as { loops?: number };
+    const loops = cfg.loops === 2 ? 2 : 1;
+    const skippedGroups: string[] = [];
+    let rounds = 0;
+    let created = 0;
+    // loops=2 才有违例数据（spec §7.3）：全组 hard=0 才 balanced=true；违例按组名拼中文
+    let groupsBalanced = true;
+    const groupWarnings: string[] = [];
+    const stmts: D1PreparedStatement[] = [
+      env.DB.prepare("DELETE FROM match WHERE stage_id = ?").bind(job.stageId),
+    ];
+    const insertMatch =
+      "INSERT INTO match (stage_id, round, slot, leg, home_entry_id, away_entry_id, status, winner_entry_id, note) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)";
+    // 同阶段 (round, slot) 必须唯一（缺陷 D5）：计数器跨组共用，按组顺序聚簇，
+    // 与旧同步路径一致（byRS / 单回合 COUNT 判定拿它当唯一键）。
+    const slotOf = new Map<number, number>();
+    for (const g of groups) {
+      // loops=1 也用 job.seed 派生组内洗牌：同任务重跑可复现（spec §5.8）。
+      // 这是与旧同步路径（Math.random）的唯一偏差，随机公平性不变。
+      const members = shuffle(byGroup.get(g.id) ?? [], mulberry32(job.seed + g.id));
+      if (members.length < 2) {
+        skippedGroups.push(g.name);
+        continue;
+      }
+      // 双循环：每组独立派生确定性 seed（stage + 组身份的稳定哈希）
+      const sched =
+        loops === 2
+          ? roundRobinSchedule(members.length, 2, {
+              mode: job.mode,
+              seed: hash32(job.stageId, [
+                { round: g.sort_order, slot: g.id, home: members.length, away: 0 },
+              ]),
+              budgetMs: job.budgetMs,
+            })
+          : roundRobinSchedule(members.length, 1);
+      if (!sched.balanced) groupsBalanced = false;
+      for (const v of [...(sched.violations?.hard ?? []), ...(sched.violations?.soft ?? [])]) {
+        groupWarnings.push(`${g.name} 组：${describeViolation(v, members)}`);
+      }
+      rounds = Math.max(rounds, sched.matches.reduce((mx, m) => Math.max(mx, m.round), 0));
+      for (const m of sched.matches) {
+        const slot = (slotOf.get(m.round) ?? 0) + 1;
+        slotOf.set(m.round, slot);
+        stmts.push(
+          env.DB.prepare(insertMatch).bind(
+            job.stageId,
+            m.round,
+            slot,
+            null,
+            members[m.home].id,
+            members[m.away].id,
+            null,
+            null
+          )
+        );
+        created++;
+      }
+    }
+    if (created === 0) {
+      await failScheduleJob(env.DB, job.id, GROUPS_EMPTY_MSG);
+      return;
+    }
+    const result: GroupGenerateResult = {
+      created,
+      rounds,
+      skippedGroups,
+      balanced: groupsBalanced,
+      warnings: groupWarnings,
+    };
+    // 伤停触发（spec 2026-12-05 §9.1 #3）：删除前快照实体，提交后同请求重算；
+    // 快照/重算失败只记日志，不回滚赛程（§9.4）。
+    const injurySnapshot = await snapshotStageEntities(env.DB, job.stageId);
+    stmts.push(scheduleJobDoneStmt(env.DB, job.id, JSON.stringify(result)));
+    const followUpOk = await writeAndRebuild(env.DB, job.tid, job.stageId, "generate", stmts);
+    // 伤停重算必须在入队之前：toplists 的 injured 直接读 injury 表。
+    await recalcInjuriesForStage(env.DB, job.stageId, "schedule_generate", injurySnapshot, {
+      actorUserId: job.createdBy,
+    });
+    if (followUpOk) {
+      await enqueueReadModelRebuildSafe(env, `rebuild=toplists,stats&tid=${job.tid}`);
+    }
+  } catch (e) {
+    // 预检/写入失败：只标记任务失败，旧赛程原样保留（DELETE 与写入同批，未执行即无变化）。
+    await failScheduleJob(
+      env.DB,
+      job.id,
+      e instanceof HttpError ? e.message : `执行异常：${e instanceof Error ? e.message : String(e)}`
+    ).catch(() => {});
+    console.error(
+      `[schedule-job] 小组任务 ${job.id} 执行失败：${e instanceof Error ? (e.stack ?? e.message) : String(e)}`
+    );
+  }
+}
+
 // 任务执行器（spec §6.3）：claim → 重新预检 → 生成 → 失败只标记（旧赛程保留）/
 // 成功与场次写入同批提交完成标记。放在本文件以复用 loadStage/takeRangePool/writeAndRebuild，
 // 避免循环依赖。任何异常 failScheduleJob + 记日志，不抛出到请求链（waitUntil 无接收方）。
-async function runScheduleJob(env: AppEnv["Bindings"], jobId: number): Promise<void> {
+export async function runScheduleJob(env: AppEnv["Bindings"], jobId: number): Promise<void> {
   try {
     // 1) 抢任务：changes=0 说明已被别的执行器领走
     if (!(await claimScheduleJob(env.DB, jobId))) return;
 
     // 2) 重读任务行 + 重新预检（started/取人来源可能已变化；失败 → failScheduleJob）
     const job = await env.DB.prepare(
-      `SELECT id, tournament_id AS tid, stage_id AS stageId, mode, seed, budget_ms AS budgetMs
+      `SELECT id, tournament_id AS tid, stage_id AS stageId, kind, mode, seed,
+         budget_ms AS budgetMs, created_by AS createdBy
        FROM schedule_job WHERE id = ?`
     )
       .bind(jobId)
-      .first<{
-        tid: number;
-        stageId: number;
-        mode: "mirror" | "asymmetric";
-        seed: number;
-        budgetMs: number;
-      }>();
+      .first<ScheduleJobExecRow>();
     if (!job) return;
+    if (job.kind === "generate_group") {
+      await runGroupScheduleJob(env, job);
+      return;
+    }
     let poolList: EntryRow[];
     try {
       poolList = (await preflightGenerateDouble(env.DB, job.tid, job.stageId)).poolList;

@@ -1,4 +1,5 @@
-// 双循环自动生成的异步任务库（设计 §6）：schedule_job 表的读写面。
+// 赛程自动生成的异步任务库（设计 §6）：schedule_job 表的读写面。
+// kind 区分任务类型（generate_double 双循环 / generate_group 小组赛）；
 // 设计见 docs/superpowers/specs/2026-11-12-asymmetric-double-round-robin-design.md。
 //
 // 生命周期：路由 createScheduleJob（活跃任务复用/新建，202 返回 jobId）→ 执行器
@@ -7,7 +8,7 @@
 // 僵尸任务由 cron 的 recoverScheduleJobs 统一判死，不自动重跑。
 import type { Bindings } from "../env";
 
-export type ScheduleJobKind = "generate_double";
+export type ScheduleJobKind = "generate_double" | "generate_group";
 export type ScheduleJobStatus = "pending" | "running" | "done" | "failed";
 export type ScheduleJobMode = "mirror" | "asymmetric";
 
@@ -31,6 +32,7 @@ export interface ScheduleJobRow {
 export interface CreateScheduleJobInput {
   tournamentId: number;
   stageId: number;
+  kind?: ScheduleJobKind; // 缺省 generate_double（既有双循环调用不动）
   mode: ScheduleJobMode;
   seed: number;
   budgetMs: number;
@@ -63,11 +65,12 @@ export async function createScheduleJob(
     .prepare(
       `INSERT INTO schedule_job
          (tournament_id, stage_id, kind, mode, status, seed, budget_ms, created_by, created_at)
-       VALUES (?, ?, 'generate_double', ?, 'pending', ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)`
     )
     .bind(
       input.tournamentId,
       input.stageId,
+      input.kind ?? "generate_double",
       input.mode,
       input.seed,
       input.budgetMs,

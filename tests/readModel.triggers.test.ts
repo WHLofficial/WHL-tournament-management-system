@@ -941,7 +941,9 @@ describe("读模型触发：赛事/报名/赛程", () => {
     const ordered = enqueueOrderEnv(env);
 
     const res = await post(ordered.env, "/api/admin/tournaments/8/stages/80/generate", {});
-    expect(res.status).toBe(200);
+    // 小组赛程改为后台任务（P2-D）：无 executionCtx 时 runner 内联执行，返回时任务已 done。
+    expect(res.status).toBe(202);
+    expect((await res.json()).status).toBe("done");
     expect(compute.idFromName).not.toHaveBeenCalled();
     // group 分支的入队也必须在重算之后（顺序错了这里会是 0）
     expect(ordered.snapshots).toEqual([1]);
