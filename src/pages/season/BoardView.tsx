@@ -24,7 +24,7 @@ import {
   segmentRoundDisplay,
   segmentStatus,
 } from "./data";
-import { kickoffText } from "../../lib/kickoff";
+import { kickoffText, weekdayCn } from "../../lib/kickoff";
 import { dayRangeText, phaseOf, type CalLane } from "./CalendarView";
 
 export type BoardOps = {
@@ -559,6 +559,11 @@ function BoardInspector({
     : !segmentHasKickoffSlots(seg)
       ? "该阶段没有可开球档位"
       : undefined;
+  // 徽标 title：钉子落在哪个周/周几/时刻 + 备注（备注输入的效果在这里可见）
+  const pinTitle = (pin: SeasonPinDto): string => {
+    const base = kickoffText(seg.week, pin.day, pin.time) ?? `周${weekdayCn(pin.day)} ${pin.time}`;
+    return pin.note ? `${base} · 备注：${pin.note}` : base;
+  };
   const conflictTitle =
     hard.length > 0
       ? `必须解决的时间冲突 ${hard.length} 处`
@@ -669,7 +674,9 @@ function BoardInspector({
                         const pin = pins.find((item) => item.matchId === p.matchId) ?? null;
                         return pin ? (
                           <>
-                            <span className="sb-tag pin">已钉住</span>
+                            <span className="sb-tag pin" title={pinTitle(pin)}>
+                              已钉住
+                            </span>
                             <button
                               type="button"
                               className="sb-link-btn sb-pin-btn"
@@ -708,6 +715,13 @@ function BoardInspector({
 
 // —— 钉子弹层：改 day/time（档位来自该段池子，没池子回落时间输入）+ 可选备注 ——
 
+/** 默认档位：当前落点时刻在该日池子里就沿用（不是首档），否则取当天首档；没池子时沿用落点时刻 */
+function pinDefaultTime(seg: SegmentDto, day: number, placement: Placement | null): string {
+  const slots = segmentPoolTimes(seg, day);
+  if (placement?.day === day && slots.includes(placement.time)) return placement.time;
+  return slots[0] ?? (placement?.day === day ? placement.time : "");
+}
+
 export function PinDialog({
   matchId,
   seg,
@@ -734,7 +748,7 @@ export function PinDialog({
   }, [seg.dayStart, seg.dayEnd]);
   const current = placement != null && placement.day >= seg.dayStart && placement.day <= seg.dayEnd ? placement : null;
   const initialDay = current?.day ?? seg.dayStart;
-  const initialTime = segmentPoolTimes(seg, initialDay)[0] ?? current?.time ?? "";
+  const initialTime = pinDefaultTime(seg, initialDay, placement);
   const [day, setDay] = useState(initialDay);
   const [time, setTime] = useState(initialTime);
   const [note, setNote] = useState("");
@@ -752,8 +766,7 @@ export function PinDialog({
 
   const pickDay = (next: number) => {
     setDay(next);
-    const slots = segmentPoolTimes(seg, next);
-    setTime(slots[0] ?? (placement?.day === next ? placement.time : ""));
+    setTime(pinDefaultTime(seg, next, placement));
   };
 
   return (
@@ -786,7 +799,7 @@ export function PinDialog({
             >
               {days.map((d) => (
                 <option key={d} value={d}>
-                  D{d}
+                  周{weekdayCn(d)}
                 </option>
               ))}
             </select>

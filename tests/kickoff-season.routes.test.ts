@@ -26,7 +26,13 @@ type OverviewBody = {
     unscheduled: number;
     unmatched: number;
   };
-  segments: Array<{ id: number; matchCount: number; scheduledCount: number; lockedAt: string | null }>;
+  segments: Array<{
+    id: number;
+    matchCount: number;
+    scheduledCount: number;
+    lockedAt: string | null;
+    pool: Record<string, Array<{ time: string }>> | null;
+  }>;
   placements: Array<{
     matchId: number;
     segmentId: number | null;
@@ -103,6 +109,14 @@ describe("赛季级排期 S5：五端点全链路", () => {
       expect(p.homeTeamName === null || p.homeTeamName.length > 0).toBe(true);
       expect(p.awayTeamName === null || p.awayTeamName.length > 0).toBe(true);
     }
+
+    // 段 DTO 带可开球池子（day → slots）：钉子弹层据此默认档位 / 判空（R54/R56）
+    const pooledSeg = before.segments.find((s) => s.pool != null)!;
+    expect(pooledSeg).toBeTruthy();
+    const pooledDays = Object.entries(pooledSeg.pool!);
+    expect(pooledDays.length).toBeGreaterThan(0);
+    expect(pooledDays[0][1].length).toBeGreaterThan(0);
+    expect(pooledDays[0][1][0].time).toMatch(/^\d{2}:\d{2}$/);
 
     // 2) 预览：三套候选，指标与指纹齐全，不动库
     const previewRes = await post(env, "/api/admin/seasons/1/schedule/preview");

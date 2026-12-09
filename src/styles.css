@@ -6014,7 +6014,7 @@ button.add-stage {
 .sb-tag.ok { color: var(--pitch-800); border-color: #bfd8c7; background: #f0f7f2; }
 .sb-tag.hard { color: var(--hard); border-color: #e2c2bc; background: var(--hard-soft); }
 /* 钉子：状态列里的「已钉住」徽标 + 行内动作（不另加列，保持 5 列场次表宽度） */
-.sb-tag.pin { color: var(--pitch-800); border-color: #c8d9cc; background: #eef6f0; }
+.sb-tag.pin { margin-left: 6px; color: var(--pitch-800); border-color: #c8d9cc; background: #eef6f0; }
 .sb-pin-btn { margin-left: 6px; }
 .sb-pin-btn:disabled { color: var(--muted); cursor: not-allowed; text-decoration: none; }
 .sb-conflict-box {
