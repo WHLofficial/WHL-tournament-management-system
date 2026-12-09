@@ -659,6 +659,141 @@ export async function loadSeasonRules(db: D1Database, seasonId: number): Promise
   );
 }
 
+// ---------- 规则读写与影响试算（P1） ----------
+
+/** 违规按 hard/soft/report 分档计数（影响试算与规则对比共用）。 */
+export type RuleImpactCounts = { hard: number; soft: number; report: number };
+
+export type SeasonRuleImpact = {
+  before: RuleImpactCounts;
+  after: RuleImpactCounts;
+  delta: RuleImpactCounts;
+  byCompetition: Array<{
+    competition: Competition | "all";
+    before: RuleImpactCounts;
+    after: RuleImpactCounts;
+  }>;
+};
+
+export function countsOf(violations: SeasonViolation[]): RuleImpactCounts {
+  return {
+    hard: violations.filter((v) => v.level === "hard").length,
+    soft: violations.filter((v) => v.level === "soft").length,
+    report: violations.filter((v) => v.level === "report").length,
+  };
+}
+
+/** 规则集的静态校验：null = 合法，否则返回给用户看的原因（路由直接 400）。 */
+export function validateSeasonRuleSet(rules: SeasonRule[]): string | null {
+  if (!Array.isArray(rules) || rules.length === 0) return "规则不能为空";
+  const seen = new Set<string>();
+  for (const r of rules) {
+    // 请求体来自客户端：数组里可能是 null/标量，不能让这里抛异常把 PUT 打成 500。
+    if (r == null || typeof r !== "object") return "规则格式不合法";
+    if (!["all", "top", "sub", "cup"].includes(r.competition)) return `未知赛事类型：${r.competition}`;
+    if (seen.has(r.competition)) return `赛事类型重复：${r.competition}`;
+    seen.add(r.competition);
+    for (const [key, value] of Object.entries({
+      minGapHours: r.minGapHours,
+      softGapHours: r.softGapHours,
+      reportGapHours: r.reportGapHours,
+    })) {
+      if (!Number.isInteger(value) || value < 0 || value > 168) return `${key} 必须是 0..168 的整数`;
+    }
+    if (!(r.minGapHours <= r.softGapHours && r.softGapHours <= r.reportGapHours))
+      return "间隔必须满足 min <= soft <= report";
+  }
+  if (!seen.has("all")) return "必须包含 all 行";
+  return null;
+}
+
+/**
+ * 全量替换赛季规则：一个 batch 里先 DELETE 再逐行 INSERT（布尔写 1/0），
+ * 成功后用 loadSeasonRules 回读，返回的即是下一次体检会用的规则。
+ */
+export async function saveSeasonRules(
+  db: D1Database,
+  seasonId: number,
+  rules: SeasonRule[]
+): Promise<SeasonRule[]> {
+  const stmts: D1PreparedStatement[] = [
+    db.prepare("DELETE FROM season_rule WHERE season_id = ?").bind(seasonId),
+    ...rules.map((r) =>
+      db
+        .prepare(
+          `INSERT INTO season_rule
+             (season_id, competition, min_gap_hours, soft_gap_hours, report_gap_hours,
+              consecutive_home_exempt, last_round_simultaneous)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          seasonId,
+          r.competition,
+          r.minGapHours,
+          r.softGapHours,
+          r.reportGapHours,
+          r.consecutiveHomeExempt ? 1 : 0,
+          r.lastRoundSimultaneous ? 1 : 0
+        )
+    ),
+  ];
+  await db.batch(stmts);
+  return loadSeasonRules(db, seasonId);
+}
+
+/**
+ * 规则影响试算（只读）：同一份全季数据分别按「库里现有规则」与「候选规则」体检，
+ * 对比 hard/soft/report 违规条数。byCompetition 按场次所属段（R2：match.segmentId 优先，
+ * segmentId 为空时用 stageId 映射到段）归到赛事桶；matchId 0 的池容量违规和归不了桶的
+ * 违规计入 "all"。
+ */
+export async function impactSeasonRules(
+  db: D1Database,
+  seasonId: number,
+  rules: SeasonRule[]
+): Promise<SeasonRuleImpact> {
+  const data = await loadSeasonData(db, seasonId);
+  const beforeRules = await loadSeasonRules(db, seasonId);
+  const beforeViolations = auditSeason(data, beforeRules).violations;
+  const afterViolations = auditSeason(data, rules).violations;
+  const before = countsOf(beforeViolations);
+  const after = countsOf(afterViolations);
+  const delta: RuleImpactCounts = {
+    hard: after.hard - before.hard,
+    soft: after.soft - before.soft,
+    report: after.report - before.report,
+  };
+
+  const segmentById = new Map(data.segments.map((s) => [s.id, s]));
+  const segmentByStage = new Map<number, SeasonSegment>();
+  for (const seg of data.segments) {
+    for (const stageId of seg.stageIds) {
+      if (!segmentByStage.has(stageId)) segmentByStage.set(stageId, seg);
+    }
+  }
+  const competitionByMatch = new Map<number, Competition>();
+  for (const m of data.matches) {
+    const seg = m.segmentId != null ? segmentById.get(m.segmentId) : segmentByStage.get(m.stageId);
+    if (seg) competitionByMatch.set(m.id, seg.competition);
+  }
+
+  const competitions = new Set<Competition>(competitionByMatch.values());
+  const buckets: Array<Competition | "all"> = ["all", ...[...competitions].sort()];
+  const byCompetition = buckets.map((competition) => {
+    const pick = (violations: SeasonViolation[]): RuleImpactCounts =>
+      countsOf(
+        violations.filter((v) =>
+          competition === "all"
+            ? v.matchId === 0 || !competitionByMatch.has(v.matchId)
+            : competitionByMatch.get(v.matchId) === competition
+        )
+      );
+    return { competition, before: pick(beforeViolations), after: pick(afterViolations) };
+  });
+
+  return { before, after, delta, byCompetition };
+}
+
 export function resolveSeasonRule(rules: SeasonRule[], competition: Competition | null): SeasonRule {
   if (competition) {
     const exact = rules.find((r) => r.competition === competition);

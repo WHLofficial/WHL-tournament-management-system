@@ -24,16 +24,20 @@ import {
   guardChangesStmt,
   guardRevisionStmt,
   hashSeasonAssignments,
+  impactSeasonRules,
   listSeasonRevisions,
   listStageRoundWindows,
   loadSeasonData,
   loadSeasonRules,
   restoreSeasonRevision,
   runSeasonRevisionBatch,
+  saveSeasonRules,
   scheduleSeason,
   seasonCommitGate,
   validateSeason,
+  validateSeasonRuleSet,
   type SeasonPlacement,
+  type SeasonRule,
   type SeasonViolation,
 } from "../../lib/kickoffSeason";
 import { recalcInjuriesForMatches } from "../../lib/injuryTriggers";
@@ -271,6 +275,28 @@ app.get("/:id/schedule", async (c) => {
     rules,
     revisions,
   });
+});
+
+// PUT /seasons/:id/schedule/rules —— 全量替换赛季规则；dryRun 只返回体检前后对比，不写库。
+// body: { rules: SeasonRule[]; dryRun?: boolean }
+app.put("/:id/schedule/rules", async (c) => {
+  const seasonId = parseSeasonId(c.req.param("id"));
+  if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
+  const body = await readJsonBody(c);
+  if (body == null) return c.json({ message: "请求体不是合法 JSON" }, 400);
+  // rules 来自客户端：非数组按空集处理（validateSeasonRuleSet 会给 400），
+  // 数组里的脏元素由校验器兜底，保证 PUT 不会因为坏 body 变成 500。
+  const rules = (Array.isArray(body.rules) ? body.rules : []) as SeasonRule[];
+  const invalid = validateSeasonRuleSet(rules);
+  if (invalid) return c.json({ message: invalid }, 400);
+  const season = await c.env.DB.prepare(`SELECT id FROM season WHERE id = ?`)
+    .bind(seasonId)
+    .first();
+  if (!season) return seasonNotFound(c);
+  if (body.dryRun) {
+    return c.json({ ok: true, dryRun: true, impact: await impactSeasonRules(c.env.DB, seasonId, rules) });
+  }
+  return c.json({ ok: true, rules: await saveSeasonRules(c.env.DB, seasonId, rules) });
 });
 
 // GET /seasons/:id/schedule/snapshots —— 版本列表（赛季级；旧 schedule_snapshot 不在这里）
