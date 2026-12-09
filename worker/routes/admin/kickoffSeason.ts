@@ -36,6 +36,7 @@ import {
   seasonCommitGate,
   validateSeason,
   validateSeasonRuleSet,
+  SeasonPinConflictError,
   type SeasonPlacement,
   type SeasonRule,
   type SeasonViolation,
@@ -102,7 +103,11 @@ function seasonNotFound(c: Context<AppEnv>) {
 //   season_not_found / revision_not_found → 404
 //   segment_not_found → 400（preview/commit 的 segmentIds 参数不合法）
 //   empty_schedule / hash_mismatch / segment_locked → 409
+// SeasonPinConflictError 单独映射成 409 钉子冲突（钉 vs 钉 / 钉 vs 不动场）。
 function seasonError(c: Context<AppEnv>, err: unknown) {
+  if (err instanceof SeasonPinConflictError) {
+    return c.json({ message: "钉子冲突", conflicts: err.conflicts }, 409);
+  }
   if (err instanceof SeasonRevisionError) {
     const status =
       err.code === "season_not_found" || err.code === "revision_not_found"
@@ -439,6 +444,11 @@ app.post("/:id/schedule/commit", async (c) => {
     if (!candidate || candidate.hash !== body.hash) {
       return c.json({ message: "预览已过期（排期数据变了），请重新预览" }, 409);
     }
+    // 钉子落在 candidate.fixed（不进 assignments）。commit 必须把它们一起写库：
+    // 否则钉子永远不生效，且 updatedHash 会和 candidate.hash 对不上。
+    const pinnedMatchIds = new Set(candidate.pinnedMatchIds);
+    const pinPlacements = candidate.fixed.filter((p) => pinnedMatchIds.has(p.matchId));
+    const writes = [...candidate.assignments, ...pinPlacements];
     const gateScope = parsed.options.segmentIds != null ? new Set(result.segmentIds) : null;
     const candidateMatchIds = new Set(
       [...candidate.assignments, ...candidate.fixed]
@@ -484,7 +494,7 @@ app.post("/:id/schedule/commit", async (c) => {
       return c.json({ message: "预览已过期（排期数据变了），请重新预览" }, 409);
     }
     const rules = await loadSeasonRules(c.env.DB, seasonId);
-    const updatedPlacements = mergeSeasonPlacements(data.placements, candidate.assignments);
+    const updatedPlacements = mergeSeasonPlacements(data.placements, writes);
     // 预览后库里可能又有人改了时刻：候选 hash 是「预览时的全季快照」，
     // 与写库前的真实全季不一致就说明 proposal 已过期，不能拿它落版本。
     const updatedHash = await hashSeasonAssignments(updatedPlacements);
@@ -518,7 +528,7 @@ app.post("/:id/schedule/commit", async (c) => {
     const lockedSegmentIds = new Set(
       data.segments.filter((s) => s.lockedAt != null).map((s) => s.id)
     );
-    const lockedAssignments = candidate.assignments.filter(
+    const lockedAssignments = writes.filter(
       (a) => a.segmentId != null && lockedSegmentIds.has(a.segmentId)
     );
     if (lockedAssignments.length > 0) {
@@ -531,7 +541,7 @@ app.post("/:id/schedule/commit", async (c) => {
       );
     }
     const matchesById = new Map(data.matches.map((m) => [m.id, m]));
-    const staleAssignments = candidate.assignments.filter((a) => {
+    const staleAssignments = writes.filter((a) => {
       const m = matchesById.get(a.matchId);
       return !m || m.status !== "pending" || m.override;
     });
@@ -549,7 +559,7 @@ app.post("/:id/schedule/commit", async (c) => {
         ? `部分提交：段 ${parsed.options.segmentIds.join("、")}`
         : "全量提交";
     const updateStmt =
-      candidate.assignments.length > 0
+      writes.length > 0
         ? c.env.DB
             .prepare(
               `UPDATE match AS m SET
@@ -567,7 +577,7 @@ app.post("/:id/schedule/commit", async (c) => {
             )
             .bind(
               JSON.stringify(
-                candidate.assignments.map((a) => ({
+                writes.map((a) => ({
                   matchId: a.matchId,
                   week: a.week,
                   day: a.day,
@@ -596,17 +606,17 @@ app.post("/:id/schedule/commit", async (c) => {
       },
       updateStmt ? [updateStmt] : [],
       1,
-      updateStmt ? [candidate.assignments.length] : [],
+      updateStmt ? [writes.length] : [],
       baseRevision
     );
-    if (updateStmt && (businessResults[0]?.meta?.changes ?? 0) !== candidate.assignments.length) {
+    if (updateStmt && (businessResults[0]?.meta?.changes ?? 0) !== writes.length) {
       return c.json({ message: "排期写入被并发改动，请重新预览" }, 409);
     }
     // 伤停触发（spec 2026-12-05 §9.1 #16）：整季排期提交后同请求重算受影响场次
     if (updateStmt) {
       await recalcInjuriesForMatches(
         c.env.DB,
-        candidate.assignments.map((a) => a.matchId),
+        writes.map((a) => a.matchId),
         "season_commit",
         { actorUserId: user.id },
       );
@@ -615,7 +625,7 @@ app.post("/:id/schedule/commit", async (c) => {
     return c.json({
       ok: true,
       revision: revisionSummary,
-      applied: candidate.assignments.length,
+      applied: writes.length,
       violations,
     });
   } catch (err) {
