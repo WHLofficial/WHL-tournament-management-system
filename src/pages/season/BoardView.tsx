@@ -930,6 +930,11 @@ export function ExplainPanel({
   }, [onClose]);
   const pickedAlt =
     data?.alternatives.find((a) => `${a.segmentId}:${a.day}:${a.time}` === picked) ?? null;
+  const worstLevel: SeasonViolationDto["level"] = data?.blockers.some((v) => v.level === "hard")
+    ? "hard"
+    : data?.blockers.some((v) => v.level === "soft")
+      ? "soft"
+      : "report";
 
   return (
     <div className="season-modal-backdrop">
@@ -964,12 +969,16 @@ export function ExplainPanel({
                 {data.blockers.length === 0 ? (
                   <p className="sb-muted">当前落位没有直接冲突。</p>
                 ) : (
-                  <div className="sb-conflict-box hard">
+                  <div className={`sb-conflict-box ${worstLevel}`}>
                     {data.blockers.map((v, i) => (
                       <p key={`${v.level}-${v.matchId}-${i}`}>
                         <strong>
                           {EXPLAIN_LEVEL_TEXT[v.level]}
-                          {v.matchId > 0 ? ` · #${v.matchId}` : " · 池容量"}
+                          {v.matchId > 0
+                            ? v.matchId === matchId
+                              ? ` · #${v.matchId}`
+                              : ` · 与 #${v.matchId}`
+                            : " · 池容量"}
                         </strong>
                         <br />
                         <span className="why">{v.reason}</span>
