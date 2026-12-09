@@ -42,6 +42,13 @@ import {
 } from "../../lib/kickoffSeason";
 import { recalcInjuriesForMatches } from "../../lib/injuryTriggers";
 import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
+import {
+  clearSeasonPin,
+  listSeasonPins,
+  pinTargetError,
+  setSeasonPin,
+  type SeasonPinInput,
+} from "../../lib/schedulePins";
 import type { Bindings } from "../../env";
 
 const app = new Hono<AppEnv>();
@@ -136,6 +143,27 @@ function optionalIntList(raw: unknown): number[] | null | undefined {
   return raw as number[];
 }
 
+/** 排期钉子的时刻格式：HH:MM（00:00–23:59）。 */
+const PIN_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** 钉子请求体严格校验：字段类型/范围不对一律 400，坏 body 不能落到下游变 500。 */
+function parsePinBody(
+  body: Record<string, unknown>
+): { ok: true; input: SeasonPinInput } | { ok: false; message: string } {
+  const { segmentId, day, time, note } = body;
+  if (typeof segmentId !== "number" || !Number.isInteger(segmentId) || segmentId <= 0)
+    return { ok: false, message: "segmentId 要是正整数" };
+  if (typeof day !== "number" || !Number.isInteger(day) || day < 1 || day > 7)
+    return { ok: false, message: "day 要是 1–7 的整数" };
+  if (typeof time !== "string" || !PIN_TIME.test(time))
+    return { ok: false, message: "time 要是 HH:MM 格式" };
+  if (note !== undefined && note !== null && typeof note !== "string")
+    return { ok: false, message: "note 要是字符串或 null" };
+  if (typeof note === "string" && note.length > 200)
+    return { ok: false, message: "note 不能超过 200 字" };
+  return { ok: true, input: { segmentId, day, time, note: note ?? null } };
+}
+
 /** seed/steps 的请求上限。steps 不封顶，steps=1e9 会直接把 Worker CPU 烧穿。 */
 const MAX_SEED = Number.MAX_SAFE_INTEGER;
 const MAX_STEPS = 20_000;
@@ -198,7 +226,7 @@ app.get("/:id/schedule", async (c) => {
 
   const data = await loadSeasonData(c.env.DB, seasonId);
   if (!data.season) return seasonNotFound(c);
-  const [rules, revisions, savedRows] = await Promise.all([
+  const [rules, revisions, savedRows, pins] = await Promise.all([
     loadSeasonRules(c.env.DB, seasonId),
     listSeasonRevisions(c.env.DB, seasonId),
     c.env.DB
@@ -212,6 +240,7 @@ app.get("/:id/schedule", async (c) => {
       )
       .bind(seasonId)
       .all<{ segment_id: number }>(),
+    listSeasonPins(c.env.DB, seasonId),
   ]);
   const savedSegmentIds = savedRows.results.map((r) => r.segment_id);
   const violations = validateSeason(data, rules);
@@ -269,12 +298,67 @@ app.get("/:id/schedule", async (c) => {
     }),
     unmatchedMatchIds: data.unmatched.map((m) => m.id),
     savedSegmentIds,
+    // 任务 3：钉子随总览一次返回（前端不用再单发一趟）
+    pins,
     // 0039：stage ↔ 窗口映射明细（前端展示「显示轮次」用 displayRound，如次级决赛阶段 15–20）。
     stageRoundWindows,
     violations,
     rules,
     revisions,
   });
+});
+
+// GET /seasons/:id/schedule/pins —— 赛季钉子列表（总览已内联，保留单独刷新入口）
+app.get("/:id/schedule/pins", async (c) => {
+  const seasonId = parseSeasonId(c.req.param("id"));
+  if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
+  const season = await c.env.DB.prepare("SELECT id FROM season WHERE id = ?")
+    .bind(seasonId)
+    .first();
+  if (!season) return seasonNotFound(c);
+  return c.json({ pins: await listSeasonPins(c.env.DB, seasonId) });
+});
+
+// PUT /seasons/:id/schedule/pins/:matchId —— 写/改钉子
+// body: { segmentId: number; day: 1..7; time: "HH:MM"; note?: string | null }
+app.put("/:id/schedule/pins/:matchId", async (c) => {
+  const seasonId = parseSeasonId(c.req.param("id"));
+  if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
+  const matchId = parseSeasonId(c.req.param("matchId"));
+  if (matchId == null) return c.json({ message: "场次 id 不合法" }, 400);
+  const body = await readJsonBody(c);
+  if (body == null) return c.json({ message: "请求体不是合法 JSON" }, 400);
+  const parsed = parsePinBody(body);
+  if (!parsed.ok) return c.json({ message: parsed.message }, 400);
+
+  const data = await loadSeasonData(c.env.DB, seasonId);
+  if (!data.season) return seasonNotFound(c);
+  const err = pinTargetError(data, matchId, parsed.input);
+  if (err) return c.json({ message: err.message }, err.status);
+
+  const user = c.get("user")!;
+  return c.json({ pin: await setSeasonPin(c.env.DB, seasonId, matchId, parsed.input, user.id) });
+});
+
+// DELETE /seasons/:id/schedule/pins/:matchId —— 取消钉子（已公布段 409，钉子保留）
+app.delete("/:id/schedule/pins/:matchId", async (c) => {
+  const seasonId = parseSeasonId(c.req.param("id"));
+  if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
+  const matchId = parseSeasonId(c.req.param("matchId"));
+  if (matchId == null) return c.json({ message: "场次 id 不合法" }, 400);
+
+  const data = await loadSeasonData(c.env.DB, seasonId);
+  if (!data.season) return seasonNotFound(c);
+  const pin = (await listSeasonPins(c.env.DB, seasonId)).find((p) => p.matchId === matchId);
+  if (!pin) return c.json({ message: "钉子不存在" }, 404);
+  const segment = data.segments.find((s) => s.id === pin.segmentId);
+  if (segment?.lockedAt) return c.json({ message: "该轮次安排已公布，不能取消钉子" }, 409);
+
+  const user = c.get("user")!;
+  if (!(await clearSeasonPin(c.env.DB, seasonId, matchId, user.id))) {
+    return c.json({ message: "钉子不存在" }, 404);
+  }
+  return c.json({ ok: true });
 });
 
 // PUT /seasons/:id/schedule/rules —— 全量替换赛季规则；dryRun 只返回体检前后对比，不写库。

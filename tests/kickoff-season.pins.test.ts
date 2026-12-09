@@ -1,0 +1,285 @@
+// 赛季级排期 P1 任务 3：排期钉子（schedule_pin）接口。
+// 钉子只改「哪一天哪一档」，不改窗口归属；已公布（locked_at 非空）的段冻结，
+// 写入/取消都回 409。夹具自带一份夏季 top 档池（第 2 天 18:00 / 21:00），
+// 避免复用 fullEnv 时被真实档池与已开赛冻结上下文干扰。
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
+import { applyMigrations } from "./d1";
+import { call, routeEnvOf } from "./kickoff-season.fixtures";
+
+type PinDto = {
+  matchId: number;
+  segmentId: number;
+  day: number;
+  time: string;
+  note: string | null;
+  createdBy: number | null;
+  createdAt: string;
+};
+
+type AuditRow = {
+  actor_user_id: number | null;
+  action: string;
+  target_type: string;
+  target_id: number;
+  detail_json: string;
+};
+
+const iso = "2026-01-01T00:00:00Z";
+
+/** 4 队小夹具：3 个联赛窗口（第 2 轮已公布）+ 可排/不可排的场次 + 夏季 top 档池。 */
+function pinsEnv() {
+  const sqlite = new DatabaseSync(":memory:");
+  applyMigrations(sqlite, { upTo: "0045" });
+  sqlite
+    .prepare(
+      "INSERT INTO user (id, name, email, password_hash, role, locked, must_change_pw) VALUES (1, '管理员', '', 'x', 'admin', 0, 0)"
+    )
+    .run();
+  sqlite.prepare("INSERT INTO season (id, name, weeks) VALUES (1, 'S9', 31)").run();
+  sqlite
+    .prepare(
+      "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (13, 1, 'S9 | 顶级联赛', 'round_robin', 'running', 1, ?)"
+    )
+    .run(iso);
+  sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (131, 13, 'round_robin', 1)").run();
+  for (const [id, name] of [
+    [1, "红队"],
+    [2, "蓝队"],
+    [3, "黄队"],
+    [4, "绿队"],
+  ] as const) {
+    sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (?, 1, ?, ?)").run(id, name, iso);
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (?, 13, ?, ?)").run(900 + id, id, id);
+  }
+  sqlite
+    .prepare("INSERT INTO time_pool (season_id, phase, competition, day, slots) VALUES (1, 'summer', 'top', 2, ?)")
+    .run(JSON.stringify([{ time: "18:00", cap: 2 }, { time: "21:00", cap: 2 }]));
+
+  const insertWindow = sqlite.prepare(
+    `INSERT INTO round_window
+       (id, season_id, tournament_id, stream, round, leg, week, day_start, day_end, locked_at)
+     VALUES (?, 1, 13, 'league', ?, NULL, 1, 1, 2, ?)`
+  );
+  insertWindow.run(201, 1, null);
+  insertWindow.run(202, 2, "2026-11-01T00:00:00Z");
+  insertWindow.run(203, 3, null);
+  sqlite
+    .prepare(
+      `INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
+       VALUES (131, 1, 0, 201, 1), (131, 2, 0, 202, 2), (131, 3, 0, 203, 3)`
+    )
+    .run();
+
+  const insertMatch = sqlite.prepare(
+    `INSERT INTO match
+       (id, stage_id, round, slot, home_entry_id, away_entry_id, status,
+        kickoff_week, kickoff_day, kickoff_time, kickoff_override, kickoff_reason)
+     VALUES (?, 131, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  insertMatch.run(101, 1, 1, 901, 902, "pending", null, null, null, 0, null);
+  insertMatch.run(102, 2, 1, 903, 904, "pending", null, null, null, 0, null);
+  insertMatch.run(103, 3, 1, 901, 903, "pending", null, null, null, 0, null);
+  // 没有 stage_round_window 映射的场次
+  insertMatch.run(104, 99, 1, 901, 902, "pending", null, null, null, 0, null);
+  // 已开打 / 越窗改期 / 未定双方球队
+  insertMatch.run(105, 1, 2, 902, 904, "finished", 1, 1, "18:00", 0, null);
+  insertMatch.run(106, 1, 3, 901, 904, "pending", 5, 6, "20:00", 1, "转播");
+  insertMatch.run(107, 1, 4, null, null, "pending", null, null, null, 0, null);
+
+  return { env: routeEnvOf(sqlite), sqlite };
+}
+
+const putPin = (env: Record<string, unknown>, matchId: number, body: unknown) =>
+  call(env, `/api/admin/seasons/1/schedule/pins/${matchId}`, { method: "PUT", body: JSON.stringify(body) });
+
+const deletePin = (env: Record<string, unknown>, matchId: number) =>
+  call(env, `/api/admin/seasons/1/schedule/pins/${matchId}`, { method: "DELETE" });
+
+const getSchedulePins = async (env: Record<string, unknown>) =>
+  ((await (await call(env, "/api/admin/seasons/1/schedule/pins")).json()) as { pins: PinDto[] }).pins;
+
+const getSchedule = async (env: Record<string, unknown>) =>
+  (await (await call(env, "/api/admin/seasons/1/schedule")).json()) as { pins: PinDto[] };
+
+const pinCount = (sqlite: DatabaseSync) =>
+  (sqlite.prepare("SELECT COUNT(*) AS n FROM schedule_pin").get() as { n: number }).n;
+
+const auditRows = (sqlite: DatabaseSync, action: string) =>
+  sqlite
+    .prepare("SELECT actor_user_id, action, target_type, target_id, detail_json FROM audit_log WHERE action = ?")
+    .all(action) as AuditRow[];
+
+describe("赛季排期钉子", () => {
+  it("PUT 写钉子：总览带 pins，DELETE 清掉，两端各留一条审计", async () => {
+    const { env, sqlite } = pinsEnv();
+    const put = await putPin(env, 101, { segmentId: 201, day: 2, time: "18:00", note: "转播" });
+    expect(put.status).toBe(200);
+    const { pin } = (await put.json()) as { pin: PinDto };
+    expect(pin).toMatchObject({
+      matchId: 101,
+      segmentId: 201,
+      day: 2,
+      time: "18:00",
+      note: "转播",
+      createdBy: 1,
+    });
+    expect(typeof pin.createdAt).toBe("string");
+
+    // 总览一次请求就要带 pins，不能再单发一趟
+    expect((await getSchedule(env)).pins).toEqual([
+      expect.objectContaining({ matchId: 101, segmentId: 201, day: 2, time: "18:00", note: "转播" }),
+    ]);
+    expect(await getSchedulePins(env)).toHaveLength(1);
+
+    const [setAudit] = auditRows(sqlite, "schedule_pin_set");
+    expect(setAudit).toMatchObject({
+      actor_user_id: 1,
+      action: "schedule_pin_set",
+      target_type: "season",
+      target_id: 1,
+    });
+    expect(JSON.parse(setAudit.detail_json)).toEqual({
+      matchId: 101,
+      segmentId: 201,
+      day: 2,
+      time: "18:00",
+      note: "转播",
+    });
+
+    const del = await deletePin(env, 101);
+    expect(del.status).toBe(200);
+    expect(await del.json()).toEqual({ ok: true });
+    expect((await getSchedule(env)).pins).toEqual([]);
+
+    const [clearAudit] = auditRows(sqlite, "schedule_pin_clear");
+    expect(clearAudit).toMatchObject({
+      actor_user_id: 1,
+      action: "schedule_pin_clear",
+      target_type: "season",
+      target_id: 1,
+    });
+    expect(JSON.parse(clearAudit.detail_json)).toEqual({ matchId: 101 });
+  });
+
+  it("重复 PUT 是 upsert：覆盖档位与 created_by，不新增行", async () => {
+    const { env, sqlite } = pinsEnv();
+    sqlite
+      .prepare(
+        `INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time, note, created_by)
+         VALUES (1, 101, 201, 2, '18:00', '旧备注', NULL)`
+      )
+      .run();
+
+    const res = await putPin(env, 101, { segmentId: 201, day: 2, time: "21:00", note: null });
+    expect(res.status).toBe(200);
+    expect(
+      sqlite.prepare("SELECT segment_id, day, time, note, created_by FROM schedule_pin WHERE match_id = 101").all()
+    ).toEqual([{ segment_id: 201, day: 2, time: "21:00", note: null, created_by: 1 }]);
+    expect(auditRows(sqlite, "schedule_pin_set")).toHaveLength(1);
+  });
+
+  it("已公布段的钉子写入回 409，且不落库", async () => {
+    const { env, sqlite } = pinsEnv();
+    const res = await putPin(env, 102, { segmentId: 202, day: 2, time: "18:00" });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { message: string }).message).toContain("已公布");
+    expect(pinCount(sqlite)).toBe(0);
+    expect(auditRows(sqlite, "schedule_pin_set")).toHaveLength(0);
+  });
+
+  it("已公布段的钉子取消回 409，钉子保留", async () => {
+    const { env, sqlite } = pinsEnv();
+    sqlite
+      .prepare(
+        `INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time, note, created_by)
+         VALUES (1, 102, 202, 2, '18:00', NULL, 1)`
+      )
+      .run();
+
+    const res = await deletePin(env, 102);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { message: string }).message).toContain("已公布");
+    expect(pinCount(sqlite)).toBe(1);
+    expect(auditRows(sqlite, "schedule_pin_clear")).toHaveLength(0);
+  });
+
+  it("钉子日期要落在该段窗口内，时刻要落在档位池里", async () => {
+    const { env, sqlite } = pinsEnv();
+    // 窗口 201 只开第 1-2 天，第 3 天越窗
+    const outOfWindow = await putPin(env, 101, { segmentId: 201, day: 3, time: "18:00" });
+    expect(outOfWindow.status).toBe(400);
+    expect(((await outOfWindow.json()) as { message: string }).message).toContain("窗口");
+
+    const outOfPool = await putPin(env, 101, { segmentId: 201, day: 2, time: "03:00" });
+    expect(outOfPool.status).toBe(400);
+    expect(((await outOfPool.json()) as { message: string }).message).toContain("可开球");
+    expect(pinCount(sqlite)).toBe(0);
+  });
+
+  it("找不到场次回 404；无映射或段号对不上回 400", async () => {
+    const { env } = pinsEnv();
+    const missing = await putPin(env, 9999, { segmentId: 201, day: 2, time: "18:00" });
+    expect(missing.status).toBe(404);
+    expect(((await missing.json()) as { message: string }).message).toContain("不存在");
+
+    const unmapped = await putPin(env, 104, { segmentId: 201, day: 2, time: "18:00" });
+    expect(unmapped.status).toBe(400);
+    expect(((await unmapped.json()) as { message: string }).message).toContain("没有对应");
+
+    const wrongSegment = await putPin(env, 103, { segmentId: 201, day: 2, time: "18:00" });
+    expect(wrongSegment.status).toBe(400);
+    expect(((await wrongSegment.json()) as { message: string }).message).toContain("不属于");
+  });
+
+  it("不可用场次（已开打 / 越窗改期 / 无双方球队）回 400", async () => {
+    const { env, sqlite } = pinsEnv();
+    const body = { segmentId: 201, day: 2, time: "18:00" };
+
+    const finished = await putPin(env, 105, body);
+    expect(finished.status).toBe(400);
+    expect(((await finished.json()) as { message: string }).message).toContain("已开打");
+
+    const overridden = await putPin(env, 106, body);
+    expect(overridden.status).toBe(400);
+    expect(((await overridden.json()) as { message: string }).message).toContain("越窗");
+
+    const noTeams = await putPin(env, 107, body);
+    expect(noTeams.status).toBe(400);
+    expect(((await noTeams.json()) as { message: string }).message).toContain("双方球队");
+    expect(pinCount(sqlite)).toBe(0);
+  });
+
+  it("请求体严格校验：非法字段一律 400，不写库也不留审计", async () => {
+    const { env, sqlite } = pinsEnv();
+    const badBodies: unknown[] = [
+      { segmentId: 0, day: 2, time: "18:00" },
+      { segmentId: "201", day: 2, time: "18:00" },
+      { segmentId: 1.5, day: 2, time: "18:00" },
+      { segmentId: 201, day: 99, time: "18:00" },
+      { segmentId: 201, day: 0, time: "18:00" },
+      { segmentId: 201, day: 2.5, time: "18:00" },
+      { segmentId: 201, day: 2, time: "9:00" },
+      { segmentId: 201, day: 2, time: "24:00" },
+      { segmentId: 201, day: 2, time: "18:60" },
+      { segmentId: 201, day: 2, time: "18:00", note: "x".repeat(201) },
+      { segmentId: 201, day: 2, time: "18:00", note: 42 },
+    ];
+    for (const body of badBodies) {
+      const res = await putPin(env, 101, body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+    }
+    expect(pinCount(sqlite)).toBe(0);
+    expect(auditRows(sqlite, "schedule_pin_set")).toHaveLength(0);
+  });
+
+  it("取消不存在的钉子回 404；赛季不存在时列表回 404", async () => {
+    const { env, sqlite } = pinsEnv();
+    const res = await deletePin(env, 9999);
+    expect(res.status).toBe(404);
+    expect(auditRows(sqlite, "schedule_pin_clear")).toHaveLength(0);
+
+    const missingSeason = await call(env, "/api/admin/seasons/999/schedule/pins");
+    expect(missingSeason.status).toBe(404);
+  });
+});
