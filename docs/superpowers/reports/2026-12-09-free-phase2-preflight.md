@@ -127,10 +127,10 @@ D1 判定（按 `db.batch` 计一次查询的口径重算）：**可能超过 50
 
 ### 2.5 DO 执行侧
 
-- `JobRunnerDO`：SQLite-backed；`MAX_JOBS_PER_ALARM=10`，串行消费（`worker/lib/background-jobs.ts:88-145`），alarm 10s 自续（`worker/durable/job-runner.ts:7-43`）。
-- 两阶段调度（P2-D3）：`runJobRunnerRound`（`worker/lib/background-jobs.ts:157-178`）先查本轮开始前有没有 pending 的 `cron-hourly`；有就整轮只跑非 schedule 任务，schedule 留到 10s 后的下一轮；没有才补跑，且每轮最多一条 schedule。动机是 CPU 预算：`cron-hourly` 自带 20s sweep（`worker/lib/cron-jobs.ts:69-77`），schedule 的非对称搜索在独立复审的固定时钟探针里（2026-12-09）中位数/最大值是 16 队 1.5s/19.2s、20 队 3.0s/26.3s；`scripts/bench-double-schedule.mjs` 的用例把 n=16/20 的预算分别封顶在 10s/15s，测得中位数/最大值 16 队 2.9s/9.6s、20 队 15.3s/15.5s。两者都支持风险判断，但数字不可互换：探针是固定时钟下的最坏路径，bench 是受预算封顶的端到端耗时。最坏情况下同轮 20s + 26.3s 会超过 DO 的 30s CPU；alarm 被杀时 `finally` 里的续挂也跑不到，执行器会直接停摆。新调度保证两者不同轮，但「26.3s 搜索 + 超时清理/读模型」仍在 30s 边缘，单轮预算依旧是运营风险，不是请求路径阻塞。
+- `JobRunnerDO`：SQLite-backed；`MAX_JOBS_PER_ALARM=10`，串行消费（`worker/lib/background-jobs.ts:88-151`），alarm 10s 自续（`worker/durable/job-runner.ts:7-43`）。
+- 两阶段调度（P2-D3）：`runJobRunnerRound`（`worker/lib/background-jobs.ts:163-184`）先查本轮开始前有没有 pending 的 `cron-hourly`；有就整轮只跑非 schedule 任务，schedule 留到 10s 后的下一轮；没有才补跑，且每轮最多一条 schedule。动机是 CPU 预算：`cron-hourly` 自带 20s sweep（`worker/lib/cron-jobs.ts:69-77`），schedule 的非对称搜索在独立复审的固定时钟探针里（2026-12-09）中位数/最大值是 16 队 1.5s/19.2s、20 队 3.0s/26.3s；`scripts/bench-double-schedule.mjs` 的用例把 n=16/20 的预算分别封顶在 10s/15s，测得均值/最大值 16 队 2.9s/9.6s、20 队 15.3s/15.5s。两者都支持风险判断，但数字不可互换：探针不封顶预算、固定时钟；bench 只计时 `generateDouble` 搜索、受 `budgetMs` 封顶。最坏情况下同轮 20s + 26.3s 会超过 DO 的 30s CPU；alarm 被杀时 `finally` 里的续挂也跑不到，执行器会直接停摆。新调度保证两者不同轮，但「26.3s 搜索 + 超时清理/读模型」仍在 30s 边缘，单轮预算依旧是运营风险，不是请求路径阻塞。
 - `budgetMs` 只是搜索内部的软预算：时钟被冻结或搜索计数提前收敛时，实际耗时不等于预算；它不能当作 DO CPU 的硬保护，30s 平台限制才是上限。
-- 超时判死：超时后 `STALE_AFTER_MS=5min` 只把 running 置 failed，不自动重跑（`worker/lib/background-jobs.ts:184-197`）。这是运营风险，不是请求路径阻塞。
+- 超时判死：超时后 `STALE_AFTER_MS=5min` 只把 running 置 failed，不自动重跑（`worker/lib/background-jobs.ts:190-203`）。这是运营风险，不是请求路径阻塞。
 - `ComputeDO`：DO 30s CPU 预算内做榜单/feed 重建（`worker/durable/compute.ts:54-62`）；D1 rows read/write 与 DO SQLite rows 读写的日额度需要随重建频率观察，当前仓库无生产计数。
 
 ### 2.6 Tail 与观测

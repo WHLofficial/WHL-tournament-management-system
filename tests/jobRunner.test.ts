@@ -304,7 +304,8 @@ describe("scheduled 5 分钟档", () => {
 
 // 唯一钉住 JobRunnerDO.alarm() 真的走两阶段调度（runJobRunnerRound）的用例：
 // 若 alarm 退回 processBackgroundJobs，第一轮就会把 schedule 一起消费，下面的
-// pending 断言立刻变红。其余用例都只调 runJobRunnerRound，覆不到这层布线。
+// pending 断言立刻变红。runJobRunnerRound 的纯函数用例在 tests/backgroundJobs.test.ts，
+// 覆不到这层布线。
 describe("JobRunnerDO.alarm 布线", () => {
   it("第一轮 cron 待办时 schedule 留到下一轮；第二轮真正消费（背景行 done、任务行 failed）", async () => {
     const sqlite = new DatabaseSync(":memory:");
@@ -343,6 +344,7 @@ describe("JobRunnerDO.alarm 布线", () => {
     await runner.alarm();
 
     expect(alarms).toHaveLength(1);
+    expect(bgStatus("hourly")).toBe("done"); // 证明本轮真的跑了，cron 才会挡住 schedule
     expect(bgStatus("9003")).toBe("pending"); // cron 待办：本轮不碰 schedule
     expect(jobStatus()).toBe("pending");
 
