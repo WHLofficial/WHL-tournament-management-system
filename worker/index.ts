@@ -2,15 +2,7 @@ import { Hono } from "hono";
 import type { AppEnv, Bindings } from "./env";
 import { SeasonRevisionError } from "./lib/kickoffSeason";
 import { attachUser } from "./middleware/auth";
-import { runRosterSync } from "./lib/clubRoster";
-import { runHistoryBackfill } from "./lib/playerHistory";
-import { runAccountMirror } from "./lib/accountMirror";
-import { healPendingRebuilds } from "./lib/rebuild-guard";
-import { recoverScheduleJobs } from "./lib/schedule-jobs";
-import { ensureJobRunner } from "./lib/background-jobs";
-import { enqueueReadModelRebuildSafe } from "./lib/read-model";
-import { freezeClosedSeasonInjuries, sweepInjuryLifecycle } from "./lib/injuryLifecycle";
-import { buildAutoFillPlan } from "./routes/admin/schedule";
+import { ensureJobRunner, enqueueBackgroundJob } from "./lib/background-jobs";
 import oidcRoutes from "./routes/oidc";
 import authRoutes from "./routes/auth";
 import adminRoutes from "./routes/admin";
@@ -83,27 +75,13 @@ app.onError((err, c) => {
   return c.json({ error: "internal", message: "服务异常，请稍后重试" }, 500);
 });
 
-// 定时任务（wrangler.jsonc 的 triggers.crons：每小时整点的重任务 + 每 5 分钟的后台执行器自举）。
-// 用 Object.assign 把 scheduled 挂到同一个 app 上，默认导出仍是这个 Hono 实例——
-// 测试里的 `app.request(...)` 因此一行不用改。
-// 每个任务都自己吞异常并记日志：一次网络抖动不该把这次 cron 记成失败（cron 也没有重试）。
-// runAccountMirror 是登录回调投影账号行的兜底：存量会话、以及建了账号还没登录过的人靠它补。
-// healPendingRebuilds 是积分榜重算的兜底（v5.8.0）：报分/改带入/删场次/生成赛程时后续处理
-// 没跑完的欠账（rebuild_pending）在这里补跑，争取一小时之内自己收敛，不靠人工发现。
-//
-// sweepInjuryLifecycle 是伤停生命周期的兜底（spec 2026-12-05 §8.9）：请求内触发点只做
-// 50 条 / 1500ms 的即时收敛，超预算的 deferred、异步生成/报分/离线改期这类不接同步调用的写路径，
-// 都靠这一轮补齐（每轮 80 条 / 20s；没扫完的登记留到下一次 cron）。
-//
-// 部署顺序（§13.6）：必须先 `node scripts/backfill-injury-lifecycle.ts --commit` 把存量
-// 登记按新口径回填完（legacy_lifecycle 逐条归零），再随版本启用本 cron。反过来的话，
-// sweep 会先拿新口径去重算这些存量行，backfill 的「一次性结案」判断就失去意义，
-// 归档报告/逐条清单也会被提前改写的 last_recalc_* 污染。
+// 定时任务（wrangler.jsonc 的 triggers.crons：每小时整点入队 + 每 5 分钟执行器自举）。
+// Free 的 cron invocation 也只有 10ms CPU，所以这里只写一行 job：
+// 名册同步、伤病 sweep、账号投影、欠账补跑、僵尸任务判死全部由 JobRunnerDO 消费
+// （见 worker/lib/cron-jobs.ts）。cron 自己不再 waitUntil 这些重任务。
 export default Object.assign(app, {
   scheduled(event: ScheduledController, env: Bindings, ctx: ExecutionContext) {
     // Free-first 后台执行器自举（每 5 分钟）：确保 JobRunnerDO 的 alarm 在跑。
-    // 它是唯一的 5 分钟任务，必须直接 return——下面的重任务（名册同步/伤病 sweep 等）
-    // 仍是每小时一次，不能在 5 分钟档里跟着跑。
     if (event.cron === "*/5 * * * *") {
       ctx.waitUntil(
         ensureJobRunner(env).catch((err) => {
@@ -112,64 +90,11 @@ export default Object.assign(app, {
       );
       return;
     }
-    // 赛季末冻结（spec 2026-12-06 §6）：先把已关闭赛季的展示队写死，并对遗留形态做归属对账。
-    // 必须在 roster sync 与 sweep 之前：sync 可能先改 current_team_id，sweep 会按展示队重算。
-    // 与 legacy 闸门并列——存量回填未完成也照样冻结（冻结只写 season_end_* / current_team_id）。
-    // 用同一个 promise 串联，避免 sync 抢在冻结前改归属。
-    const frozen = freezeClosedSeasonInjuries(env.DB).catch((err) => {
-      console.warn("injury_freeze_failed", err);
-    });
-    // sync / sweep 的 promise 存下来：读模型兜底要等两者都结束才能入队。
-    const sync = frozen.then(() => syncRosterThenBackfill(env));
-    ctx.waitUntil(sync);
-    ctx.waitUntil(runAccountMirror(env));
-    ctx.waitUntil(healPendingRebuilds(env, { autoFill: buildAutoFillPlan }));
-    // 僵尸任务判死（双循环异步生成的 cron 兜底）：超时的 pending/running 标记 failed，不重跑
-    ctx.waitUntil(recoverScheduleJobs(env));
-    const sweep = frozen.then(async () => {
-      // §13.6 部署闸门：存量自动登记回填归零前，cron 不得先按新口径重算。
-      // 手动登记（auto_expand=0）不参与 sweep，不因缺 out_days 阻塞全局 cron。
-      try {
-        const legacy = await env.DB.prepare(
-          "SELECT 1 AS x FROM injury WHERE legacy_lifecycle = 1 AND auto_expand = 1 LIMIT 1",
-        ).first<{ x: number }>();
-        if (legacy) {
-          console.warn("injury_sweep_skipped_legacy_backfill_pending");
-          return;
-        }
-      } catch (err) {
-        console.warn("injury_sweep_legacy_gate_failed", err);
-        return;
-      }
-      await sweepInjuryLifecycle(env.DB, new Date().toISOString(), {
-        budgetMs: 20_000,
-        limit: 80,
-        actorUserId: null,
-      });
-    });
-    ctx.waitUntil(sweep);
-    // 读模型兜底：榜单/统计读的是名册与伤停的落库结果，必须排在 sync/sweep 之后；
-    // allSettled 让其中一个失败也照常入队。请求路径不直调 DO，重建由 JobRunnerDO 消费这行 job。
+    // 整点只入队；真正的重任务在 DO 的 30s CPU 预算里跑。
     ctx.waitUntil(
-      Promise.allSettled([sync, sweep]).then(() =>
-        enqueueReadModelRebuildSafe(env, "rebuild=active&kinds=standings,toplists,stats"),
-      ),
+      enqueueBackgroundJob(env.DB, "cron-hourly", "hourly").catch((err) => {
+        console.error("cron_hourly_enqueue_failed", err);
+      })
     );
   },
 });
-
-// 名册对账成功才回填履历：失败的那一轮库可能只写了一半，拿它当「已观察到的归属」会写错履历。
-// 回填的 skip 是本轮 syncRosters 动过的人，他们已经在同步路径里用 observed 重建过。
-async function syncRosterThenBackfill(env: Bindings): Promise<void> {
-  const sync = await runRosterSync(env);
-  if (!sync.ok) return;
-  try {
-    const r = await runHistoryBackfill(env, { skip: new Set(sync.touchedPlayerIds) });
-    console.log(
-      `[player-history] 回填 ${r.attempted} 人：成功 ${r.succeeded}、失败 ${r.failed}、跳过 ${r.skipped}`
-    );
-  } catch (e) {
-    // 回填是补齐历史，失败不影响本轮名册对账结果，下一轮 cron 会重试（标记仍为 NULL）
-    console.error(`[player-history] 回填失败：${e instanceof Error ? e.message : String(e)}`);
-  }
-}

@@ -768,7 +768,7 @@ describe("Task 7：赛季末冻结与 cron 兜底", () => {
     expect(listBody.injuries.find((row) => row.id === 1)?.displayTeamId).toBe(10);
 
     // cron 入口必须把冻结放在 sweep 之前（冻结决定展示队，sweep 后跑就晚了）。
-    const src = readFileSync(new URL("../worker/index.ts", import.meta.url), "utf8");
+    const src = readFileSync(new URL("../worker/lib/cron-jobs.ts", import.meta.url), "utf8");
     const freezeCall = src.indexOf("freezeClosedSeasonInjuries(env.DB)");
     const syncCall = src.indexOf("syncRosterThenBackfill(env)");
     const sweepCall = src.indexOf("await sweepInjuryLifecycle(");

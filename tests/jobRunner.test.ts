@@ -1,12 +1,24 @@
-// JobRunnerDO 的两个依赖点：DO 本身很薄，逻辑落在
-// runReadModelJob（worker/lib/read-model-job.ts，把载荷转成 ComputeDO 重建）与
+// JobRunnerDO 的三个依赖点：DO 本身很薄，逻辑落在
+// runReadModelJob（worker/lib/read-model-job.ts，把载荷转成 ComputeDO 重建）、
+// runHourlyCron（worker/lib/cron-jobs.ts，整点重任务）与
 // ensureJobRunner（worker/lib/background-jobs.ts，单例 alarm 自举）。
-// 这里用桩对象钉住二者对绑定的调用面与失败语义，不引入 DO 测试框架。
-import { describe, expect, it } from "vitest";
+// handler map 抽在 worker/lib/job-handlers.ts：这里只测纯函数，不加载 cloudflare:workers 的 DO。
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../worker/index";
 import type { Bindings } from "../worker/env";
 import { ensureJobRunner } from "../worker/lib/background-jobs";
+import { createJobHandlers } from "../worker/lib/job-handlers";
+import { runHourlyCron } from "../worker/lib/cron-jobs";
 import { runReadModelJob } from "../worker/lib/read-model-job";
+
+// 整点任务整段替换掉：handler map 只负责「选对人」，runHourlyCron 自己的顺序在
+// tests/cronJobs.test.ts 里单独钉。read-model 保留真实实现（包一层 spy），
+// 既有的 runReadModelJob 用例继续断言真实行为。
+vi.mock("../worker/lib/cron-jobs", () => ({ runHourlyCron: vi.fn(async () => {}) }));
+vi.mock("../worker/lib/read-model-job", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../worker/lib/read-model-job")>();
+  return { ...actual, runReadModelJob: vi.fn(actual.runReadModelJob) };
+});
 
 // 记录 DO 调用的桩：idFromName/get/fetch 三步都落进 seen，顺序即调用顺序。
 function recordingCompute(response: Response, seen: string[]) {
@@ -26,6 +38,58 @@ function recordingCompute(response: Response, seen: string[]) {
     },
   };
 }
+
+// handler map 的 kind → 任务走向：cron-hourly 必须落到整点重任务，
+// read-model 必须把载荷原样交给 runReadModelJob。漏一个 kind 就是线上任务静默 failed。
+describe("createJobHandlers", () => {
+  beforeEach(() => {
+    vi.mocked(runHourlyCron).mockClear();
+    vi.mocked(runReadModelJob).mockClear();
+  });
+
+  it("只注册 read-model 与 cron-hourly 两种 kind", () => {
+    expect(Object.keys(createJobHandlers({} as Bindings)).sort()).toEqual([
+      "cron-hourly",
+      "read-model",
+    ]);
+  });
+
+  it('"cron-hourly" 调用 runHourlyCron（重活只能在 DO 里跑）', async () => {
+    const env = {} as Bindings;
+
+    await createJobHandlers(env)["cron-hourly"]("hourly");
+
+    expect(runHourlyCron).toHaveBeenCalledTimes(1);
+    expect(runHourlyCron).toHaveBeenCalledWith(env);
+  });
+
+  it('"read-model" 把载荷原样交给 runReadModelJob', async () => {
+    const calls: string[] = [];
+    const env = {
+      COMPUTE: {
+        idFromName: (name: string) => {
+          calls.push(`id:${name}`);
+          return name;
+        },
+        get: (id: string) => ({
+          fetch: (input: string) => {
+            calls.push(`url:${input}`);
+            return Promise.resolve(Response.json({}, { status: 200 }));
+          },
+        }),
+      },
+    } as unknown as Bindings;
+
+    await createJobHandlers(env)["read-model"]("rebuild=stats");
+
+    expect(runReadModelJob).toHaveBeenCalledTimes(1);
+    expect(runReadModelJob).toHaveBeenCalledWith(env, "rebuild=stats");
+    expect(calls).toEqual([
+      "id:standings:global",
+      "url:https://compute.internal/rebuild?rebuild=stats",
+    ]);
+  });
+});
 
 describe("runReadModelJob", () => {
   it("成功：按 standings:<tid> 选 DO 并视为完成", async () => {

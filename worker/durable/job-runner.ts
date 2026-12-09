@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Bindings } from "../env";
 import { processBackgroundJobs, reapStaleBackgroundJobs } from "../lib/background-jobs";
-import { runReadModelJob } from "../lib/read-model-job";
+import { createJobHandlers } from "../lib/job-handlers";
 
 // alarm 自续间隔：Free 的 DO alarm 没有最小粒度限制，10s 足够让重建在秒级追上写路径。
 const ALARM_INTERVAL_MS = 10_000;
@@ -31,11 +31,9 @@ export class JobRunnerDO extends DurableObject<Bindings> {
     try {
       const staleBefore = new Date(Date.now() - STALE_AFTER_MS).toISOString();
       await reapStaleBackgroundJobs(this.env.DB, staleBefore);
-      await processBackgroundJobs(
-        this.env.DB,
-        { "read-model": (payload) => runReadModelJob(this.env, payload) },
-        { limit: MAX_JOBS_PER_ALARM }
-      );
+      await processBackgroundJobs(this.env.DB, createJobHandlers(this.env), {
+        limit: MAX_JOBS_PER_ALARM,
+      });
     } catch (e) {
       console.error("[job-runner] alarm failed", e);
     } finally {

@@ -2,10 +2,12 @@
 //   1) 发布/回退/归档不再直调 DO 预热，只写一行 pending background_job；
 //   2) 回退 draft 与删除赛事必须先清该赛事的读模型行——清行失败就 500 且状态不动，
 //      不能留下「状态已变、读模型还是旧的」；
-//   3) 整点 cron 在 sync/sweep 结束后入队一次 active 重建（*/5 档只自举执行器）。
+//   3) 整点 cron 只入队 cron-hourly；JobRunnerDO 跑完 sync/sweep 后再入队一次 active 重建
+//      （*/5 档只自举执行器）。
 import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
+import { runHourlyCron } from "../worker/lib/cron-jobs";
 import { applyMigrations, createTestD1, createTestKV, sqlAll, sqlGet } from "./d1";
 
 type Env = Record<string, unknown>;
@@ -220,7 +222,7 @@ describe("生命周期：发布/回退/删除", () => {
 });
 
 describe("整点 cron 的读模型兜底", () => {
-  it("sync/sweep 结束后入队 active 重建（不直调 DO）", async () => {
+  it("整点只入队 cron-hourly，不直接跑重任务", async () => {
     const { env, sqlite } = freshEnv();
     env.COMPUTE = computeThatMustNotBeCalled;
     const { ctx, waits } = recordingCtx();
@@ -231,11 +233,21 @@ describe("整点 cron 的读模型兜底", () => {
     await Promise.allSettled(waits);
 
     expect(jobs(sqlite)).toEqual([
-      {
-        kind: "read-model",
-        payload: "rebuild=active&kinds=standings,toplists,stats",
-        status: "pending",
-      },
+      { kind: "cron-hourly", payload: "hourly", status: "pending" },
     ]);
+  });
+
+  it("runHourlyCron 跑完 sync/sweep 后入队 active 重建（不直调 DO）", async () => {
+    const { env, sqlite } = freshEnv();
+    // 只让 enqueueReadModelRebuild 认为有 COMPUTE；runHourlyCron 本身不应碰这个绑定。
+    env.COMPUTE = {} as never;
+
+    await runHourlyCron(env as never);
+
+    expect(jobs(sqlite)).toContainEqual({
+      kind: "read-model",
+      payload: "rebuild=active&kinds=standings,toplists,stats",
+      status: "pending",
+    });
   });
 });
