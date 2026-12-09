@@ -685,7 +685,8 @@ export function countsOf(violations: SeasonViolation[]): RuleImpactCounts {
 
 /** 规则集的静态校验：null = 合法，否则返回给用户看的原因（路由直接 400）。 */
 export function validateSeasonRuleSet(rules: SeasonRule[]): string | null {
-  if (!Array.isArray(rules) || rules.length === 0) return "规则不能为空";
+  if (!Array.isArray(rules)) return "rules 必须是数组";
+  if (rules.length === 0) return "规则不能为空";
   const seen = new Set<string>();
   for (const r of rules) {
     // 请求体来自客户端：数组里可能是 null/标量，不能让这里抛异常把 PUT 打成 500。
@@ -693,12 +694,15 @@ export function validateSeasonRuleSet(rules: SeasonRule[]): string | null {
     if (!["all", "top", "sub", "cup"].includes(r.competition)) return `未知赛事类型：${r.competition}`;
     if (seen.has(r.competition)) return `赛事类型重复：${r.competition}`;
     seen.add(r.competition);
+    if (typeof r.consecutiveHomeExempt !== "boolean" || typeof r.lastRoundSimultaneous !== "boolean")
+      return "consecutiveHomeExempt / lastRoundSimultaneous 必须是布尔值";
     for (const [key, value] of Object.entries({
       minGapHours: r.minGapHours,
       softGapHours: r.softGapHours,
       reportGapHours: r.reportGapHours,
     })) {
-      if (!Number.isInteger(value) || value < 1 || value > 168) return `${key} 必须是 1..168 的整数`;
+      // DB 是权威（CHECK min_gap_hours > 0）：三档下限是 1，上限按 spec 到 336。
+      if (!Number.isInteger(value) || value < 1 || value > 336) return `${key} 必须是 1..336 的整数`;
     }
     if (!(r.minGapHours <= r.softGapHours && r.softGapHours <= r.reportGapHours))
       return "间隔必须满足 min <= soft <= report";
@@ -708,14 +712,18 @@ export function validateSeasonRuleSet(rules: SeasonRule[]): string | null {
 }
 
 /**
- * 全量替换赛季规则：一个 batch 里先 DELETE 再逐行 INSERT（布尔写 1/0），
- * 成功后用 loadSeasonRules 回读，返回的即是下一次体检会用的规则。
+ * 全量替换赛季规则：先读旧规则做审计 before，再在同一个 batch 里
+ * DELETE + 逐行 INSERT（布尔写 1/0，updated_by 记操作者）+ audit_log，
+ * 最后用 loadSeasonRules 回读，返回的即是下一次体检会用的规则。
  */
 export async function saveSeasonRules(
   db: D1Database,
   seasonId: number,
-  rules: SeasonRule[]
+  rules: SeasonRule[],
+  actorUserId: number | null
 ): Promise<SeasonRule[]> {
+  const before = await loadSeasonRules(db, seasonId);
+  const updatedBy = actorUserId == null ? null : String(actorUserId);
   const stmts: D1PreparedStatement[] = [
     db.prepare("DELETE FROM season_rule WHERE season_id = ?").bind(seasonId),
     ...rules.map((r) =>
@@ -723,8 +731,8 @@ export async function saveSeasonRules(
         .prepare(
           `INSERT INTO season_rule
              (season_id, competition, min_gap_hours, soft_gap_hours, report_gap_hours,
-              consecutive_home_exempt, last_round_simultaneous)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
+              consecutive_home_exempt, last_round_simultaneous, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           seasonId,
@@ -733,9 +741,11 @@ export async function saveSeasonRules(
           r.softGapHours,
           r.reportGapHours,
           r.consecutiveHomeExempt ? 1 : 0,
-          r.lastRoundSimultaneous ? 1 : 0
+          r.lastRoundSimultaneous ? 1 : 0,
+          updatedBy
         )
     ),
+    auditStmt(db, actorUserId, "season_rule_update", seasonId, { before, after: rules }, "season"),
   ];
   await db.batch(stmts);
   return loadSeasonRules(db, seasonId);

@@ -284,19 +284,19 @@ app.put("/:id/schedule/rules", async (c) => {
   if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
   const body = await readJsonBody(c);
   if (body == null) return c.json({ message: "请求体不是合法 JSON" }, 400);
-  // rules 来自客户端：非数组按空集处理（validateSeasonRuleSet 会给 400），
-  // 数组里的脏元素由校验器兜底，保证 PUT 不会因为坏 body 变成 500。
-  const rules = (Array.isArray(body.rules) ? body.rules : []) as SeasonRule[];
+  // rules 来自客户端：非数组/脏元素都交给校验器给出 400，保证坏 body 不会变成 500。
+  const rules = body.rules as SeasonRule[];
   const invalid = validateSeasonRuleSet(rules);
   if (invalid) return c.json({ message: invalid }, 400);
   const season = await c.env.DB.prepare(`SELECT id FROM season WHERE id = ?`)
     .bind(seasonId)
     .first();
   if (!season) return seasonNotFound(c);
-  if (body.dryRun) {
+  if (body.dryRun === true) {
     return c.json({ ok: true, dryRun: true, impact: await impactSeasonRules(c.env.DB, seasonId, rules) });
   }
-  return c.json({ ok: true, rules: await saveSeasonRules(c.env.DB, seasonId, rules) });
+  const user = c.get("user")!;
+  return c.json({ ok: true, rules: await saveSeasonRules(c.env.DB, seasonId, rules, user.id) });
 });
 
 // GET /seasons/:id/schedule/snapshots —— 版本列表（赛季级；旧 schedule_snapshot 不在这里）
