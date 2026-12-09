@@ -7,8 +7,10 @@
 //   第 1 轮窗口 201（第 1 天-第 3 天）：101 红蓝 第 1 天 18:00（已排），105 已开打同档；
 //   第 2 轮窗口 202（第 1 天-第 3 天）：102 红黄 第 2 天 18:00（待解释）；
 //   第 3 轮窗口 203（第 1 天-第 3 天）：103/104 同队只隔 24h —— 与本场无关的既有硬冲突；
-//   第 4 轮窗口 204 没有场次（只用来把 203 从「末轮」摘出去）。
-//   106 双方未定（第 2 轮），107 不存在。
+//   第 4 轮窗口 204 没有场次（只用来把 203 从「末轮」摘出去）；
+//   第 5 轮窗口 205：#107/#108 已占满第 1 天 18:00（cap 2），#109 用来验容量冲突；
+//   第 6 轮窗口 206 没有场次（只用来把 205 从「末轮」摘出去）。
+//   106 双方未定（第 2 轮），107-109 用独立球队（9-14）避免引入同队间隔噪音。
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { SeasonExplain } from "../worker/lib/kickoffSeason";
@@ -44,6 +46,12 @@ function explainEnv(): { env: Record<string, unknown>; sqlite: Sqlite } {
     [6, "橙队"],
     [7, "紫队"],
     [8, "白队"],
+    [9, "灰队"],
+    [10, "棕队"],
+    [11, "粉队"],
+    [12, "金队"],
+    [13, "银队"],
+    [14, "铜队"],
   ] as const) {
     sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (?, 1, ?, ?)").run(id, name, iso);
     sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (?, 13, ?, ?)").run(900 + id, id, id);
@@ -80,13 +88,16 @@ function explainEnv(): { env: Record<string, unknown>; sqlite: Sqlite } {
     [202, 2],
     [203, 3],
     [204, 4],
+    [205, 5],
+    [206, 6],
   ] as const) {
     insertWindow.run(id, round);
   }
   sqlite
     .prepare(
       `INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
-       VALUES (131, 1, 0, 201, 1), (131, 2, 0, 202, 2), (131, 3, 0, 203, 3), (131, 4, 0, 204, 4)`
+       VALUES (131, 1, 0, 201, 1), (131, 2, 0, 202, 2), (131, 3, 0, 203, 3), (131, 4, 0, 204, 4),
+              (131, 5, 0, 205, 5), (131, 6, 0, 206, 6)`
     )
     .run();
 
@@ -106,6 +117,10 @@ function explainEnv(): { env: Record<string, unknown>; sqlite: Sqlite } {
   insertMatch.run(105, 1, 2, 907, 908, "finished", 1, 1, "18:00");
   // 双方未定：explain 要 400
   insertMatch.run(106, 2, 2, null, null, "pending", null, null, null);
+  // 205 第 1 天 18:00 已占满（cap 2）；109 用独立球队，容量是本场唯一违规
+  insertMatch.run(107, 5, 1, 909, 910, "pending", 1, 1, "18:00");
+  insertMatch.run(108, 5, 2, 911, 912, "pending", 1, 1, "18:00");
+  insertMatch.run(109, 5, 3, 913, 914, "pending", 1, 2, "18:00");
 
   return { env: routeEnvOf(sqlite), sqlite };
 }
@@ -262,6 +277,41 @@ describe("赛季落位解释：explainSeasonPlacement", () => {
       const res = await call(env, path, { method: "POST", body });
       expect(res.status, label).toBe(400);
     }
+  });
+
+  it("段内档位已满：blockers 带容量冲突（matchId 0），同档候选 counts.hard ≥ 1", async () => {
+    const { env } = explainEnv();
+    // 109 的原档（205 第 2 天 18:00）没占满：容量冲突不算它的
+    const clean = await explain(env, { matchId: 109, segmentId: 205, day: 2, time: "18:00" });
+    expect(clean.blockers).toEqual([]);
+
+    // 205 第 1 天 18:00 已被 107/108 占满（cap 2）：落进去是容量硬冲突
+    const full = await explain(env, { matchId: 109, segmentId: 205, day: 1, time: "18:00" });
+    expect(full.blockers).toContainEqual(
+      expect.objectContaining({
+        matchId: 0,
+        segmentId: 205,
+        day: 1,
+        time: "18:00",
+        level: "hard",
+      })
+    );
+
+    // 同一档作为候选不能算「干净」：容量硬冲突要计进 counts
+    const alt = await explain(env, { matchId: 109, segmentId: 205, day: 2, time: "18:00" });
+    const sameSlot = alt.alternatives.find((a) => a.day === 1 && a.time === "18:00");
+    expect(sameSlot).toBeDefined();
+    expect(sameSlot!.counts.hard).toBeGreaterThanOrEqual(1);
+  });
+
+  it("赛季不存在 404（seasonNotFound 分支）", async () => {
+    const { env } = explainEnv();
+    const res = await call(env, "/api/admin/seasons/999/schedule/explain", {
+      method: "POST",
+      body: JSON.stringify({ matchId: 102, segmentId: 202, day: 2, time: "18:00" }),
+    });
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { message: string }).message).toBe("赛季不存在");
   });
 
   it("只读：explain 不写库、不留审计", async () => {

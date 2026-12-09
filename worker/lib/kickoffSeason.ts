@@ -1165,9 +1165,25 @@ export function validateSeason(
 
 const EXPLAIN_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-/** 只看与本场直接相关的违规：同队间隔类可能记在 relatedMatchId 上。 */
-function ownViolations(violations: SeasonViolation[], matchId: number): SeasonViolation[] {
-  return violations.filter((v) => v.matchId === matchId || v.relatedMatchId === matchId);
+/**
+ * 只看与本场直接相关的违规：同队间隔类可能记在 relatedMatchId 上；
+ * 容量类记在 matchId=0 + segmentId/day/time 上，只认「本场要落的那个档位」，
+ * 别的档位满了不是本场的锅（R33）。
+ */
+function ownViolations(
+  violations: SeasonViolation[],
+  matchId: number,
+  slot: { segmentId: number; day: number; time: string }
+): SeasonViolation[] {
+  return violations.filter(
+    (v) =>
+      v.matchId === matchId ||
+      v.relatedMatchId === matchId ||
+      (v.matchId === 0 &&
+        v.segmentId === slot.segmentId &&
+        v.day === slot.day &&
+        v.time === slot.time)
+  );
 }
 
 /**
@@ -1208,7 +1224,8 @@ export async function explainSeasonPlacement(
     throw new SeasonExplainError("time_not_in_pool", "time 要是 HH:MM 格式");
   }
   const pool = data.pools.find((p) => p.segmentId === seg.id);
-  // 有池子的段：时刻必须是该天池子里的真实档位（空池交给 auditSeason 报「不在池子」）。
+  // 段配了池子时，时刻必须是该天池子里的真实档位。
+  // 空池 = 没有可选档位（auditSeason 对空池不报违规）：这里不拦，下面的 alternatives 会直接为空。
   if (
     pool &&
     slotCountOf(pool) > 0 &&
@@ -1239,8 +1256,12 @@ export async function explainSeasonPlacement(
       },
     ],
   };
-  // R33：容量类违规 matchId=0，不算本场的锅；同队间隔只认 matchId / relatedMatchId。
-  const blockers = ownViolations(auditSeason(hypothetical, rules).violations, match.id);
+  // R33：同队间隔只认 matchId / relatedMatchId；容量类（matchId=0）只认本场要落的档位。
+  const blockers = ownViolations(auditSeason(hypothetical, rules).violations, match.id, {
+    segmentId: seg.id,
+    day: input.day,
+    time: input.time,
+  });
   if (seg.lockedAt) return { locked: true, blockers, alternatives: [] };
 
   // R34：候选只取本段池子的真实档位；跳过当前 slot、段窗口外的天、按 day|time 去重。
@@ -1264,7 +1285,13 @@ export async function explainSeasonPlacement(
         segmentId: seg.id,
         day,
         time: slot.time,
-        counts: countsOf(ownViolations(auditSeason(trial, rules).violations, match.id)),
+        counts: countsOf(
+          ownViolations(auditSeason(trial, rules).violations, match.id, {
+            segmentId: seg.id,
+            day,
+            time: slot.time,
+          })
+        ),
       });
     }
   }
