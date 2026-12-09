@@ -34,6 +34,12 @@ const item = (i: number): FeedItemDTO => ({
 
 const allItems = Array.from({ length: 60 }, (_, i) => item(i));
 
+// /feed 与 /home 仍挂 pubCache(300)：match 恒 miss，把边缘缓存桩成空壳，
+// 断言看的仍是真实 D1 路径；put 吃掉 clone，避免测试环境报 caches 未定义。
+(globalThis as unknown as { caches: unknown }).caches = {
+  default: { match: async () => undefined, put: async () => {} },
+};
+
 beforeEach(() => {
   buildFeed.mockReset();
   // 默认按真实 buildFeed 的 limit 语义裁切，方便断言「命中不调用 / 回退按 limit 现算」。
@@ -191,13 +197,13 @@ describe("/api/public/feed 改读 D1 读模型", () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get("x-read-model")).toBe("d1");
-    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=300");
     const body = (await res.json()) as { items: FeedItemDTO[] };
     expect(body.items.map((i) => i.id)).toEqual(["match:900000", "match:900001", "match:900002"]);
     expect(buildFeed).not.toHaveBeenCalled();
   });
 
-  it("limit 缺省 15、上限 50（读模型按同一语义裁切）", async () => {
+  it("limit 缺省 15、上限 50、下界 1（读模型按同一语义裁切）", async () => {
     const { env, sqlite } = freshRouteEnv();
     env.COMPUTE = computeThatMustNotBeCalled;
     seedFeed(sqlite, allItems);
@@ -207,6 +213,32 @@ describe("/api/public/feed 改读 D1 读模型", () => {
 
     const capped = await get(env, "/api/public/feed?limit=999");
     expect(((await capped.json()) as { items: FeedItemDTO[] }).items).toHaveLength(50);
+
+    // 0.5 不能被 slice 成 0 条：live buildFeed 钳到 1，命中路径必须一致。
+    const tinyFeed = await get(env, "/api/public/feed?limit=0.5");
+    expect(((await tinyFeed.json()) as { items: FeedItemDTO[] }).items.map((i) => i.id)).toEqual([
+      "match:900000",
+    ]);
+    const tinyHome = await get(env, "/api/public/home?limit=0.5");
+    expect(((await tinyHome.json()) as Home).feed.map((i) => i.id)).toEqual(["match:900000"]);
+    expect(buildFeed).not.toHaveBeenCalled();
+  });
+
+  it("读模型行损坏：当 miss 处理（503 + 入队），不 500、不现算", async () => {
+    const { env, sqlite } = freshRouteEnv();
+    env.COMPUTE = computeThatMustNotBeCalled;
+    sqlite
+      .prepare("INSERT INTO public_read_model (kind, model_key, body) VALUES ('feed', '0', ?)")
+      .run("{ 不是 JSON");
+
+    const res = await get(env, "/api/public/feed");
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("retry-after")).toBe("10");
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=feed", status: "pending" },
+    ]);
+    expect(buildFeed).not.toHaveBeenCalled();
   });
 
   it("有 COMPUTE 且 miss：503 + retry-after=10，只入队一行 rebuild=feed，不现算", async () => {
@@ -217,6 +249,7 @@ describe("/api/public/feed 改读 D1 读模型", () => {
 
     expect(res.status).toBe(503);
     expect(res.headers.get("retry-after")).toBe("10");
+    expect(res.headers.get("cache-control")).toBe("no-store");
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=feed", status: "pending" },
     ]);
@@ -253,7 +286,7 @@ describe("/api/public/home 改读 D1 读模型", () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get("x-read-model")).toBe("d1");
-    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=300");
     const body = (await res.json()) as Home;
     expect(Object.keys(body).sort()).toEqual([
       "announcement",
@@ -279,6 +312,7 @@ describe("/api/public/home 改读 D1 读模型", () => {
 
     expect(res.status).toBe(503);
     expect(res.headers.get("retry-after")).toBe("10");
+    expect(res.headers.get("cache-control")).toBe("no-store");
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=feed", status: "pending" },
     ]);

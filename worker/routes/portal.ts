@@ -30,29 +30,37 @@ app.get("/announcement", pubCache(300), async (c) => {
   return c.json({ announcement: await buildAnnouncement(c.env.DB) });
 });
 
-// 快讯流：?limit（默认 15，上限 50）&before（ISO 游标，档案页翻页用）。
+// 快讯流：?limit（默认 15，钳到 1..50）&before（ISO 游标，档案页翻页用）。
 // 读模型由 JobRunnerDO 每 5 分钟全量重建一次（rebuild=feed）：新鲜度与旧 KV SWR 的 300s
 // 同档，但冷重算不再压在某个访客的请求里——Free 的 10ms CPU 只够一次 D1 单行查询 + slice。
-// 命中：no-store + x-read-model=d1；有 COMPUTE 且 miss：入队重建 + 503（前端 withReadModelRetry
+// pubCache(300) 仍在：命中页最多再旧 300s（与 BASE 的边缘缓存同档），同时把 /home 其余四段
+// 与 ?before 翻页的现算挡在边缘；pubCache 不缓存非 2xx，503 的 no-store 原样透出。
+// 命中：x-read-model=d1；有 COMPUTE 且 miss：入队重建 + 503（前端 withReadModelRetry
 // 跨 alarm 周期重试）；无 COMPUTE（测试/本地）：保留 live 回退。
 // 已知残留（P2-B 范围外）：带 before 的翻页是历史冷路径，仍现算 buildFeed，不伪装成 Free-safe。
 async function readFeedSlice(c: Context<AppEnv>, limit: number): Promise<FeedItemDTO[] | null> {
   const body = await readReadModel(c.env.DB, "feed", 0);
   if (body === null) return null;
-  const parsed = JSON.parse(body) as { items?: FeedItemDTO[] };
+  let parsed: { items?: FeedItemDTO[] };
+  try {
+    parsed = JSON.parse(body) as { items?: FeedItemDTO[] };
+  } catch {
+    // 坏行当 miss：走入队 + 503，而不是把解析异常升级成 500。
+    return null;
+  }
   return (parsed.items ?? []).slice(0, limit);
 }
 
-app.get("/feed", async (c) => {
+app.get("/feed", pubCache(300), async (c) => {
   const limitRaw = Number(c.req.query("limit"));
-  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 50) : 15;
+  const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 50) : 15;
   const before = c.req.query("before") || undefined;
 
   if (before) return c.json({ items: await buildFeed(c.env.DB, { limit, before }) });
 
   const items = await readFeedSlice(c, limit);
   if (items !== null) {
-    return c.json({ items }, 200, { "cache-control": "no-store", "x-read-model": "d1" });
+    return c.json({ items }, 200, { "x-read-model": "d1" });
   }
   if (c.env.COMPUTE) return readModelMiss(c, "rebuild=feed");
   return c.json({ items: await buildFeed(c.env.DB, { limit }) });
@@ -63,14 +71,15 @@ app.get("/feed", async (c) => {
 // feed 段先读 D1 读模型：命中就只 slice；miss 且有 COMPUTE 直接 503，不先跑其余四段。
 // 其余四段没有读模型，仍现算（tournaments/upcoming/announcement 的读面很小，见 P2-A 后的 CPU 报告）。
 // reactions 由服务端从 feed ids 现算，与 GET /api/interact/reactions 共用同一构造器。
-app.get("/home", async (c) => {
+// pubCache(300) 同 /feed：边缘/浏览器兜住各端轮询，503 不经它缓存。
+app.get("/home", pubCache(300), async (c) => {
   const limitRaw = Number(c.req.query("limit"));
-  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 50) : 15;
+  const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 50) : 15;
 
   const items = await readFeedSlice(c, limit);
   if (items === null && c.env.COMPUTE) return readModelMiss(c, "rebuild=feed");
 
-  const feedPromise = items ? Promise.resolve(items) : buildFeed(c.env.DB, { limit });
+  const feedPromise = items !== null ? Promise.resolve(items) : buildFeed(c.env.DB, { limit });
   const [tournaments, upcoming, announcement, feed] = await Promise.all([
     buildTournamentList(c.env.DB),
     buildUpcomingList(c.env.DB),
@@ -83,7 +92,7 @@ app.get("/home", async (c) => {
   );
   const body = { tournaments, upcoming, announcement, feed, reactions };
   if (items !== null) {
-    return c.json(body, 200, { "cache-control": "no-store", "x-read-model": "d1" });
+    return c.json(body, 200, { "x-read-model": "d1" });
   }
   return c.json(body);
 });

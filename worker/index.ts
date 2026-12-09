@@ -88,9 +88,12 @@ export default Object.assign(app, {
         Promise.allSettled([
           ensureJobRunner(env),
           enqueueBackgroundJob(env.DB, "read-model", "rebuild=feed"),
-        ]).then((results) => {
-          for (const r of results) {
-            if (r.status === "rejected") console.error("five_minute_cron_failed", r.reason);
+        ]).then(([ensure, feed]) => {
+          if (ensure.status === "rejected") {
+            console.error("five_minute_cron_failed:ensure", ensure.reason);
+          }
+          if (feed.status === "rejected") {
+            console.error("five_minute_cron_failed:feed", feed.reason);
           }
         })
       );
