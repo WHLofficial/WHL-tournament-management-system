@@ -1,6 +1,6 @@
 // 赛季级排期：排期钉子（schedule_pin）接口。
 // 钉子只改「哪一天哪一档」，不改窗口归属；已公布（locked_at 非空）的段冻结，
-// 写入/取消都回 409。夹具自带一份夏季 top 档池（第 2 天 18:00 / 21:00），
+// 写入/取消都回 409。夹具自带一份夏季 top 档池（第 2、7 天 18:00 / 21:00 / 23:59），
 // 避免复用 fullEnv 时被真实档池与已开赛冻结上下文干扰。
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
@@ -132,6 +132,10 @@ describe("赛季排期钉子", () => {
       createdBy: 1,
     });
     expect(typeof pin.createdAt).toBe("string");
+    // 落库的 created_at 必须就是响应里那条（写入路径显式给值，不靠回读）
+    expect(
+      sqlite.prepare("SELECT created_at FROM schedule_pin WHERE season_id = 1 AND match_id = 101").get()
+    ).toEqual({ created_at: pin.createdAt });
 
     // 总览一次请求就要带 pins，不能再单发一趟
     expect((await getSchedule(env)).pins).toEqual([
@@ -169,20 +173,29 @@ describe("赛季排期钉子", () => {
     expect(JSON.parse(clearAudit.detail_json)).toEqual({ matchId: 101 });
   });
 
-  it("重复 PUT 是 upsert：覆盖档位与 created_by，不新增行", async () => {
+  it("重复 PUT 是 upsert：覆盖档位、created_by 与 created_at，不新增行", async () => {
     const { env, sqlite } = pinsEnv();
     sqlite
       .prepare(
-        `INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time, note, created_by)
-         VALUES (1, 101, 201, 2, '18:00', '旧备注', NULL)`
+        `INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time, note, created_by, created_at)
+         VALUES (1, 101, 201, 2, '18:00', '旧备注', NULL, '2026-01-01T00:00:00.000Z')`
       )
       .run();
 
     const res = await putPin(env, 101, { segmentId: 201, day: 2, time: "21:00", note: null });
     expect(res.status).toBe(200);
+    const { pin } = (await res.json()) as { pin: PinDto };
+    // 旧值固定为 2026-01-01；响应必须是本次写入的新时刻，且落库值与之相等
+    expect(pin.createdAt).not.toBe("2026-01-01T00:00:00.000Z");
     expect(
-      sqlite.prepare("SELECT segment_id, day, time, note, created_by FROM schedule_pin WHERE match_id = 101").all()
-    ).toEqual([{ segment_id: 201, day: 2, time: "21:00", note: null, created_by: 1 }]);
+      sqlite
+        .prepare(
+          "SELECT segment_id, day, time, note, created_by, created_at FROM schedule_pin WHERE match_id = 101"
+        )
+        .all()
+    ).toEqual([
+      { segment_id: 201, day: 2, time: "21:00", note: null, created_by: 1, created_at: pin.createdAt },
+    ]);
     expect(auditRows(sqlite, "schedule_pin_set")).toHaveLength(1);
   });
 
@@ -314,13 +327,18 @@ describe("赛季排期钉子", () => {
     const lastMinute = await putPin(env, 101, { segmentId: 201, day: 2, time: "23:59", note: null });
     expect(lastMinute.status).toBe(200);
 
-    for (const body of [
-      { segmentId: 201, day: 8, time: "18:00" },
-      { segmentId: 201, day: 2, time: "24:00" },
-      { segmentId: 201, day: 2, time: "23:59", note: "x".repeat(201) },
-    ]) {
-      expect((await putPin(env, 101, body)).status, JSON.stringify(body).slice(0, 60)).toBe(400);
-    }
+    const day8 = await putPin(env, 101, { segmentId: 201, day: 8, time: "18:00" });
+    expect(day8.status).toBe(400);
+    expect(((await day8.json()) as { message: string }).message).toBe("day 要是 1–7 的整数");
+
+    const midnight = await putPin(env, 101, { segmentId: 201, day: 2, time: "24:00" });
+    expect(midnight.status).toBe(400);
+    expect(((await midnight.json()) as { message: string }).message).toBe("time 要是 HH:MM 格式");
+
+    const longNote = await putPin(env, 101, { segmentId: 201, day: 2, time: "23:59", note: "x".repeat(201) });
+    expect(longNote.status).toBe(400);
+    expect(((await longNote.json()) as { message: string }).message).toContain("200 字");
+
     expect(
       sqlite.prepare("SELECT day, time, note FROM schedule_pin WHERE match_id = 101").all()
     ).toEqual([{ day: 2, time: "23:59", note: null }]);
@@ -344,6 +362,7 @@ describe("赛季排期钉子", () => {
     );
     expect(() => insert.run(8, "18:00")).toThrow(/CHECK/);
     expect(() => insert.run(0, "18:00")).toThrow(/CHECK/);
+    expect(() => insert.run(2, "24:00")).toThrow(/CHECK/);
     expect(() => insert.run(2, "18:60")).toThrow(/CHECK/);
     expect(() => insert.run(2, "9:00")).toThrow(/CHECK/);
     expect(pinCount(sqlite)).toBe(0);
