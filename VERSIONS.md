@@ -70,7 +70,8 @@
 | 83 | v5.18.0 | 伤停球队归属与快照：`injury.team_id` 保留受伤事实，队名/队徽快照；新增 `current_team_id` 与赛季末展示队冻结；`injury_miss.team_id` 记录缺阵归属；转会同步触发按球员重算（旧队 pending 删除、新队 pending 新增，已完赛/手动冻结）；管理端筛选/搜索/表格按展示队；迁移 `0042_injury_team_snapshot.sql`。另修伤停抽屉滚动、纯球队队徽、candidate 加载闪烁与 cron 冻结顺序。测试 101 文件 / **1423 通过（7 跳过）**，typecheck/build 通过 | minor：伤停归属与转会展示能力 |
 | 84 | v5.19.0 | 阶段自动回填 P0：①改判后，若目标阶段全部场次为 `pending` 且未排期，自动按新名次清空重建；阶段页通过 `StageDTO.autofillHint` 显示「待重建 / 受阻 / 可取 N 队」。②重建结果带出 `rebuiltStageIds`，写入 `stage_autofill_rebuild` 审计日志；toast 区分「下游阶段已按新名次重建」与「下一阶段赛程已自动生成」。③重建前快照伤停实体，重建后以 `schedule_generate` 为触发源重算，离队球员的缺阵登记也能收敛。④建阶段时校验同源取人区间：重叠返回 400；取人空洞返回 201 并附带 warnings，前端用 alert 提示。⑤`buildAutoFillPlan` 返回结构化计划，来源未完赛的 COUNT 查询做记忆化。设计与计划见 `docs/superpowers/specs/2026-12-07-stage-roster-and-multi-entry-design.md`（§9 P0）、`docs/superpowers/plans/2026-12-07-stage-autofill-p0.md`。测试 104 文件 / **1469 通过（7 跳过）**，typecheck/build 通过 | minor：改判自动重建、可观测性与伤停收敛；无迁移、无破坏性公开接口变更 |
 | 85 | v5.20.0 | 读模型扩展：公开 standings/toplists/stats/report 统一 D1 单行读模型，miss 503 + 后台队列；新增 `background_job` + `JobRunnerDO`（10s alarm、5 分钟 ensure）；战报 as-of 赛前上下文；终场/事件/伤病/名单/球队/赛事/报名/赛程/开球时刻全部入队；draft/delete 清行；cron active 兜底；前端 1/5/10s 重试；迁移 `0044_background_job.sql`、DO migration v2。测试 118 文件 / **1616 通过（7 跳过；1 文件跳过）**，typecheck/build 通过 | minor：读模型与 Free-first 后台执行能力 |
-**当前版本：v5.20.0**
+| 86 | v5.21.0 | Free 第二阶段（性能/CPU）：整点 cron 迁入 `JobRunnerDO`（`read-model`/`cron-hourly`/`schedule` 三类后台任务）；feed/home 改全局 D1 读模型 + 5 分钟预热（命中 `pubCache(300)`、503 不缓存）；group/double 赛程生成只建 `schedule_job` 并入队 `background_job`，路由移除 `waitUntil(runScheduleJob)`；生产 `wrangler.jsonc` 移除 `tail_consumers`；新增 Free CPU/D1/DO 审计与预检。测试 123 文件 / **1654 通过（7 跳过；1 个既有 mockup 缺失失败）**，typecheck/build/`wrangler deploy --dry-run` 通过；`finish` 同步重建链仍为 Free 硬阻塞 | minor：Free-first 后台执行与 feed 读模型能力；无公开 API/表结构变更 |
+**当前版本：v5.21.0**
 
 
 ## 落地位置
