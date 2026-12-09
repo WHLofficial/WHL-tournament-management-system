@@ -113,7 +113,7 @@ describe("赛季级排期 S5：五端点全链路", () => {
 
     // 段 DTO 都带 pool 键（有池子 → day→slots；没配池子 → {}），钉子弹层据此选档位 / 判空
     for (const s of before.segments) expect("pool" in s).toBe(true);
-    const pooledSeg = before.segments.find((s) => s.pool != null)!;
+    const pooledSeg = before.segments.find((s) => Object.keys(s.pool ?? {}).length > 0)!;
     expect(pooledSeg).toBeTruthy();
     const pooledDays = Object.entries(pooledSeg.pool!);
     expect(pooledDays.length).toBeGreaterThan(0);
@@ -387,7 +387,9 @@ describe("赛季级排期 S5：旧窗口接口兼容性回归", () => {
     expect(plain.length).toBeGreaterThan(0);
     for (const s of plain) expect(s.pool).toEqual({});
     // slot_override 的段不依赖 time_pool，仍有自己的档位
-    for (const s of body.segments.filter((s) => s.hasOverride)) {
+    const overridden = body.segments.filter((s) => s.hasOverride);
+    expect(overridden.length).toBeGreaterThan(0);
+    for (const s of overridden) {
       expect(Object.keys(s.pool ?? {}).length).toBeGreaterThan(0);
     }
   });

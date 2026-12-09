@@ -26,8 +26,8 @@ export type SegmentDto = {
   playableCount: number;
   /**
    * 该段的时刻池（day → 档位），与 worker/lib/kickoffSeason.ts 的 SegmentPool.pool 同形。
-   * GET /schedule 现在会带池子；null 表示该段没有池子（旧响应 / 周次异常），
-   * 钉子弹层此时回落时间输入，由 PUT 校验档位。
+   * GET /schedule 现在会带池子；`{}` 表示该段没有可开球档位（钉住按钮置灰），
+   * `null` 只是防御性兜底（旧响应缺键是 `undefined`）；两者都回落时间输入，由 PUT 校验档位。
    */
   pool?: Record<number, Array<{ time: string }>> | null;
 };

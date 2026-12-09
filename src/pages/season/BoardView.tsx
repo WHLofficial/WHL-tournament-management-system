@@ -754,7 +754,7 @@ export function PinDialog({
   const [day, setDay] = useState(initialDay);
   const [time, setTime] = useState(initialTime);
   const [note, setNote] = useState("");
-  // 池子为 null 时（旧响应 / 周次异常）用时间输入；有池子但当天为空时下拉只有占位项，保存置灰
+  // 池子为 undefined/null（旧响应）时用时间输入；有池子但当天无档位时下拉只有占位项，保存置灰
   const poolKnown = seg.pool != null;
   const times = segmentPoolTimes(seg, day);
 

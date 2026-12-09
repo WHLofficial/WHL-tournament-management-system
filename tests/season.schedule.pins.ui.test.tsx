@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 // 赛季排期 · 钉子（P2）：宽屏总览 inspector 每行「钉住 / 取消钉住」，
 // 弹层改 day/time（候选档位从该段池子来，没池子时回落 <input type="time">）。
-// 夹具刻意让 201 无池子、211 有池子、202 空池子、214 已公布，
-// 分别对应「时间输入」「档位下拉」「按钮置灰」「锁定置灰」四条口径。
+// 夹具刻意让 201 缺 pool 键（旧响应）、202 空池子、211 有池子、212 换日、
+// 213 池子只覆盖 day3、214 已公布；分别对应时间输入 / 按钮置灰 / 档位下拉 /
+// 换日重选 / 换日清空 / 锁定置灰。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -37,10 +38,10 @@ let pinNote: string | null = null;
 function overviewFixture(): OverviewDto {
   return {
     season: { id: 1, name: "S9", weeks: 31 },
-    counts: { segments: 5, matches: 5, scheduled: 5, unscheduled: 0, unmatched: 0, unplayable: 0 },
+    counts: { segments: 6, matches: 6, scheduled: 6, unscheduled: 0, unmatched: 0, unplayable: 0 },
     segments: [
       {
-        // 无池子（旧响应 / 段没配池子）：弹层回落时间输入，按钮保持可点
+        // 缺 pool 键（旧响应）：弹层回落时间输入，按钮保持可点
         id: 201,
         tournamentId: 13,
         tournamentName: "S9 | 顶级联赛",
@@ -329,6 +330,7 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     expect([...daySelect.options].map((o) => o.value)).toEqual(["2", "3"]);
     // 日期文案走 weekdayCn（周一…周日），不是 D2/D3
     expect([...daySelect.options].map((o) => o.textContent)).toEqual(["周二", "周三"]);
+    expect(sheet.querySelector<HTMLInputElement>('input[type="time"]')!.value).toBe("18:00");
     await selectOption(daySelect, "3");
     const timeInput = sheet.querySelector<HTMLInputElement>('input[type="time"]')!;
     expect(timeInput.step).toBe("60");
