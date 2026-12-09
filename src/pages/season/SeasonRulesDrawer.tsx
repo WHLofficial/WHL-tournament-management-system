@@ -90,8 +90,10 @@ export function SeasonRulesDrawer({
   };
 
   const setGap = (competition: RuleCompetition, field: "minGapHours" | "softGapHours" | "reportGapHours", raw: string) => {
+    // 清空输入框时 onChange 给的是 ""，Number("") 是 0（会通过 isInteger），必须单独挡掉
+    if (raw.trim() === "") return;
     const value = Number(raw);
-    if (!Number.isInteger(value)) return; // 清空输入框的中间态不落成 0
+    if (!Number.isInteger(value)) return;
     patchRow(competition, { [field]: value });
   };
 

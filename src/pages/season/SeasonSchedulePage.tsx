@@ -89,6 +89,7 @@ export function SeasonSchedulePage() {
     setMsg,
     refresh,
     ruleImpact,
+    clearRuleImpact,
     previewRules,
     saveRules,
     genPreview,
@@ -216,6 +217,7 @@ export function SeasonSchedulePage() {
             type="button"
             onClick={() => {
               setMsg(null);
+              clearRuleImpact();
               setRulesOpen(true);
             }}
           >

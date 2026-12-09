@@ -88,7 +88,7 @@ export type SeasonRuleDto = {
 
 export type RuleImpactCounts = { hard: number; soft: number; report: number };
 
-/** PUT rules?dryRun=true 的试算结果：before=当前库里的规则，after=提交的规则 */
+/** PUT /schedule/rules 且 body 带 dryRun: true 的试算结果：before=当前库里的规则，after=提交的规则 */
 export type RuleImpactDto = {
   before: RuleImpactCounts;
   after: RuleImpactCounts;
@@ -419,6 +419,8 @@ export function useSeasonSchedule(seasonId: number) {
         method: "PUT",
         body: { rules, dryRun: true },
       });
+      // 赛季已切走：试算结果属于旧赛季，别写进新赛季的抽屉
+      if (seasonIdRef.current !== seasonId) return null;
       setRuleImpact(r.impact);
       return null;
     });
@@ -430,6 +432,8 @@ export function useSeasonSchedule(seasonId: number) {
       await refresh();
       return "规则已保存，已按新规则重算体检。";
     });
+
+  const clearRuleImpact = useCallback(() => setRuleImpact(null), []);
 
   const commitCandidate = (candidate: CandidateDto, segmentIds?: number[]) =>
     act(async () => {
@@ -514,6 +518,7 @@ export function useSeasonSchedule(seasonId: number) {
     setMsg,
     refresh,
     ruleImpact,
+    clearRuleImpact,
     previewRules,
     saveRules,
     genPreview,

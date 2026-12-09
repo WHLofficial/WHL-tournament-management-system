@@ -232,14 +232,16 @@ button.btn:disabled {
   opacity: 0.6;
   cursor: default;
 }
-button.btn-ghost {
+button.btn-ghost,
+button.btn.ghost {
   background: transparent;
   color: var(--ink);
   border-color: #ccd5cd;
   font-size: 13px;
   padding: 4px 10px;
 }
-button.btn-ghost:hover:not(:disabled) {
+button.btn-ghost:hover:not(:disabled),
+button.btn.ghost:hover:not(:disabled) {
   background: #eef3ee;
 }
 
@@ -5532,6 +5534,7 @@ button.add-stage {
   body:has(.cal-view) .topbar,
   body:has(.cal-view) .app-footer,
   body:has(.cal-view) .season-head-actions,
+  body:has(.cal-view) .season-rule-drawer,
   body:has(.cal-view) .season-breadcrumb,
   body:has(.cal-view) .cal-phase-strip,
   body:has(.cal-view) .cal-mobile-note,
@@ -6232,7 +6235,7 @@ button.add-stage {
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 55;
+  z-index: 49;
   width: min(420px, 100vw);
   display: flex;
   flex-direction: column;
