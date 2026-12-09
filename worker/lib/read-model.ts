@@ -2,8 +2,11 @@ import type { Context } from "hono";
 import type { AppEnv, Bindings } from "../env";
 import { enqueueBackgroundJob } from "./background-jobs";
 
-/** 公开读模型的四类行：赛事级三种 + 单场战报。主键另一半由 model_key 区分。 */
-export type ReadModelKind = "standings" | "toplists" | "stats" | "report";
+/**
+ * 公开读模型的五种行：赛事级三种 + 单场战报 + 全局快讯流。主键另一半由 model_key 区分。
+ * feed 是全局行（model_key='0'），不随赛事生命周期增删；见 deleteTournamentReadModels。
+ */
+export type ReadModelKind = "standings" | "toplists" | "stats" | "report" | "feed";
 
 export function readModelKey(id: number): string {
   return String(id);
@@ -44,6 +47,9 @@ export async function writeReadModel(
  *
  * 前置条件：必须在删 stage/match 行之前调用——战报行靠 match 子查询定位，
  * 级联删除后再调用就找不到它们了（只清得掉赛事级三行，战报行变孤儿）。
+ *
+ * 全局 feed 行（kind='feed', model_key='0'）刻意不在这里清：它跨赛事聚合，
+ * 赛事增删由 5 分钟 cron 的 rebuild=feed 全量重写，清掉只会让首页多一次 503。
  */
 export async function deleteTournamentReadModels(
   db: D1Database,

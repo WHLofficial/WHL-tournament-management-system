@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api";
+import { withReadModelRetry } from "../lib/retry";
 import { POLL_MS } from "../lib/polling";
 import { useTimeFmt } from "../lib/datetime";
 import { FORMAT_LABEL, STATUS_LABEL } from "../labels";
@@ -118,13 +119,16 @@ export function Home() {
       // 聚合端点（v5.0.2）：首屏 5 段合成 1 个请求，reactions 由服务端从 feed ids 现算，
       // 省掉原先那次串行往返。/live 保持独立（60s 实时性），故一轮共 2 个请求。
       const [h, l] = await Promise.all([
-        api<{
-          tournaments: TournamentDTO[];
-          upcoming: UpcomingDTO[];
-          announcement: AnnouncementDTO | null;
-          feed: FeedItemDTO[];
-          reactions: Record<string, ReactionCounts>;
-        }>("/api/public/home?limit=16"),
+        // feed 段走 D1 读模型：冷 miss 返回 503（重建中），跨 JobRunnerDO 的 alarm 周期重试。
+        withReadModelRetry(() =>
+          api<{
+            tournaments: TournamentDTO[];
+            upcoming: UpcomingDTO[];
+            announcement: AnnouncementDTO | null;
+            feed: FeedItemDTO[];
+            reactions: Record<string, ReactionCounts>;
+          }>("/api/public/home?limit=16"),
+        ),
         api<{ live: LiveDTO[] }>("/api/public/live"),
       ]);
       setList(h.tournaments);

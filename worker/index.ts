@@ -81,11 +81,17 @@ app.onError((err, c) => {
 // （见 worker/lib/cron-jobs.ts）。cron 自己不再 waitUntil 这些重任务。
 export default Object.assign(app, {
   scheduled(event: ScheduledController, env: Bindings, ctx: ExecutionContext) {
-    // Free-first 后台执行器自举（每 5 分钟）：确保 JobRunnerDO 的 alarm 在跑。
+    // Free-first 后台执行器自举（每 5 分钟）：确保 JobRunnerDO 的 alarm 在跑；
+    // 顺带入队全局 feed 读模型重建，新鲜度与旧 KV SWR 的 300s 同档，构建在 DO 里跑。
     if (event.cron === "*/5 * * * *") {
       ctx.waitUntil(
-        ensureJobRunner(env).catch((err) => {
-          console.error("job_runner_ensure_failed", err);
+        Promise.allSettled([
+          ensureJobRunner(env),
+          enqueueBackgroundJob(env.DB, "read-model", "rebuild=feed"),
+        ]).then((results) => {
+          for (const r of results) {
+            if (r.status === "rejected") console.error("five_minute_cron_failed", r.reason);
+          }
         })
       );
       return;

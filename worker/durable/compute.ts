@@ -3,6 +3,7 @@ import type { Bindings } from "../env";
 import { buildStats, buildToplists } from "../lib/topstats";
 import { buildToplistsWithSuspension } from "../lib/suspension";
 import { buildMatchReport } from "../lib/report";
+import { buildFeed } from "../lib/feedNews";
 import { readModelKey, writeReadModel, type ReadModelKind } from "../lib/read-model";
 import { readStageStandings, tiebreakersFromConfigJson } from "../lib/standings";
 import { parseRankZoneSettings } from "../../shared/rankZones";
@@ -17,7 +18,8 @@ function readKey(kind: string, tid: number): string {
 }
 
 // `rebuild=` 支持的读模型种类：逗号分隔可组合，按顺序逐个构建并写 D1+storage。
-const REBUILD_KINDS = new Set(["standings", "toplists", "stats", "report"]);
+// feed 是全局行（model_key='0'），不需要 tid；其余单场/赛事级仍按 tid/mid 定位。
+const REBUILD_KINDS = new Set(["standings", "toplists", "stats", "report", "feed"]);
 // 赛事级三件套：`all` 一次批量写三行，`active` 对进行中赛事逐个重建。
 const TOURNAMENT_KINDS: ReadModelKind[] = ["standings", "toplists", "stats"];
 // 聚合入口：必须单独使用（`rebuild=reports` / `all` / `active`）。
@@ -70,7 +72,7 @@ export class ComputeDO extends DurableObject<Bindings> {
     const withBody = url.searchParams.get("body") === "1";
     const rebuildKinds = (rebuildRaw ?? "").split(",").filter(Boolean);
 
-    // 读模型重建：standings / toplists / stats / report 可逗号组合，
+    // 读模型重建：standings / toplists / stats / report / feed 可逗号组合，
     // 另有 reports（全部完赛场战报）/ all（三件套 + 可选单场战报）/ active（进行中赛事批量）。
     // 构建结果同时写 D1 的 public_read_model（公开路由主键读）和 DO storage（本地/调试可读）。
     if (rebuildKinds.length > 0) {
@@ -175,7 +177,7 @@ export class ComputeDO extends DurableObject<Bindings> {
     }
 
     const kinds = [...new Set(rawKinds)] as ReadModelKind[];
-    if (tid === null && kinds.some((kind) => kind !== "report")) {
+    if (tid === null && kinds.some((kind) => kind !== "report" && kind !== "feed")) {
       throw new RebuildHttpError(400, { ok: false, message: "missing tid" });
     }
     if (mid === null && kinds.includes("report")) {
@@ -186,7 +188,7 @@ export class ComputeDO extends DurableObject<Bindings> {
     let lastBody = "";
     for (const kind of kinds) {
       lastBody = await this.buildBody(kind, tid, mid);
-      const targetId = kind === "report" ? mid : tid;
+      const targetId = kind === "report" ? mid : kind === "feed" ? 0 : tid;
       if (targetId === null) {
         throw new RebuildHttpError(400, {
           ok: false,
@@ -309,6 +311,9 @@ export class ComputeDO extends DurableObject<Bindings> {
       const report = await buildMatchReport(this.env.DB, mid);
       if (!report) throw new RebuildHttpError(404, { ok: false, reason: "not_finished" });
       return JSON.stringify({ report });
+    }
+    if (kind === "feed") {
+      return JSON.stringify({ items: await buildFeed(this.env.DB, { limit: 50 }) });
     }
     if (tid === null) throw new RebuildHttpError(400, { ok: false, message: "missing tid" });
     if (kind === "standings") return this.buildStandingsBody(tid);

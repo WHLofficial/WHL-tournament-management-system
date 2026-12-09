@@ -3,7 +3,7 @@
 //   2) 回退 draft 与删除赛事必须先清该赛事的读模型行——清行失败就 500 且状态不动，
 //      不能留下「状态已变、读模型还是旧的」；
 //   3) 整点 cron 只入队 cron-hourly；JobRunnerDO 跑完 sync/sweep 后再入队一次 active 重建
-//      （*/5 档只自举执行器）。
+//      （*/5 档自举执行器并入队全局 feed 重建，构建本身在 JobRunnerDO 里跑）。
 import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
@@ -234,6 +234,33 @@ describe("整点 cron 的读模型兜底", () => {
 
     expect(jobs(sqlite)).toEqual([
       { kind: "cron-hourly", payload: "hourly", status: "pending" },
+    ]);
+  });
+
+  it("*/5 自举执行器并入队 feed 重建，scheduled 里不跑重任务", async () => {
+    const { env, sqlite } = freshEnv();
+    const ensured: string[] = [];
+    env.JOB_RUNNER = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (url: string) => {
+          ensured.push(url);
+          return new Response("ok");
+        },
+      }),
+    };
+    env.COMPUTE = computeThatMustNotBeCalled;
+    const { ctx, waits } = recordingCtx();
+
+    (app as unknown as {
+      scheduled(e: { cron: string }, env: Env, ctx: unknown): void;
+    }).scheduled({ cron: "*/5 * * * *" }, env, ctx);
+    await Promise.allSettled(waits);
+
+    expect(waits).toHaveLength(1);
+    expect(ensured).toEqual(["https://job-runner.internal/ensure"]);
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=feed", status: "pending" },
     ]);
   });
 

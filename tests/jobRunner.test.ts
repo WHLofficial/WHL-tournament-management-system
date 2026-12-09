@@ -4,12 +4,14 @@
 // ensureJobRunner（worker/lib/background-jobs.ts，单例 alarm 自举）。
 // handler map 抽在 worker/lib/job-handlers.ts：这里只测纯函数，不加载 cloudflare:workers 的 DO。
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import type { Bindings } from "../worker/env";
 import { ensureJobRunner } from "../worker/lib/background-jobs";
 import { createJobHandlers } from "../worker/lib/job-handlers";
 import { runHourlyCron } from "../worker/lib/cron-jobs";
 import { runReadModelJob } from "../worker/lib/read-model-job";
+import { applyMigrations, createTestD1, sqlAll } from "./d1";
 
 // 整点任务整段替换掉：handler map 只负责「选对人」，runHourlyCron 自己的顺序在
 // tests/cronJobs.test.ts 里单独钉。read-model 保留真实实现（包一层 spy），
@@ -178,12 +180,14 @@ describe("ensureJobRunner", () => {
   });
 });
 
-// cron 布线回归：5 分钟档只自举 JobRunnerDO 并立刻 return，不能顺带跑整点重任务。
-// 用会在访问时抛错的 DB getter 钉住「return 丢了」——那时 scheduled 会同步抛错。
+// cron 布线回归：5 分钟档自举 JobRunnerDO、入队全局 feed 重建后立刻 return，
+// 不能顺带跑整点重任务（runHourlyCron 只由 cron-hourly 任务消费）。
 describe("scheduled 5 分钟档", () => {
-  it("只对 JobRunnerDO 调 /ensure，不触碰整点重任务用的 DB", async () => {
+  it("自举 /ensure 并入队 rebuild=feed，不触发整点重任务", async () => {
     const fetched: string[] = [];
     const pending: Promise<unknown>[] = [];
+    const sqlite = new DatabaseSync(":memory:");
+    applyMigrations(sqlite);
     const env = {
       JOB_RUNNER: {
         idFromName: () => "runner-id",
@@ -194,9 +198,7 @@ describe("scheduled 5 分钟档", () => {
           },
         }),
       },
-      get DB(): D1Database {
-        throw new Error("5 分钟档不应触发整点重任务");
-      },
+      DB: createTestD1(sqlite),
     } as unknown as Bindings;
     const ctx = {
       waitUntil: (p: Promise<unknown>) => {
@@ -211,5 +213,9 @@ describe("scheduled 5 分钟档", () => {
     await Promise.all(pending);
 
     expect(fetched).toEqual(["https://job-runner.internal/ensure"]);
+    expect(
+      sqlAll<{ kind: string; payload: string }>(sqlite, "SELECT kind, payload FROM background_job"),
+    ).toEqual([{ kind: "read-model", payload: "rebuild=feed" }]);
+    expect(runHourlyCron).not.toHaveBeenCalled();
   });
 });

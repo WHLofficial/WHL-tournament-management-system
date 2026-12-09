@@ -1,6 +1,8 @@
 // #13 头版门户公开端点：公告 / 快讯流 / 周报 / 单场战报。
-// 全部 GET-only + pubCache：读时现算的派生口径见 lib/feedNews.ts 头注释，
+// 其余 GET-only + pubCache：读时现算的派生口径见 lib/feedNews.ts 头注释，
 // 缓存保证重算频率与访客数无关（每边缘节点每 TTL 至多算一次，其余访客边缘直出）。
+// /feed（无 before）与 /home 的 feed 段改读 D1 读模型（kind='feed', model_key='0'）：
+// 请求只做一次单行查询 + JSON slice，不再在访客的请求里 buildFeed（P2-B）。
 // v5.0.2 起本文件还承载首页聚合端点 /home：它 import routes/public.ts 的两个列表构造器
 // 与 routes/interact.ts 的反应计数构造器，同源复用，不在本文件重抄口径。
 import { Hono } from "hono";
@@ -28,70 +30,62 @@ app.get("/announcement", pubCache(300), async (c) => {
   return c.json({ announcement: await buildAnnouncement(c.env.DB) });
 });
 
-// 快讯流（含 KV SWR），供 /feed 与首页聚合端点 /home 共用。
-// 首页一次要现算 tournaments+upcoming+announcement+feed+reactions，冷重算约 5,000 行，
-// 更不能压在某个访客的请求里 ⇒ SWR 这层在聚合端点同样保留。
-async function feedWithSwr(
-  c: Context<AppEnv>,
-  limit: number,
-  before: string | undefined,
-): Promise<FeedItemDTO[]> {
-  const key = `swr:feed:v2:${limit}:${before ?? "latest"}`;
-  const store = (items: FeedItemDTO[]) =>
-    c.executionCtx.waitUntil(
-      c.env.KV.put(key, JSON.stringify({ at: Date.now(), items }), { expirationTtl: 1800 }).catch(() => {}),
-    );
-  const cached = before ? null : await c.env.KV.get<{ at: number; items: FeedItemDTO[] }>(key, "json");
-  if (cached && Array.isArray(cached.items)) {
-    if (Date.now() - cached.at < 300_000) return cached.items;
-    c.executionCtx.waitUntil(
-      buildFeed(c.env.DB, { limit, before })
-        .then(store)
-        .catch(() => {}),
-    );
-    return cached.items;
-  }
-  const items = await buildFeed(c.env.DB, { limit, before });
-  if (!before) store(items); // 翻页冷路径不进 SWR：读取端不查缓存，写只会白烧 KV 配额
-  return items;
+// 快讯流：?limit（默认 15，上限 50）&before（ISO 游标，档案页翻页用）。
+// 读模型由 JobRunnerDO 每 5 分钟全量重建一次（rebuild=feed）：新鲜度与旧 KV SWR 的 300s
+// 同档，但冷重算不再压在某个访客的请求里——Free 的 10ms CPU 只够一次 D1 单行查询 + slice。
+// 命中：no-store + x-read-model=d1；有 COMPUTE 且 miss：入队重建 + 503（前端 withReadModelRetry
+// 跨 alarm 周期重试）；无 COMPUTE（测试/本地）：保留 live 回退。
+// 已知残留（P2-B 范围外）：带 before 的翻页是历史冷路径，仍现算 buildFeed，不伪装成 Free-safe。
+async function readFeedSlice(c: Context<AppEnv>, limit: number): Promise<FeedItemDTO[] | null> {
+  const body = await readReadModel(c.env.DB, "feed", 0);
+  if (body === null) return null;
+  const parsed = JSON.parse(body) as { items?: FeedItemDTO[] };
+  return (parsed.items ?? []).slice(0, limit);
 }
 
-// 快讯流：?limit（默认 15，上限 50）&before（ISO 游标，档案页翻页用）。
-// 键版本 v2：FeedItemDTO 增加 paragraphs/drama 后整体变形，与 v1 旧缓存隔离。
-// 首页（无 before）在边缘 Cache 之下再垫一层 KV SWR：300s 内直出缓存；
-// 过期先把旧值回给访客、waitUntil 后台重算回填——冷重算的两波查询不再压在某个访客的请求里。
-// KV 为最终一致且每键写限频，写失败/写冲突静默吞掉（旧值或边缘缓存兜底）；带 before 的翻页冷路径不进 SWR。
-// TTL 300s：feed 是全站最贵读面，瘦身前冷重算 6,521 行（首页 limit=16）/ 7,016 行（列表页 limit=30），
-// 按 60s 窗口算上限 930 万–1,010 万行/日，单独就超过账号 5,000,000 行/日的整池；瘦身后降到
-// 4,315 / 4,957 行，300s 窗口（288 窗/日）上限约 124 万–143 万行/日。代价是首页动态最长陈旧 5 分钟，
-// 比分与单场详情仍走 60s 的 /live 与 /matches/:mid，实时性不受影响。
-app.get("/feed", pubCache(300), async (c) => {
+app.get("/feed", async (c) => {
   const limitRaw = Number(c.req.query("limit"));
-  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 15;
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 50) : 15;
   const before = c.req.query("before") || undefined;
-  return c.json({ items: await feedWithSwr(c, limit, before) });
+
+  if (before) return c.json({ items: await buildFeed(c.env.DB, { limit, before }) });
+
+  const items = await readFeedSlice(c, limit);
+  if (items !== null) {
+    return c.json({ items }, 200, { "cache-control": "no-store", "x-read-model": "d1" });
+  }
+  if (c.env.COMPUTE) return readModelMiss(c, "rebuild=feed");
+  return c.json({ items: await buildFeed(c.env.DB, { limit }) });
 });
 
 // 首页聚合端点（v5.0.2）：把首屏 5 个公开读面合成一个响应，前端一轮从 6 个请求降到 2 个
 // （/home + /live），并消掉原先 reactions 那次串行往返。
-// TTL 必须按最慢的那段分组：/live 保持独立 60s，其余 5 段统一 300s。
-// 反例（不要做）：把 /live 也并进来、给整个 /home 挂 60s——feed 单段冷重算 4,315 行，
-// 60s 窗口（1,440 窗/日）上限 621 万行/日，单独就超过账号 5,000,000 行/日的整池。
-// reactions 由服务端从刚构建的 feed ids 现算，与 GET /api/interact/reactions 共用同一构造器。
-app.get("/home", pubCache(300), async (c) => {
+// feed 段先读 D1 读模型：命中就只 slice；miss 且有 COMPUTE 直接 503，不先跑其余四段。
+// 其余四段没有读模型，仍现算（tournaments/upcoming/announcement 的读面很小，见 P2-A 后的 CPU 报告）。
+// reactions 由服务端从 feed ids 现算，与 GET /api/interact/reactions 共用同一构造器。
+app.get("/home", async (c) => {
   const limitRaw = Number(c.req.query("limit"));
-  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 15;
-  const [tournaments, upcoming, announcement, items] = await Promise.all([
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 50) : 15;
+
+  const items = await readFeedSlice(c, limit);
+  if (items === null && c.env.COMPUTE) return readModelMiss(c, "rebuild=feed");
+
+  const feedPromise = items ? Promise.resolve(items) : buildFeed(c.env.DB, { limit });
+  const [tournaments, upcoming, announcement, feed] = await Promise.all([
     buildTournamentList(c.env.DB),
     buildUpcomingList(c.env.DB),
     buildAnnouncement(c.env.DB),
-    feedWithSwr(c, limit, undefined),
+    feedPromise,
   ]);
   const reactions = await buildReactionCounts(
     c.env.DB,
-    items.map((i) => i.id),
+    feed.map((i) => i.id),
   );
-  return c.json({ tournaments, upcoming, announcement, feed: items, reactions });
+  const body = { tournaments, upcoming, announcement, feed, reactions };
+  if (items !== null) {
+    return c.json(body, 200, { "cache-control": "no-store", "x-read-model": "d1" });
+  }
+  return c.json(body);
 });
 
 // 周报：?week=YYYY-MM-DD（该周周一）按周回看；缺省=本周（空则回退最近有比赛周）

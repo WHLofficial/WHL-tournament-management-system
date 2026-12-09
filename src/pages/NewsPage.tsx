@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api";
+import { withReadModelRetry } from "../lib/retry";
 import { KIND_HOT, KIND_LABEL, ReactionBar, itemHref, type ReactionCounts } from "./Home";
 import { useTimeFmt } from "../lib/datetime";
 import type { FeedItemDTO } from "../../shared/news";
@@ -56,7 +57,10 @@ export default function NewsPage() {
         const base = fresh ? [] : items;
         const last = base[base.length - 1];
         const q = last?.at ? `&before=${encodeURIComponent(last.at)}` : "";
-        const d = await api<{ items: FeedItemDTO[] }>(`/api/public/feed?limit=${PAGE}${q}`);
+        // 读模型冷 miss 时 503（重建中）：重试跨一个 JobRunnerDO alarm 周期；失败仍不置 done。
+        const d = await withReadModelRetry(() =>
+          api<{ items: FeedItemDTO[] }>(`/api/public/feed?limit=${PAGE}${q}`),
+        );
         setItems([...base, ...d.items]);
         if (d.items.length === 0) setDone(true);
         const ids = d.items.map((i) => i.id);
