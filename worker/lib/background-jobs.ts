@@ -81,18 +81,38 @@ export async function finishBackgroundJob(
 /**
  * 消费一轮：按 id 顺序抢位并执行，单条失败只置该行 failed，不影响同轮其他任务。
  * 未知 kind 也算 claimed——它确实被领走了，只是没有 handler 可执行。
+ *
+ * onlyKinds / excludeKinds 用于把一轮 alarm 拆成互斥的两个阶段（见 runJobRunnerRound）：
+ * 两者都只过滤「选哪几行」，不改变抢位与收尾语义。
  */
 export async function processBackgroundJobs(
   db: D1Database,
   handlers: Record<string, BackgroundJobHandler>,
-  opts?: { limit?: number }
+  opts?: { limit?: number; onlyKinds?: string[]; excludeKinds?: string[] }
 ): Promise<BackgroundJobCounts> {
   const limit = Math.min(Math.max(opts?.limit ?? 10, 1), 50);
+
+  // 空数组等价于「不过滤」：SQLite 里 kind IN () / NOT IN () 的语义各不相同且都反直觉，
+  // 与其依赖边界行为，不如在调用侧把空筛选当作没有筛选。
+  const onlyKinds = opts?.onlyKinds?.length ? opts.onlyKinds : null;
+  const excludeKinds = opts?.excludeKinds?.length ? opts.excludeKinds : null;
+  const filters: string[] = [];
+  const bindings: string[] = [];
+  if (onlyKinds) {
+    filters.push(`kind IN (${onlyKinds.map(() => "?").join(", ")})`);
+    bindings.push(...onlyKinds);
+  }
+  if (excludeKinds) {
+    filters.push(`kind NOT IN (${excludeKinds.map(() => "?").join(", ")})`);
+    bindings.push(...excludeKinds);
+  }
+  const where = filters.length ? ` AND ${filters.join(" AND ")}` : "";
+
   const { results } = await db
     .prepare(
-      "SELECT id, kind, payload, attempts FROM background_job WHERE status = 'pending' ORDER BY id LIMIT ?"
+      `SELECT id, kind, payload, attempts FROM background_job WHERE status = 'pending'${where} ORDER BY id LIMIT ?`
     )
-    .bind(limit)
+    .bind(...bindings, limit)
     .all<BackgroundJobRow>();
 
   const counts: BackgroundJobCounts = { claimed: 0, done: 0, failed: 0 };
@@ -123,6 +143,38 @@ export async function processBackgroundJobs(
     counts.done++;
   }
   return counts;
+}
+
+/**
+ * JobRunnerDO 一轮 alarm 的调度：先跑非 schedule，且 cron-hourly 待办时整轮不碰 schedule。
+ *
+ * DO 每次 alarm 的 CPU 预算只有 30s。cron-hourly 自带的 sweep 预算 20s，
+ * schedule 的非对称搜索可到 19.2s（16 队）/26.3s（20 队），两者同轮必然被平台杀掉；
+ * alarm 被杀时 finally 里的续挂也跑不到，执行器就此停摆。因此：
+ * 1. 本轮开始前只要还有 pending 的 cron-hourly，就整轮不碰 schedule（留到下一轮，10s 后再来）；
+ * 2. 每轮最多跑一条 schedule，给读模型与超时清理留余量。
+ */
+export async function runJobRunnerRound(
+  db: D1Database,
+  handlers: Record<string, BackgroundJobHandler>,
+  opts?: { limit?: number }
+): Promise<BackgroundJobCounts> {
+  const cronPending = await db
+    .prepare("SELECT id FROM background_job WHERE kind = 'cron-hourly' AND status = 'pending' LIMIT 1")
+    .first<{ id: number }>();
+
+  const main = await processBackgroundJobs(db, handlers, {
+    limit: opts?.limit ?? 10,
+    excludeKinds: ["schedule"],
+  });
+  if (cronPending) return main;
+
+  const schedule = await processBackgroundJobs(db, handlers, { limit: 1, onlyKinds: ["schedule"] });
+  return {
+    claimed: main.claimed + schedule.claimed,
+    done: main.done + schedule.done,
+    failed: main.failed + schedule.failed,
+  };
 }
 
 /**

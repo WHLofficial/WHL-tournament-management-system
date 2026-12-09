@@ -947,10 +947,13 @@ describe("读模型触发：赛事/报名/赛程", () => {
     recalcMarks.done = 0;
     const ordered = enqueueOrderEnv(env);
 
-    const res = await post(ordered.env, "/api/admin/tournaments/8/stages/80/generate", {});
+    const ctx = execCtx();
+    const res = await post(ordered.env, "/api/admin/tournaments/8/stages/80/generate", {}, ctx);
     // P2-D2：请求路径只入队 schedule 任务，赛程由 JobRunnerDO 消费。
     expect(res.status).toBe(202);
     expect((await res.json()).status).toBe("pending");
+    // 成功路径也必须不挂 waitUntil（Free 请求 CPU 只有 10ms）
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
     // 请求返回时重算还没发生：schedule 入队快照为 0
     expect(ordered.snapshots).toEqual([0]);
@@ -973,9 +976,12 @@ describe("读模型触发：赛事/报名/赛程", () => {
     const compute = stubCompute(env);
 
     // P2-D2：请求路径只入队，赛程由 JobRunnerDO 消费后再入队读模型。
-    const res = await post(env, "/api/admin/tournaments/8/stages/80/generate", { mode: "asymmetric" });
+    const ctx = execCtx();
+    const res = await post(env, "/api/admin/tournaments/8/stages/80/generate", { mode: "asymmetric" }, ctx);
     expect(res.status).toBe(202);
     expect((await res.json()).status).toBe("pending");
+    // 成功路径也必须不挂 waitUntil（Free 请求 CPU 只有 10ms）
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([{ kind: "schedule", payload: "1", status: "pending" }]);
 

@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Bindings } from "../env";
-import { processBackgroundJobs, reapStaleBackgroundJobs } from "../lib/background-jobs";
+import { reapStaleBackgroundJobs, runJobRunnerRound } from "../lib/background-jobs";
 import { createJobHandlers } from "../lib/job-handlers";
 
 // alarm 自续间隔：Free 的 DO alarm 没有最小粒度限制，10s 足够让重建在秒级追上写路径。
@@ -31,7 +31,9 @@ export class JobRunnerDO extends DurableObject<Bindings> {
     try {
       const staleBefore = new Date(Date.now() - STALE_AFTER_MS).toISOString();
       await reapStaleBackgroundJobs(this.env.DB, staleBefore);
-      await processBackgroundJobs(this.env.DB, createJobHandlers(this.env), {
+      // 两阶段调度：cron-hourly 待办时整轮不碰 schedule，且每轮最多一条 schedule
+      // （cron 20s sweep + 非对称 26.3s 搜索同轮会超 30s CPU，见 runJobRunnerRound）。
+      await runJobRunnerRound(this.env.DB, createJobHandlers(this.env), {
         limit: MAX_JOBS_PER_ALARM,
       });
     } catch (e) {

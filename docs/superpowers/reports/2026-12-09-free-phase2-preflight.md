@@ -91,9 +91,9 @@
 
 - 读模型四条：`worker/routes/public.ts:1419-1453`、`1455-1473`、`1486-1504`，`worker/routes/portal.ts:109-129`；命中由 `worker/lib/read-model.ts:92-98` 直接回 body。
 - `/home`：`worker/routes/portal.ts:75-98`（`buildTournamentList`、`buildUpcomingList` 120 行扫描、`buildAnnouncement`、`buildReactionCounts` ≤50 ids）。
-- `/feed?before=`：`worker/routes/portal.ts:54-67`，第 59 行直接 `buildFeed(c.env.DB, { limit, before })`；同一构造器在 P2-B 前生产实测 69–82ms（`docs/superpowers/plans/2026-12-09-free-phase2.md:12`）。`pubCache(300)` 只挡重复 URL，冷请求仍付全量 CPU。
+- `/feed?before=`：`worker/routes/portal.ts:54-67`，第 59 行直接 `buildFeed(c.env.DB, { limit, before })`；计划文档记录过 69–82ms（`docs/superpowers/plans/2026-12-09-free-phase2.md:12`），但该数字没有样本、查询计划或复现命令可复核，不作为实测证据，只按结构判 `structural >10ms`。`pubCache(300)` 只挡重复 URL，冷请求仍付全量 CPU。
 
-D1 查询面：以上都在 Free 的 50 queries/invocation 以内（`/feed?before` 的 20–40 次读也低于 50）。`/feed?before` 的问题是 CPU，不是查询数。
+D1 查询面：以上都在 Free 的 50 queries/invocation 以内（`/feed?before` 的 20–40 次读也低于 50）。`/feed?before` 的问题是 CPU，不是查询数。计数口径按 D1 限额页：一次 `db.batch` 记为一次查询，其中的多条 statement 不重复计数；本报告所有 query 估算都按此口径（写批次不按 statement 展开）。
 
 ### 2.3 schedule 小组/双循环（P2-D2 之后）
 
@@ -104,6 +104,7 @@ D1 查询面：以上都在 Free 的 50 queries/invocation 以内（`/feed?befor
 - `rg "waitUntil\(runScheduleJob" worker` 无匹配：请求路径不再挂 `waitUntil` 执行生成。
 - 判定：请求侧 Free-shaped（只建任务 + 入队，无 `roundRobinSchedule`/批量 INSERT/`writeAndRebuild`）。
 - 延迟边界：若 JobRunnerDO 的 alarm 尚未挂上，任务等下一次 `*/5` cron 的 `ensureJobRunner`，最多约 5 分钟（见 2.1）。
+- UI 观感：`src/pages/ScheduleTab.tsx:203` 轮询 60s 后放弃并提示「任务仍在后台运行」；冷任务最多要等 5 分钟 ensure 周期，所以用户会在任务仍在正常运行时先看到超时文案，需要刷新页面才能看到结果。属于体验问题，不是正确性问题。
 - 残留：单循环 `loops=1` 仍是同步路径（`worker/routes/admin/schedule.ts:633-658`：`roundRobinSchedule(poolList.length, 1)` + 每场 INSERT，随后 `writeAndRebuild` + 伤停重算），结构性 >10ms，未由 P2-D2 覆盖。
 
 ### 2.4 finish：结构性 >10ms，且可能超过 50 D1 queries（硬阻塞）
@@ -122,12 +123,14 @@ D1 查询面：以上都在 Free 的 50 queries/invocation 以内（`/feed?befor
 
 CPU 判定：`structural >10ms`（P2-C 已确认；P2-A/B/D 未改变）。
 
-D1 判定：**可能超过 50 queries/invocation**。粗算：基础 3–5 次读 + 每个下游积分阶段约 6 次读；4 个下游积分阶段就是 ~30 次，`restat` 再跑一遍、`autoFill` 的取人/目标状态读、每个 entry 的 INSERT、伤停按实体逐个查 id（最多 50 次）叠加后，多阶段/淘汰级联可以越过 50。即使 CPU 未来被搬进 DO，这条请求的 D1 查询数仍是独立的 Free 阻塞。**在有测量证明之前按硬阻塞处理。**
+D1 判定（按 `db.batch` 计一次查询的口径重算）：**可能超过 50 queries/invocation，但单阶段场景未必**。读路径逐个计数：基础 3–5 次读 + 每个下游积分阶段约 6 次读；4 个下游积分阶段约 30 次，`restat` 再跑一遍榜链、`autoFill` 的取人/目标状态读、伤停按实体逐个查 id（最多 50 次，每次还各有内部读写）叠加后，多阶段/淘汰级联会越过 50。写路径（榜行、场次 INSERT）成批提交，按 batch 计数后不再是「每个 entry 一次」，所以此前按 statement 展开的高估要打折。结论不变：**未测量，不能排除越界；即使 CPU 未来被搬进 DO，这条请求的 D1 查询数仍是独立的 Free 风险，按硬阻塞处理。**
 
 ### 2.5 DO 执行侧
 
-- `JobRunnerDO`：SQLite-backed；`MAX_JOBS_PER_ALARM=10`，串行消费（`worker/lib/background-jobs.ts:99-124`），alarm 10s 自续（`worker/durable/job-runner.ts:7-43`）。
-- `cron-hourly` 自带 20s sweep 预算（`worker/lib/cron-jobs.ts:69-77`），与同轮最多 9 个读模型重建共享 30s CPU：单次 alarm 可能超时；超时后 `STALE_AFTER_MS=5min` 只把 running 置 failed，不自动重跑（`worker/lib/background-jobs.ts:132-145`）。这是运营风险，不是请求路径阻塞。
+- `JobRunnerDO`：SQLite-backed；`MAX_JOBS_PER_ALARM=10`，串行消费（`worker/lib/background-jobs.ts:88-145`），alarm 10s 自续（`worker/durable/job-runner.ts:7-43`）。
+- 两阶段调度（P2-D3）：`runJobRunnerRound`（`worker/lib/background-jobs.ts:157-181`）先查本轮开始前有没有 pending 的 `cron-hourly`；有就整轮只跑非 schedule 任务，schedule 留到 10s 后的下一轮；没有才补跑，且每轮最多一条 schedule。动机是 CPU 预算：`cron-hourly` 自带 20s sweep（`worker/lib/cron-jobs.ts:69-77`），schedule 的非对称搜索实测中位数/最大值 16 队 1.5s/19.2s、20 队 3.0–26.3s（P2-D2 复算），同轮 20s + 26.3s 必然超过 DO 的 30s CPU；alarm 被杀时 `finally` 里的续挂也跑不到，执行器会直接停摆。新调度保证两者不同轮，但「26.3s 搜索 + 超时清理/读模型」仍在 30s 边缘，单轮预算依旧是运营风险，不是请求路径阻塞。
+- `budgetMs` 只是搜索内部的软预算：时钟被冻结或搜索计数提前收敛时，实际耗时不等于预算；它不能当作 DO CPU 的硬保护，30s 平台限制才是上限。
+- 超时判死：超时后 `STALE_AFTER_MS=5min` 只把 running 置 failed，不自动重跑（`worker/lib/background-jobs.ts:184-197`）。这是运营风险，不是请求路径阻塞。
 - `ComputeDO`：DO 30s CPU 预算内做榜单/feed 重建（`worker/durable/compute.ts:54-62`）；D1 rows read/write 与 DO SQLite rows 读写的日额度需要随重建频率观察，当前仓库无生产计数。
 
 ### 2.6 Tail 与观测

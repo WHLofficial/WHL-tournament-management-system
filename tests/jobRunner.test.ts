@@ -142,10 +142,16 @@ describe("createJobHandlers", () => {
     );
   });
 
-  it('"schedule" 非法载荷：背景任务 failed，不碰 schedule_job', async () => {
+  it('"schedule" 非法载荷：背景任务 failed，已有 schedule_job 行不被触碰', async () => {
     const sqlite = new DatabaseSync(":memory:");
     applyMigrations(sqlite);
     sqlite.prepare("INSERT INTO background_job (kind, payload) VALUES ('schedule', 'abc')").run();
+    sqlite
+      .prepare(
+        `INSERT INTO schedule_job (id, tournament_id, stage_id, mode, seed, budget_ms, created_at)
+         VALUES (1, 7, 70, 'asymmetric', 1, 15000, '2026-12-09T00:00:00.000Z')`
+      )
+      .run();
     const env = { DB: createTestD1(sqlite) } as unknown as Bindings;
 
     const counts = await processBackgroundJobs(env.DB, createJobHandlers(env));
@@ -157,6 +163,12 @@ describe("createJobHandlers", () => {
     );
     expect(row?.status).toBe("failed");
     expect(row?.last_error).toBe("invalid schedule job id: abc");
+    // 载荷解析失败时 id 可能是任意字符串，绝不能顺手把别的任务行改坏
+    const job = sqlGet<{ status: string; error: string | null }>(
+      sqlite,
+      "SELECT status, error FROM schedule_job WHERE id = 1"
+    );
+    expect(job).toEqual({ status: "pending", error: null });
   });
 });
 

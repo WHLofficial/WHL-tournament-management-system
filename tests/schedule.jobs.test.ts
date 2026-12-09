@@ -194,6 +194,21 @@ describe("failScheduleJob", () => {
     expect(r2?.resultJson).toBeNull();
     expect(r2?.finishedAt).toBeTruthy();
   });
+
+  it("终态任务不被改写成 failed：done 行原样保留（id 被入队失败路径复用时不误伤）", async () => {
+    const { db } = createTestDb();
+    const jobId = await createScheduleJob(db, {
+      tournamentId: 7, stageId: 72, mode: "asymmetric", seed: 3, budgetMs: 15000,
+    });
+    await db.batch([scheduleJobDoneStmt(db, jobId, JSON.stringify({ created: 4 }))]);
+
+    await failScheduleJob(db, jobId, "入队失败：模拟");
+
+    const row = await readScheduleJob(db, 7, 72, jobId);
+    expect(row?.status).toBe("done");
+    expect(row?.error).toBeNull();
+    expect(JSON.parse(row?.resultJson ?? "null")).toEqual({ created: 4 });
+  });
 });
 
 describe("readScheduleJob", () => {

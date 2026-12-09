@@ -141,8 +141,14 @@ export async function failScheduleJob(
   error: string,
   resultJson?: string
 ): Promise<void> {
+  // 只动活跃行：入队失败路径会把复用到的 jobId 传进来，若该任务已被执行器跑完（done/failed），
+  // 这一笔迟到的事故报告会把成功结果改写成 failed。终态不可回溯，直接忽略。
   await db
-    .prepare("UPDATE schedule_job SET status = 'failed', error = ?, result_json = ?, finished_at = ? WHERE id = ?")
+    .prepare(
+      `UPDATE schedule_job
+       SET status = 'failed', error = ?, result_json = ?, finished_at = ?
+       WHERE id = ? AND status IN ('pending','running')`
+    )
     .bind(error, resultJson ?? null, new Date().toISOString(), jobId)
     .run();
 }

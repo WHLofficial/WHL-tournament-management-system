@@ -52,13 +52,29 @@ function freshEnv() {
   return { env, sqlite };
 }
 
-const post = (env: Env, path: string, body: unknown) =>
-  app.request(path, { method: "POST", headers: AUTH, body: JSON.stringify(body) }, env);
+// 与 tests/readModel.triggers.test.ts 同形：成功路径也要断言没有挂 waitUntil
+// （Free 请求 CPU 只有 10ms，生成只能在 JobRunnerDO 里跑）。
+const execCtx = () => ({ waitUntil: vi.fn(), passThroughOnException: () => {} });
+
+const post = (
+  env: Env,
+  path: string,
+  body: unknown,
+  ctx?: ReturnType<typeof execCtx>
+) =>
+  ctx
+    ? app.request(path, { method: "POST", headers: AUTH, body: JSON.stringify(body) }, env, ctx as never)
+    : app.request(path, { method: "POST", headers: AUTH, body: JSON.stringify(body) }, env);
 const del = (env: Env, path: string) => app.request(path, { method: "DELETE", headers: AUTH }, env);
 const msg = async (res: Response) => ((await res.json()) as { message?: string }).message ?? "";
 
-const generate = (env: Env, tid: number, stageId: number, body: Record<string, unknown> = {}) =>
-  post(env, `/api/admin/tournaments/${tid}/stages/${stageId}/generate`, body);
+const generate = (
+  env: Env,
+  tid: number,
+  stageId: number,
+  body: Record<string, unknown> = {},
+  ctx?: ReturnType<typeof execCtx>
+) => post(env, `/api/admin/tournaments/${tid}/stages/${stageId}/generate`, body, ctx);
 
 // P2-D2：路由只建任务 + 入队一条 schedule background_job；测试里手动跑一轮
 // JobRunnerDO 的 handler map 把任务驱动到终态。
@@ -151,7 +167,7 @@ const pairsOf = (rows: MatchRow[]) =>
 const keyOf = (a: number, b: number) => (a < b ? `${a}-${b}` : `${b}-${a}`);
 
 // 手工插一条 schedule_job（复用/409 守卫用例要的是「活跃中」状态；
-// 路由内联执行的任务到达不了断言时刻——POST 返回时已 done）
+// 队列里的任务在 POST 返回时还停在 pending，要手动 runQueue 才到终态）
 function mkJob(
   sqlite: DatabaseSync,
   id: number,
@@ -196,7 +212,7 @@ async function readJob(env: Env, tid: number, stageId: number, jobId: number) {
   return (await res.json()) as JobResponse;
 }
 
-// 小组 runner 的失败回滚要绕过路由直接跑任务；路由的内联执行无法在中途注入失败。
+// 小组 runner 的失败回滚要绕过路由直接跑任务；队列消费无法在中途注入失败。
 type RunScheduleJob = (env: Bindings, jobId: number) => Promise<void>;
 const runScheduleJob = (
   scheduleRoute as unknown as { runScheduleJob?: RunScheduleJob }
@@ -288,11 +304,14 @@ describe("赛程生成：循环赛", () => {
     mkEntries(sqlite, 46, [460, 461, 462, 463]);
     mkStage(sqlite, 460, 46, "round_robin", 1, { loops: 2 });
 
-    const res = await generate(env, 46, 460);
+    const ctx = execCtx();
+    const res = await generate(env, 46, 460, {}, ctx);
     expect(res.status).toBe(202);
     const { jobId, status } = (await res.json()) as { jobId: number; status: string };
     expect(jobId).toBeGreaterThan(0);
     expect(status).toBe("pending"); // P2-D2：请求只入队，执行交给 JobRunnerDO
+    // 成功路径也不能挂 waitUntil：Free 请求 CPU 只有 10ms，生成必须留给 DO 的 alarm。
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
 
     // 恰好一条 schedule 任务，payload 是 jobId；请求返回时还没写场次
     expect(
@@ -344,22 +363,29 @@ describe("赛程生成：循环赛", () => {
     mkStage(sqlite, 460, 46, "round_robin", 1, { loops: 2 });
     mkJob(sqlite, 9001, 46, 460, "asymmetric", "pending");
 
-    const res = await generate(env, 46, 460);
+    const ctx = execCtx();
+    const res = await generate(env, 46, 460, {}, ctx);
     expect(res.status).toBe(202);
     expect(await res.json()).toEqual({ jobId: 9001, status: "pending" });
-    // 复用的 pending 任务补一条入队（幂等：INSERT OR IGNORE 仍只有一行）
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    // 复用的 pending 任务补一条入队：任务还没被领走，补投是幂等的（只有一行 pending）
     expect(
       sqlAll<{ payload: string; status: string }>(sqlite, "SELECT payload, status FROM background_job")
     ).toEqual([{ payload: "9001", status: "pending" }]);
 
-    // running 同样复用，状态原样回显；不创建第二条任务，也不重复入队
+    // running 同样复用，状态原样回显；不创建第二条任务，也不重复入队。
+    // 入队行同时置 running：此时 INSERT OR IGNORE 的去重不再生效（0043 的唯一索引只覆盖 pending），
+    // 只有 created.status === "pending" 这道守卫能挡住第二条 pending 行。
     sqlite.prepare("UPDATE schedule_job SET status = 'running' WHERE id = 9001").run();
-    const res2 = await generate(env, 46, 460);
+    sqlite.prepare("UPDATE background_job SET status = 'running' WHERE payload = '9001'").run();
+    const res2 = await generate(env, 46, 460, {}, ctx);
     expect(res2.status).toBe(202);
     expect(await res2.json()).toEqual({ jobId: 9001, status: "running" });
     const jobs = sqlAll<{ id: number }>(sqlite, "SELECT id FROM schedule_job");
     expect(jobs).toHaveLength(1);
-    expect(sqlAll<{ id: number }>(sqlite, "SELECT id FROM background_job")).toHaveLength(1);
+    expect(
+      sqlAll<{ payload: string; status: string }>(sqlite, "SELECT payload, status FROM background_job")
+    ).toEqual([{ payload: "9001", status: "running" }]);
   });
 
   it("复用（真实任务回拨）：POST 拿 jobId → 手工回拨 pending → 再 POST 返回同一 jobId 且不重跑", async () => {
@@ -680,10 +706,12 @@ describe("赛程生成：小组赛", () => {
     for (const e of [470, 471, 472]) setGroup(sqlite, e, 900);
     for (const e of [473, 474, 475]) setGroup(sqlite, e, 901);
 
-    const res = await generate(env, 47, 470);
+    const ctx = execCtx();
+    const res = await generate(env, 47, 470, {}, ctx);
     expect(res.status).toBe(202);
     const accepted = (await res.json()) as { jobId: number; status: string };
     expect(accepted.status).toBe("pending"); // P2-D2：请求只入队，执行交给 JobRunnerDO
+    expect(ctx.waitUntil).not.toHaveBeenCalled(); // 成功路径同样不挂 waitUntil
     expect(
       sqlAll<{ kind: string; payload: string; status: string }>(
         sqlite,
@@ -706,6 +734,41 @@ describe("赛程生成：小组赛", () => {
     const inA = pairsOf(rows).every(([h, a]) => [470, 471, 472].includes(h) === [470, 471, 472].includes(a));
     expect(inA).toBe(true); // 不会跨组配对
     expect(rows.every((r) => r.leg === null && r.winner_entry_id === null)).toBe(true);
+  });
+
+  it("group 复用：pending 补入队且只排一行；runner 领走后（running）不再投递", async () => {
+    const { env, sqlite } = freshEnv();
+    mkTournament(sqlite, 47);
+    mkEntries(sqlite, 47, [470, 471, 472, 473]);
+    mkStage(sqlite, 470, 47, "group", 1, { group_count: 2, group_size: 2, loops: 1 });
+    mkGroups(sqlite, 470, ["A", "B"]);
+    for (const e of [470, 471]) setGroup(sqlite, e, 900);
+    for (const e of [472, 473]) setGroup(sqlite, e, 901);
+    mkJob(sqlite, 9002, 47, 470, "asymmetric", "pending", "generate_group");
+
+    const ctx = execCtx();
+    const res = await generate(env, 47, 470, {}, ctx);
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ jobId: 9002, status: "pending" });
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(
+      sqlAll<{ kind: string; payload: string; status: string }>(
+        sqlite,
+        "SELECT kind, payload, status FROM background_job"
+      )
+    ).toEqual([{ kind: "schedule", payload: "9002", status: "pending" }]);
+
+    // runner 领走任务：两行都 running。这里 0043 的部分唯一索引管不到（它只覆盖 pending），
+    // 只有 created.status === "pending" 的守卫能阻止 pending 分支再排一行。
+    sqlite.prepare("UPDATE schedule_job SET status = 'running' WHERE id = 9002").run();
+    sqlite.prepare("UPDATE background_job SET status = 'running' WHERE payload = '9002'").run();
+    const res2 = await generate(env, 47, 470, {}, ctx);
+    expect(res2.status).toBe(202);
+    expect(await res2.json()).toEqual({ jobId: 9002, status: "running" });
+    expect(sqlAll<{ id: number }>(sqlite, "SELECT id FROM schedule_job")).toHaveLength(1);
+    expect(
+      sqlAll<{ payload: string; status: string }>(sqlite, "SELECT payload, status FROM background_job")
+    ).toEqual([{ payload: "9002", status: "running" }]);
   });
 
   it("group loops=1 4 队单循环（结构性无法均衡）：结果不带 balanced，避免误报硬约束", async () => {

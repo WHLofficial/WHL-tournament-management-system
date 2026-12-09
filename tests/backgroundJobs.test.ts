@@ -12,6 +12,7 @@ import {
   enqueueBackgroundJob,
   processBackgroundJobs,
   reapStaleBackgroundJobs,
+  runJobRunnerRound,
 } from "../worker/lib/background-jobs";
 
 type JobRow = {
@@ -181,6 +182,96 @@ describe("processBackgroundJobs 消费", () => {
     } finally {
       logged.mockRestore();
     }
+  });
+});
+
+// 一次 alarm 的 CPU 预算（DO 默认 30s）不能被 schedule 与 cron-hourly 同时吃掉：
+// cron-hourly 自带 20s sweep，schedule 的 16/20 队非对称搜索可到 19.2/26.3s，
+// 两者同轮就必然被杀（alarm 被杀后 finally 的续挂也跑不到）。
+describe("runJobRunnerRound 两阶段调度", () => {
+  const handlers = (seen: string[]) => ({
+    "cron-hourly": async () => {
+      seen.push("cron-hourly");
+    },
+    "read-model": async (payload: string) => {
+      seen.push(`read-model:${payload}`);
+    },
+    schedule: async (payload: string) => {
+      seen.push(`schedule:${payload}`);
+    },
+  });
+
+  const statusOf = (sqlite: ReturnType<typeof createTestDb>["sqlite"]) =>
+    Object.fromEntries(
+      sqlAll<{ kind: string; status: string }>(sqlite, "SELECT kind, status FROM background_job ORDER BY id").map(
+        (r) => [r.kind, r.status]
+      )
+    );
+
+  it("cron-hourly 与 schedule 同轮待办：只跑 cron-hourly/read-model，schedule 留到下一轮", async () => {
+    const { db, sqlite } = createTestDb();
+    await enqueueBackgroundJob(db, "cron-hourly", "hourly");
+    await enqueueBackgroundJob(db, "schedule", "9");
+    await enqueueBackgroundJob(db, "read-model", "rebuild=stats");
+    const seen: string[] = [];
+
+    const counts = await runJobRunnerRound(db, handlers(seen));
+
+    expect(seen.sort()).toEqual(["cron-hourly", "read-model:rebuild=stats"]);
+    expect(counts).toEqual({ claimed: 2, done: 2, failed: 0 });
+    expect(statusOf(sqlite)).toEqual({
+      "cron-hourly": "done",
+      "read-model": "done",
+      schedule: "pending",
+    });
+  });
+
+  it("cron-hourly 已消费完的下一轮：schedule 补跑并置 done", async () => {
+    const { db, sqlite } = createTestDb();
+    await enqueueBackgroundJob(db, "cron-hourly", "hourly");
+    await enqueueBackgroundJob(db, "schedule", "9");
+    const seen: string[] = [];
+
+    await runJobRunnerRound(db, handlers(seen));
+    expect(statusOf(sqlite).schedule).toBe("pending");
+
+    const second = await runJobRunnerRound(db, handlers(seen));
+    expect(seen).toContain("schedule:9");
+    expect(second.claimed).toBe(1);
+    expect(statusOf(sqlite)).toEqual({ "cron-hourly": "done", schedule: "done" });
+  });
+
+  it("没有 cron-hourly 时 schedule 与 read-model 都跑（schedule 最多一条）", async () => {
+    const { db, sqlite } = createTestDb();
+    await enqueueBackgroundJob(db, "schedule", "9");
+    await enqueueBackgroundJob(db, "read-model", "rebuild=stats");
+    const seen: string[] = [];
+
+    const counts = await runJobRunnerRound(db, handlers(seen));
+
+    expect(seen.sort()).toEqual(["read-model:rebuild=stats", "schedule:9"]);
+    expect(counts).toEqual({ claimed: 2, done: 2, failed: 0 });
+    expect(statusOf(sqlite)).toEqual({ schedule: "done", "read-model": "done" });
+  });
+
+  it("两条 schedule 待办：每轮只跑一条，另一条保持 pending", async () => {
+    const { db, sqlite } = createTestDb();
+    await enqueueBackgroundJob(db, "schedule", "9");
+    await enqueueBackgroundJob(db, "schedule", "10");
+    const seen: string[] = [];
+
+    const counts = await runJobRunnerRound(db, handlers(seen));
+
+    expect(seen).toEqual(["schedule:9"]); // 先入先出，只领一条
+    expect(counts).toEqual({ claimed: 1, done: 1, failed: 0 });
+    const rows = sqlAll<{ payload: string; status: string }>(
+      sqlite,
+      "SELECT payload, status FROM background_job ORDER BY id"
+    );
+    expect(rows).toEqual([
+      { payload: "9", status: "done" },
+      { payload: "10", status: "pending" },
+    ]);
   });
 });
 
