@@ -31,6 +31,8 @@ import {
   listStageRoundWindows,
   loadSeasonData,
   loadSeasonRules,
+  movableSeasonMatchIds,
+  normalizeSeasonPins,
   restoreSeasonRevision,
   runSeasonRevisionBatch,
   saveSeasonRules,
@@ -372,12 +374,13 @@ app.put("/:id/schedule/pins/:matchId", async (c) => {
   if (err) return c.json({ message: err.message }, err.status);
 
   // 写之前按「有效池 + 容量 + 同队间隔」再校验：只关心候选钉子自己的冲突，
-  // 库里其他钉子之间的旧账不能挡住这一次修复。
+  // 库里其他钉子之间的旧账不能挡住这一次修复；失效钉子（已开打/已公布段等）
+  // 与求解器共用 normalizeSeasonPins 的剔除口径，不能把历史脏数据算进容量/间隔。
   const [rules, existingPins] = await Promise.all([
     loadSeasonRules(c.env.DB, seasonId),
     listSeasonPins(c.env.DB, seasonId),
   ]);
-  const candidatePins = existingPins
+  const candidatePins = normalizeSeasonPins(data, existingPins)
     .filter((p) => p.matchId !== matchId)
     .concat({
       matchId,
@@ -388,24 +391,8 @@ app.put("/:id/schedule/pins/:matchId", async (c) => {
       createdBy: null,
       createdAt: "",
     });
-  const matchesById = new Map(data.matches.map((m) => [m.id, m]));
-  const segmentsById = new Map(data.segments.map((s) => [s.id, s]));
-  const hasSlots = (segmentId: number) =>
-    data.pools.some(
-      (pool) =>
-        pool.segmentId === segmentId && Object.values(pool.pool).some((slots) => slots.length > 0)
-    );
-  // 可动场 = 已排时刻、待开打、未越窗改期、段已解锁且有档位池：它们会给钉子让位
-  const movableMatchIds = new Set<number>();
-  for (const p of data.placements) {
-    if (p.segmentId == null) continue;
-    const m = matchesById.get(p.matchId);
-    if (!m || m.status !== "pending" || m.override) continue;
-    const segment = segmentsById.get(p.segmentId);
-    if (!segment || segment.lockedAt != null) continue;
-    if (!hasSlots(p.segmentId)) continue;
-    movableMatchIds.add(p.matchId);
-  }
+  // 可动场与求解器共用同一判定：会让位的场才不计入钉子检查。
+  const movableMatchIds = movableSeasonMatchIds(data, rules);
   const conflicts = validateSeasonPins(data, candidatePins, movableMatchIds, rules).filter(
     (cf) => cf.aMatchId === matchId || cf.bMatchId === matchId
   );

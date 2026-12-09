@@ -1006,7 +1006,7 @@ export function auditSeason(
       pairs += 1;
       if (gap < minGap) minGap = gap;
       const rule = ruleFor(cur.p.segmentId);
-      // 两连主：上一场和本场都是该队主场，才允许压到 minGapHours
+      // 两连主：只影响软约束（64h）豁免；48h 硬线一律不豁免
       const exempt =
         rule.consecutiveHomeExempt && prev.p.homeTeamId === team && cur.p.homeTeamId === team;
       if (gap < rule.minGapHours) {
@@ -1410,6 +1410,57 @@ function effectivePoolOf(raw: SegmentPool, rule: SeasonRule, playable: number): 
   return { ...raw, simultaneous: false };
 }
 
+/** 单场是否可动：段已解锁且有可用档位、双方球队已定、待开打、未越窗改期。 */
+function isMovableSeasonMatch(
+  segment: SeasonSegment,
+  match: SeasonMatch,
+  effective: EffectivePool
+): boolean {
+  if (segment.lockedAt != null) return false;
+  if (slotCountOf(effective) === 0) return false;
+  if (match.homeTeamId == null || match.awayTeamId == null) return false;
+  return match.status === "pending" && !(match.override && match.kickoffTime != null);
+}
+
+/**
+ * 可动场判定（求解器与 PUT 写钉子共用）：这些场会为钉子让位，不参与钉子静态检查。
+ * scopeIds 为空表示全部段。口径与 scheduleSeason 的求解集合一致。
+ */
+export function movableSeasonMatchIds(
+  data: SeasonData,
+  rules: SeasonRule[],
+  scopeIds?: ReadonlySet<number>
+): Set<number> {
+  const poolsById = new Map(data.pools.map((p) => [p.segmentId, p]));
+  const matchesBySegment = new Map<number, SeasonMatch[]>();
+  const playableBySegment = new Map<number, number>();
+  for (const m of data.matches) {
+    if (m.segmentId == null) continue;
+    const list = matchesBySegment.get(m.segmentId);
+    if (list) list.push(m);
+    else matchesBySegment.set(m.segmentId, [m]);
+    if (m.homeTeamId != null && m.awayTeamId != null) {
+      playableBySegment.set(m.segmentId, (playableBySegment.get(m.segmentId) ?? 0) + 1);
+    }
+  }
+
+  const movable = new Set<number>();
+  for (const segment of data.segments) {
+    if (scopeIds != null && !scopeIds.has(segment.id)) continue;
+    const raw = poolsById.get(segment.id);
+    if (!raw) continue;
+    const effective = effectivePoolOf(
+      raw,
+      resolveSeasonRule(rules, segment.competition),
+      playableBySegment.get(segment.id) ?? 0
+    );
+    for (const match of matchesBySegment.get(segment.id) ?? []) {
+      if (isMovableSeasonMatch(segment, match, effective)) movable.add(match.id);
+    }
+  }
+  return movable;
+}
+
 /** 随机提议一个移动；本期只有段内 reslot。原地踏步返回 null（不算一步）。 */
 function proposeSeasonMove(
   target: { matchId: number; segmentId: number },
@@ -1452,12 +1503,41 @@ export class SeasonPinConflictError extends Error {
 }
 
 /**
+ * 剔除失效钉子（求解前 / 写钉子前共用）：
+ *   - 段不存在 / 已公布 / 不在本次范围；
+ *   - 场次不存在 / 段不符 / 已开赛（非 pending）/ 已越窗改期。
+ * 同一场次只保留排序后的第一颗（与旧求解器行为一致）。返回顺序按 matchId 升序。
+ */
+export function normalizeSeasonPins(
+  data: SeasonData,
+  pins: SeasonPin[],
+  scopeIds?: ReadonlySet<number>
+): SeasonPin[] {
+  const segmentsById = new Map(data.segments.map((s) => [s.id, s]));
+  const matchesById = new Map(data.matches.map((m) => [m.id, m]));
+  const seen = new Set<number>();
+  const out: SeasonPin[] = [];
+  for (const p of [...pins].sort((a, b) => a.matchId - b.matchId)) {
+    if (seen.has(p.matchId)) continue;
+    const segment = segmentsById.get(p.segmentId);
+    const match = matchesById.get(p.matchId);
+    if (!segment || segment.lockedAt != null) continue;
+    if (scopeIds != null && !scopeIds.has(segment.id)) continue;
+    if (!match || match.segmentId !== p.segmentId || match.status !== "pending" || match.override)
+      continue;
+    seen.add(p.matchId);
+    out.push(p);
+  }
+  return out;
+}
+
+/**
  * 钉子静态检查（求解前 / 写钉子前）：
  *   - pool：钉子时刻不在该段「有效池」里（末轮同开的段只留折叠后的那一档）；
  *   - capacity：钉子档位上的不动场 + 全部钉子超过档位容量；
- *   - gap：钉子和不动场 / 其他钉子同队间隔不足 minGapHours（两连主按规则豁免）。
- * 可动场由求解器让位，不参与检查；调用方要先剔除失效钉子（段不在范围/已公布、
- * 场次不存在/已开赛/越窗改期、段不符）。
+ *   - gap：钉子和不动场 / 其他钉子同队间隔不足 minGapHours。
+ * 可动场由求解器让位，不参与检查；调用方要先用 normalizeSeasonPins 剔除失效钉子
+ * （段不在范围/已公布、场次不存在/已开赛/越窗改期、段不符）。
  */
 export function validateSeasonPins(
   data: SeasonData,
@@ -1508,7 +1588,7 @@ export function validateSeasonPins(
   for (const p of sortedPins) bump(p.segmentId, p.day, p.time);
 
   // 同队时间轴：不动场 + 钉子（钉住场的 week 取自所属段）
-  type GapEntry = { matchId: number; at: number; wasHome: boolean };
+  type GapEntry = { matchId: number; at: number };
   const byTeam = new Map<number, GapEntry[]>();
   const addTeams = (
     matchId: number,
@@ -1516,13 +1596,10 @@ export function validateSeasonPins(
     homeTeamId: number | null,
     awayTeamId: number | null
   ) => {
-    for (const [team, wasHome] of [
-      [homeTeamId, true],
-      [awayTeamId, false],
-    ] as const) {
+    for (const team of [homeTeamId, awayTeamId]) {
       if (team == null) continue;
       const list = byTeam.get(team);
-      const entry = { matchId, at, wasHome };
+      const entry = { matchId, at };
       if (list) list.push(entry);
       else byTeam.set(team, [entry]);
     }
@@ -1597,16 +1674,12 @@ export function validateSeasonPins(
     } catch {
       continue;
     }
-    for (const [team, wasHome] of [
-      [match.homeTeamId, true],
-      [match.awayTeamId, false],
-    ] as const) {
+    for (const team of [match.homeTeamId, match.awayTeamId]) {
       if (team == null) continue;
       for (const other of byTeam.get(team) ?? []) {
         if (other.matchId === pin.matchId) continue;
         const gap = Math.abs(at - other.at);
         if (gap >= rule.minGapHours) continue;
-        if (rule.consecutiveHomeExempt && wasHome && other.wasHome) continue;
         push({
           aMatchId: pin.matchId,
           bMatchId: other.matchId,
@@ -1661,24 +1734,10 @@ export async function scheduleSeason(
   );
 
   // 钉子：测试可从 opts 注入；生产一律读库（R24，请求体不参与）。
-  // 失效钉子直接忽略：段不在本范围 / 段已公布 / 场次不存在 / 段不符 / 已开赛 / 越窗改期。
+  // 失效钉子统一由 normalizeSeasonPins 忽略，写钉子接口也用同一套口径。
+  const pins = normalizeSeasonPins(data, opts.pins ?? (await listSeasonPins(db, seasonId)), scopeIds);
   const segmentsById = new Map(data.segments.map((s) => [s.id, s]));
   const matchesById = new Map(data.matches.map((m) => [m.id, m]));
-  const pins: SeasonPin[] = [];
-  {
-    const seen = new Set<number>();
-    for (const p of [...(opts.pins ?? (await listSeasonPins(db, seasonId)))].sort(
-      (a, b) => a.matchId - b.matchId
-    )) {
-      if (seen.has(p.matchId)) continue;
-      const seg = segmentsById.get(p.segmentId);
-      const m = matchesById.get(p.matchId);
-      if (!seg || seg.lockedAt != null || !scopeIds.has(seg.id)) continue;
-      if (!m || m.segmentId !== p.segmentId || m.status !== "pending" || m.override) continue;
-      seen.add(p.matchId);
-      pins.push(p);
-    }
-  }
   const pinByMatch = new Map(pins.map((p) => [p.matchId, p]));
   const pinPlacements: SeasonPlacement[] = [];
   for (const p of pins) {
@@ -1729,10 +1788,7 @@ export async function scheduleSeason(
       continue;
     }
     for (const m of segMatches) {
-      if (m.homeTeamId == null || m.awayTeamId == null) continue;
-      if (m.status !== "pending") continue; // 已开赛/已完赛：保持现状
-      if (m.override && m.kickoffTime != null) continue; // 越窗改期：保留人工决定
-      movable.set(m.id, m);
+      if (isMovableSeasonMatch(seg, m, eff)) movable.set(m.id, m);
     }
   }
 

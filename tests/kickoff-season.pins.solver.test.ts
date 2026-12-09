@@ -2,7 +2,7 @@
 // 钉子只改「哪一天哪一档」，不改窗口归属；求解器把它当不动场写进 fixed，
 // 不进 assignments / state，局部搜索碰不到它。求解前按「有效档位池」校验：
 // 末轮折叠后没有这一档 = pool，钉子超出档位容量 = capacity，与不动场/其他钉子
-// 的同队间隔不足 = gap（两连主豁免照旧）。冲突以 SeasonPinConflictError 拒绝
+// 的同队间隔不足 = gap（48h 硬线不因连续主场豁免）。冲突以 SeasonPinConflictError 拒绝
 // （路由层映射成 409 钉子冲突）。
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
@@ -126,6 +126,7 @@ describe("scheduleSeason 尊重排期钉子", () => {
     expect(r.candidates).toHaveLength(3);
     for (const c of r.candidates) {
       expect(c.pinnedMatchIds).toEqual([9001]);
+      expect(c.metrics.hard).toBe(0);
       expect(c.assignments.some((a) => a.matchId === 9001)).toBe(false);
       expect(pinnedPlacement(c.fixed, 9001)).toMatchObject({
         matchId: 9001,
@@ -234,16 +235,26 @@ describe("scheduleSeason 尊重排期钉子", () => {
     ]);
   });
 
-  it("两连主豁免：上一场和本场都是该队主场时不报 gap", async () => {
+  it("连续主场不再是间隔豁免：上一场和本场都是主场也报 gap", async () => {
     const { db, sqlite } = solverEnv();
     // 9001 主客互换，让蓝队(2) 在 9001 和 9003 都是主场
     sqlite.prepare("UPDATE match SET home_entry_id = 902, away_entry_id = 901 WHERE id = 9001").run();
     finishMatch(sqlite, 9001, 7, "18:00");
-    const r = await scheduleSeason(db, 1, { ...OPTS, pins: [pin(9003, 202, 7, "23:59")] });
-    for (const c of r.candidates) expect(c.pinnedMatchIds).toEqual([9003]);
+    await expectPinConflict(scheduleSeason(db, 1, { ...OPTS, pins: [pin(9003, 202, 7, "23:59")] }), [
+      {
+        aMatchId: 9003,
+        bMatchId: 9001,
+        segmentId: 202,
+        day: 7,
+        time: "23:59",
+        reason: "gap",
+        teamId: 2,
+        message: "队伍 2 间隔 6.0h < 48h",
+      },
+    ]);
   });
 
-  it("两连主豁免被 season_rule 关掉时，同一个两连主夹具就报 gap", async () => {
+  it("同一个两连主夹具在规则关闭豁免时同样报 gap：豁免开关已无实际作用", async () => {
     const { db, sqlite } = solverEnv();
     sqlite.prepare("UPDATE match SET home_entry_id = 902, away_entry_id = 901 WHERE id = 9001").run();
     finishMatch(sqlite, 9001, 7, "18:00");

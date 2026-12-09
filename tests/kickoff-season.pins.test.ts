@@ -107,7 +107,7 @@ function pinsEnv() {
   insertMatch.run(106, 1, 3, 901, 904, "pending", 5, 6, "20:00", 1, "转播");
   insertMatch.run(107, 1, 4, null, null, "pending", null, null, null, 0, null);
   // 108/109 与 101 同轮（段 201），用来测「同档容量够」与「同队间隔不足」。
-  // 109 让队伍 1 打客场：101/109 都是队伍 1 的主场就命中连续主场豁免，测不出间隔冲突。
+  // 109 让队伍 1 打客场：与 101 主客场不同，不依赖任何连续主场口径。
   insertMatch.run(108, 1, 2, 903, 904, "pending", null, null, null, 0, null);
   insertMatch.run(109, 1, 2, 904, 901, "pending", null, null, null, 0, null);
 
@@ -364,6 +364,90 @@ describe("赛季排期钉子", () => {
       },
     ]);
     expect(pinCount(sqlite)).toBe(0);
+  });
+
+  it("库里的失效钉子不挡修复：已开打场次的旧钉子不计容量", async () => {
+    const { env, sqlite } = pinsEnv();
+    sqlite
+      .prepare(
+        `INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time, note, created_by)
+         VALUES (1, 105, 201, 7, '23:59', NULL, 1)`
+      )
+      .run();
+
+    const res = await putPin(env, 101, { segmentId: 201, day: 7, time: "23:59" });
+    expect(res.status).toBe(200);
+    expect(pinCount(sqlite)).toBe(2);
+  });
+
+  it("已公布段的旧钉子不算间隔：PUT 只按有效钉子校验", async () => {
+    const { env, sqlite } = pinsEnv();
+    // 202 在夹具里已公布；旧钉子是公布前留下的，写入后不再参与校验。
+    sqlite
+      .prepare(
+        `INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time, note, created_by)
+         VALUES (1, 102, 202, 2, '18:00', NULL, 1)`
+      )
+      .run();
+
+    const res = await putPin(env, 103, { segmentId: 203, day: 2, time: "23:59" });
+    expect(res.status).toBe(200);
+  });
+
+  it("无双方球队的固定场也算容量：PUT 与 preview 同口径", async () => {
+    const { env, sqlite } = pinsEnv();
+    // 110 有轮次映射和真实时刻，但没定双方球队：求解器不会让它让位，固定占住 23:59 这一档。
+    sqlite
+      .prepare(
+        `INSERT INTO match
+           (id, stage_id, round, slot, home_entry_id, away_entry_id, status,
+            kickoff_week, kickoff_day, kickoff_time, kickoff_override, kickoff_reason)
+         VALUES (110, 131, 1, 5, NULL, NULL, 'pending', 1, 7, '23:59', 0, NULL)`
+      )
+      .run();
+
+    const res = await putPin(env, 101, { segmentId: 201, day: 7, time: "23:59" });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { message: string; conflicts: ConflictDto[] };
+    expect(body.message).toBe("钉子冲突");
+    expect(body.conflicts).toEqual([
+      {
+        aMatchId: 101,
+        bMatchId: null,
+        segmentId: 201,
+        day: 7,
+        time: "23:59",
+        reason: "capacity",
+        message: "第 7 天 23:59 档超出容量 2/1",
+      },
+    ]);
+    expect(pinCount(sqlite)).toBe(0);
+
+    // 同一颗钉子直接落库后，preview 也必须回 409：写入校验和求解校验口径一致。
+    sqlite
+      .prepare(
+        `INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time, note, created_by)
+         VALUES (1, 101, 201, 7, '23:59', NULL, 1)`
+      )
+      .run();
+    const preview = await call(env, "/api/admin/seasons/1/schedule/preview", {
+      method: "POST",
+      body: JSON.stringify({ segmentIds: [201] }),
+    });
+    expect(preview.status).toBe(409);
+    const previewBody = (await preview.json()) as { message: string; conflicts: ConflictDto[] };
+    expect(previewBody.message).toBe("钉子冲突");
+    expect(previewBody.conflicts).toEqual([
+      {
+        aMatchId: 101,
+        bMatchId: null,
+        segmentId: 201,
+        day: 7,
+        time: "23:59",
+        reason: "capacity",
+        message: "第 7 天 23:59 档超出容量 2/1",
+      },
+    ]);
   });
 
   it("末轮同开：原始池里有、折叠后没有的档位 409 pool；折叠档位 200", async () => {

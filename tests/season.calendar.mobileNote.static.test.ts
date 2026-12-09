@@ -18,7 +18,7 @@ const mocks: Array<[string, string]> = hasMockups
   ? MOCKUP_FILES.map((file) => [file, readFileSync(file, "utf8")])
   : [];
 
-describe.skipIf(!hasMockups)("赛历移动端只读说明 + 球场口径（P0-5）", () => {
+describe("赛历移动端只读说明 + 球场口径（P0-5）", () => {
   it("说明元素常驻 DOM、文案固定；显隐只由 CSS 控制，不放 matchMedia 开关", () => {
     expect(view).toContain('className="cal-mobile-note"');
     expect(view).toContain("移动端仅查看，编辑请用桌面端");
@@ -44,7 +44,7 @@ describe.skipIf(!hasMockups)("赛历移动端只读说明 + 球场口径（P0-5�
     expect(styles.slice(print)).toContain("body:has(.cal-view) .cal-mobile-note,");
   });
 
-  it("mockup 球场口径：不写死假球场名、无 venue 渲染、详情表头 = 场次/主队/客队/开球档位/状态", () => {
+  it.skipIf(!hasMockups)("mockup 球场口径：不写死假球场名、无 venue 渲染、详情表头 = 场次/主队/客队/开球档位/状态", () => {
     const fakes = [
       "老特拉福德", "安菲尔德", "酋长球场", "伊蒂哈德", "斯坦福桥", "热刺球场",
       "托特纳姆热刺球场", "温布利", "埃兰路", "圣玛丽球场", "王权球场", "波特曼路",
