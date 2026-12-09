@@ -6331,6 +6331,39 @@ button.add-stage {
   font-size: 12px;
 }
 .season-rule-impact p { margin: 2px 0; }
+/* 试算表：四列定宽紧凑表，375px 窄栏下（抽屉内宽约 339px）仍不折行、不横滚 */
+.season-rule-impact-table {
+  width: 100%;
+  margin-top: 6px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 11px;
+}
+.season-rule-impact-table th,
+.season-rule-impact-table td {
+  padding: 2px 4px;
+  text-align: right;
+  white-space: nowrap;
+}
+.season-rule-impact-table th:first-child,
+.season-rule-impact-table td:first-child { text-align: left; }
+.season-rule-impact-table thead th {
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-weight: 600;
+}
+.season-rule-impact-table tbody tr.is-zero { color: var(--muted); opacity: 0.7; }
+.season-rule-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  color: var(--pitch-800);
+  font-size: 11px;
+  font-weight: 600;
+}
+.season-rule-row.is-invalid { border-color: var(--hard); }
 .season-rule-error { margin: 0; color: var(--hard); font-size: 12px; line-height: 1.5; }
 
 @media (max-width: 820px) {

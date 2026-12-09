@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { RuleImpactDto, SeasonRuleDto } from "./data";
+import type { RuleImpactCounts, RuleImpactDto, SeasonRuleDto } from "./data";
 
 type RuleCompetition = SeasonRuleDto["competition"];
 
@@ -12,6 +12,8 @@ type SeasonRulesDrawerProps = {
   onClose: () => void;
   onPreview: (rules: SeasonRuleDto[]) => void;
   onSave: (rules: SeasonRuleDto[]) => void;
+  /** 任一字段被改动后调用：hook 侧清掉旧的试算结果，避免表格展示过期数字 */
+  onClearImpact: () => void;
 };
 
 /** 与 worker/lib/kickoffSeason.ts 的 DEFAULT_SEASON_RULE 同值；all 行缺失时兜底 */
@@ -55,6 +57,72 @@ function sameRuleValues(a: SeasonRuleDto, b: SeasonRuleDto): boolean {
   );
 }
 
+/** 试算表的范围短名（窄栏里四个字也放得下，不折行） */
+const IMPACT_LABELS: Record<RuleCompetition, string> = {
+  all: "全部赛事",
+  top: "顶级",
+  sub: "次级",
+  cup: "杯赛",
+};
+
+const ZERO_COUNTS: RuleImpactCounts = { hard: 0, soft: 0, report: 0 };
+
+type OrderIssue = { competitions: RuleCompetition[]; message: string };
+
+/** 每行都要 最短 ≤ 软提醒 ≤ 报告；否则保存后体检口径会自相矛盾，先在前端挡掉 */
+function orderIssueOf(rows: SeasonRuleDto[]): OrderIssue | null {
+  const competitions: RuleCompetition[] = [];
+  let message = "";
+  for (const { key, label } of ROWS) {
+    const row = rows.find((r) => r.competition === key);
+    if (!row) continue;
+    if (row.minGapHours <= row.softGapHours && row.softGapHours <= row.reportGapHours) continue;
+    competitions.push(key);
+    if (!message) message = `「${label}」需满足 最短 ≤ 软提醒 ≤ 报告`;
+  }
+  return competitions.length > 0 ? { competitions, message } : null;
+}
+
+/** byCompetition 只回非零桶；这里固定四行，缺失桶按 0 展示并置灰（旧后端也能看） */
+function ImpactTable({ impact }: { impact: RuleImpactDto }) {
+  const rows = ROWS.map(({ key }) => {
+    const bucket = impact.byCompetition.find((item) => item.competition === key);
+    const before = bucket?.before ?? ZERO_COUNTS;
+    const after = bucket?.after ?? ZERO_COUNTS;
+    const zero =
+      before.hard + before.soft + before.report + after.hard + after.soft + after.report === 0;
+    return { key, before, after, zero };
+  });
+  return (
+    <table className="season-rule-impact-table">
+      <thead>
+        <tr>
+          <th>范围</th>
+          <th>硬</th>
+          <th>软</th>
+          <th>报告</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(({ key, before, after, zero }) => (
+          <tr key={key} className={zero ? "is-zero" : undefined}>
+            <th scope="row">{IMPACT_LABELS[key]}</th>
+            <td>
+              {before.hard} → {after.hard}
+            </td>
+            <td>
+              {before.soft} → {after.soft}
+            </td>
+            <td>
+              {before.report} → {after.report}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 export function SeasonRulesDrawer({
   open,
   rules,
@@ -64,18 +132,24 @@ export function SeasonRulesDrawer({
   onClose,
   onPreview,
   onSave,
+  onClearImpact,
 }: SeasonRulesDrawerProps) {
   const [rows, setRows] = useState<SeasonRuleDto[]>(() => ruleRows(rules));
+  const [orderIssue, setOrderIssue] = useState<OrderIssue | null>(null);
 
   // 每次打开/总览刷新都按服务端四行重建；编辑中 rows 变但不碰 rules，不会被重置
   useEffect(() => {
     if (!open) return;
     setRows(ruleRows(rules));
+    setOrderIssue(null);
   }, [open, rules]);
 
   if (!open) return null;
 
   const patchRow = (competition: RuleCompetition, patch: Partial<SeasonRuleDto>) => {
+    // 数字一改，上一次试算就不作数了：清掉旧表格，避免用户对着过期结果点保存
+    onClearImpact();
+    setOrderIssue(null);
     setRows((prev) => {
       const prevAll = prev.find((r) => r.competition === "all");
       return prev.map((row) => {
@@ -97,6 +171,15 @@ export function SeasonRulesDrawer({
     patchRow(competition, { [field]: value });
   };
 
+  /** 试算/保存前的客户端校验：有非法行就不发请求，错误留在行内 */
+  const guardOrder = (): boolean => {
+    const issue = orderIssueOf(rows);
+    setOrderIssue(issue);
+    return issue === null;
+  };
+
+  const allRow = rows.find((r) => r.competition === "all") ?? null;
+
   return (
     <aside className="season-rule-drawer" aria-label="赛季规则">
       <div className="season-rule-head">
@@ -112,9 +195,14 @@ export function SeasonRulesDrawer({
       <div className="season-rule-rows">
         {ROWS.map(({ key, label, hint }) => {
           const row = rows.find((r) => r.competition === key) ?? { competition: key, ...DEFAULT_RULE };
+          const overridden = key !== "all" && allRow != null && !sameRuleValues(row, allRow);
+          const invalid = orderIssue?.competitions.includes(key) ?? false;
           return (
-            <fieldset className="season-rule-row" key={key}>
-              <legend>{label}</legend>
+            <fieldset className={`season-rule-row${invalid ? " is-invalid" : ""}`} key={key}>
+              <legend>
+                {label}
+                {overridden && <span className="season-rule-badge">覆盖全部赛事</span>}
+              </legend>
               {hint && <p className="muted">{hint}</p>}
               <label>
                 最短间隔（小时）
@@ -170,16 +258,31 @@ export function SeasonRulesDrawer({
                 />
                 末轮同时开球
               </label>
+              {invalid && <p className="season-rule-error">「{label}」需满足 最短 ≤ 软提醒 ≤ 报告</p>}
             </fieldset>
           );
         })}
       </div>
 
       <div className="season-rule-actions">
-        <button type="button" className="btn" disabled={busy} onClick={() => onPreview(rows)}>
+        <button
+          type="button"
+          className="btn"
+          disabled={busy}
+          onClick={() => {
+            if (guardOrder()) onPreview(rows);
+          }}
+        >
           试算影响
         </button>
-        <button type="button" className="btn primary" disabled={busy} onClick={() => onSave(rows)}>
+        <button
+          type="button"
+          className="btn primary"
+          disabled={busy}
+          onClick={() => {
+            if (guardOrder()) onSave(rows);
+          }}
+        >
           保存规则
         </button>
       </div>
@@ -195,9 +298,10 @@ export function SeasonRulesDrawer({
           <p>
             报告 {impact.before.report} → {impact.after.report}
           </p>
+          <ImpactTable impact={impact} />
         </div>
       )}
-      {message && <p className="season-rule-error">{message}</p>}
+      {(orderIssue || message) && <p className="season-rule-error">{orderIssue?.message ?? message}</p>}
     </aside>
   );
 }

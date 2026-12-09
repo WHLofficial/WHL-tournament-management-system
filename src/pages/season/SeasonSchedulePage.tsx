@@ -467,6 +467,7 @@ export function SeasonSchedulePage() {
         onClose={() => setRulesOpen(false)}
         onPreview={(next) => void previewRules(next)}
         onSave={(next) => void saveRules(next)}
+        onClearImpact={clearRuleImpact}
       />
 
       <div className={`season-toast${toast ? " show" : ""}`} role="status">

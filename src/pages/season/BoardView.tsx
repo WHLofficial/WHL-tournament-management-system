@@ -681,22 +681,28 @@ export function BoardInspector({
                       {p.override ? <span className="sb-tag hard">改期</span> : <span className="sb-tag ok">已定</span>}
                       {(() => {
                         const pin = pins.find((item) => item.matchId === p.matchId) ?? null;
-                        return pin ? (
-                          <>
-                            <span className="sb-tag pin" title={pinTitle(pin)}>
-                              已钉住
-                            </span>
-                            <button
-                              type="button"
-                              className="sb-link-btn sb-pin-btn"
-                              disabled={locked || busy}
-                              title={locked ? "该轮次安排已公布，不能取消钉子" : pinTitle(pin)}
-                              onClick={() => onUnpin(p.matchId)}
-                            >
-                              取消钉住
-                            </button>
-                          </>
-                        ) : (
+                        // 改期落位按窗口归队，钉子不生效（求解时 override 场次不参与钉子）
+                        if (pin) {
+                          return (
+                            <>
+                              <span className="sb-tag pin" title={pinTitle(pin)}>
+                                {p.override ? "钉子未生效" : "已钉住"}
+                              </span>
+                              <button
+                                type="button"
+                                className="sb-link-btn sb-pin-btn"
+                                disabled={locked || busy}
+                                title={locked ? "该轮次安排已公布，不能取消钉子" : pinTitle(pin)}
+                                onClick={() => onUnpin(p.matchId)}
+                              >
+                                取消钉住
+                              </button>
+                            </>
+                          );
+                        }
+                        // 改期场次不能钉住：后端按窗口落位，钉子没有意义
+                        if (p.override) return <span className="sb-tag">改期不可钉</span>;
+                        return (
                           <button
                             type="button"
                             className="sb-link-btn sb-pin-btn"
@@ -708,15 +714,17 @@ export function BoardInspector({
                           </button>
                         );
                       })()}
-                      {/* 解释（P2）：按当前落位问「会撞什么」；段未知的烂账行置灰（R59） */}
+                      {/* 解释（P2）：按当前落位问「会撞什么」；段未知的烂账行置灰（R59），改期场次按窗口归队不支持 */}
                       <button
                         type="button"
                         className="sb-link-btn sb-explain-btn"
-                        disabled={busy || p.segmentId == null}
+                        disabled={busy || p.segmentId == null || p.override}
                         title={
-                          p.segmentId == null
-                            ? "这场没有有效落点，没法解释"
-                            : "按当前落位重排这一场，看会撞什么（不会改排期）"
+                          p.override
+                            ? "改期场次按窗口落位解释，暂不支持"
+                            : p.segmentId == null
+                              ? "这场没有有效落点，没法解释"
+                              : "按当前落位重排这一场，看会撞什么（不会改排期）"
                         }
                         onClick={() => onExplain(p.matchId)}
                       >
@@ -1114,6 +1122,9 @@ export function ProposalSheet({
                     <li>
                       seed {cand.seed} · {cand.steps} 步
                     </li>
+                    {cand.pinnedMatchIds && cand.pinnedMatchIds.length > 0 && (
+                      <li>已钉 {cand.pinnedMatchIds.length} 场</li>
+                    )}
                     {cand.unplacedMatchIds.length > 0 && <li>还有 {cand.unplacedMatchIds.length} 场没落档</li>}
                     {cand.metrics.hard > 0 && <li>先处理必须解决的时间冲突</li>}
                   </ul>

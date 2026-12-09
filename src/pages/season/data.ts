@@ -3,7 +3,7 @@
 // preview / commit / publish / restore 操作，以及赛季级 useSeasonSchedule hook。
 // 页面（SeasonSchedulePage）与赛历/宽屏两个视图都从这里拿数据。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../../api";
+import { ApiError, api } from "../../api";
 
 // —— 后端 DTO（worker/routes/admin/kickoffSeason.ts 的响应形状）——
 
@@ -171,6 +171,8 @@ export type CandidateDto = {
   steps: number;
   metrics: CandidateMetrics;
   violations: SeasonViolationDto[];
+  /** 该候选自己的钉子数（后端求解时按钉子固定）；旧后端没有这个键，展示按 0 */
+  pinnedMatchIds?: number[];
   /** 该候选自己还没落档的场次；结果级 unplacedMatchIds 是三套并集，不能拿来判断单套 */
   unplacedMatchIds: number[];
   hash: string;
@@ -413,6 +415,18 @@ export function segmentRoundDisplay(
 }
 
 /**
+ * 钉子 409 的提示文案：服务端把第一条具体冲突放在 Error 的 conflicts[] 里，
+ * 只显示「钉子冲突」用户不知道是哪一档，拼上冲突原因才可指导修改（F4b）。
+ */
+function pinErrorMessage(e: unknown): string {
+  const base = e instanceof Error ? e.message : "操作失败";
+  if (!(e instanceof ApiError) || !Array.isArray(e.conflicts)) return base;
+  const first = e.conflicts[0] as { message?: unknown } | undefined;
+  const detail = typeof first?.message === "string" ? first.message : "";
+  return detail ? `${base}：${detail}` : base;
+}
+
+/**
  * 赛季排期总览 hook：GET /api/admin/seasons/:id/schedule + 四个写操作。
  * seasonId 来自路由参数（不再走 /windows 反查）；沿用 seasonIdRef 防旧响应覆盖新总览。
  */
@@ -486,7 +500,7 @@ export function useSeasonSchedule(seasonId: number) {
         setMsg(note);
         return true;
       } catch (e) {
-        setMsg(e instanceof Error ? e.message : "操作失败");
+        setMsg(pinErrorMessage(e));
         return false;
       } finally {
         setBusy(false);

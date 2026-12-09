@@ -9,6 +9,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
+import { ApiError } from "../src/api";
 import type { OverviewDto } from "../src/pages/season/data";
 
 const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }));
@@ -26,8 +27,8 @@ let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 /** 钉住状态：PUT 后置 true、DELETE 后置 false；GET 总览按它回 pins */
 let hasPin = false;
-/** 模拟后端 409：PUT 直接抛服务端文案 */
-let putFails = false;
+/** 模拟后端拒绝：409 直接抛（带 conflicts 时走 ApiError） */
+let putError: Error | null = null;
 /** 当前钉子的落点（默认钉 9001/201；锁定段用例改钉 9004/214） */
 let pinMatchId = 9001;
 let pinSegmentId = 201;
@@ -151,6 +152,24 @@ function overviewFixture(): OverviewDto {
         scheduledCount: 1,
         playableCount: 1,
       },
+      {
+        // 改期落位（override=true）：不能钉住、解释也不支持
+        id: 215,
+        tournamentId: 14,
+        tournamentName: "S9 | 冠军杯",
+        competition: "cup",
+        stream: "group",
+        round: 4,
+        leg: null,
+        week: 9,
+        dayStart: 2,
+        dayEnd: 3,
+        lockedAt: null,
+        hasOverride: true,
+        matchCount: 1,
+        scheduledCount: 1,
+        playableCount: 1,
+      },
     ],
     placements: [
       { matchId: 9001, segmentId: 201, week: 1, day: 2, time: "18:00", override: false, reason: null, homeTeamName: "红一", awayTeamName: "蓝二" },
@@ -159,6 +178,7 @@ function overviewFixture(): OverviewDto {
       { matchId: 9004, segmentId: 214, week: 8, day: 2, time: "18:00", override: false, reason: null, homeTeamName: "红七", awayTeamName: "蓝八" },
       { matchId: 9005, segmentId: 212, week: 2, day: 2, time: "21:00", override: false, reason: null, homeTeamName: "红九", awayTeamName: "蓝十" },
       { matchId: 9006, segmentId: 213, week: 3, day: 2, time: "18:00", override: false, reason: null, homeTeamName: "红甲", awayTeamName: "蓝乙" },
+      { matchId: 9007, segmentId: 215, week: 9, day: 2, time: "18:00", override: true, reason: "国家队比赛日改期", homeTeamName: "红丙", awayTeamName: "蓝丁" },
     ],
     unmatchedMatchIds: [],
     savedSegmentIds: [],
@@ -187,6 +207,26 @@ function overviewFixture(): OverviewDto {
           },
         ]
       : [],
+  };
+}
+
+/** 排法预览：A 有钉子、B 空数组、C 缺键（旧连接器），只验证备注文案 */
+function previewFixture() {
+  const metrics = { hard: 0, soft: 0, report: 0, minGapHours: 48, lateRatio: 0.5, maxConsecutiveLoad: 2 };
+  return {
+    ok: true,
+    seasonId: 1,
+    segmentIds: [201, 202, 211, 214, 215],
+    totalSegments: 7,
+    blockedSegmentIds: [],
+    unplayableMatchIds: [],
+    unplacedMatchIds: [],
+    fixed: [],
+    candidates: [
+      { key: "A", seed: 42, steps: 2000, metrics, violations: [], unplacedMatchIds: [], hash: "a".repeat(64), pinnedMatchIds: [9001, 9002] },
+      { key: "B", seed: 7961, steps: 2000, metrics, violations: [], unplacedMatchIds: [], hash: "b".repeat(64), pinnedMatchIds: [] },
+      { key: "C", seed: 15880, steps: 2000, metrics, violations: [], unplacedMatchIds: [], hash: "c".repeat(64) },
+    ],
   };
 }
 
@@ -261,6 +301,13 @@ function rowButton(matchId: number, label: string): HTMLButtonElement {
   return found;
 }
 
+/** 页面级按钮（顶栏），按文案定位 */
+function pageButton(label: string): HTMLButtonElement {
+  const found = [...host!.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === label);
+  if (!found) throw new Error(`页面上找不到按钮「${label}」`);
+  return found as HTMLButtonElement;
+}
+
 /** React 受控 input：绕过 value 的 patched setter，再派发 input 事件 */
 async function typeInput(el: HTMLInputElement, value: string): Promise<void> {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -284,7 +331,7 @@ async function selectOption(el: HTMLSelectElement, value: string): Promise<void>
 beforeEach(() => {
   apiCalls = [];
   hasPin = false;
-  putFails = false;
+  putError = null;
   pinMatchId = 9001;
   pinSegmentId = 201;
   pinDay = 2;
@@ -293,9 +340,10 @@ beforeEach(() => {
   apiMock.mockImplementation(async (path: string, opts?: ApiOpts) => {
     apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
     if (path === "/api/admin/seasons/1/schedule") return overviewFixture();
+    if (path === "/api/admin/seasons/1/schedule/preview" && opts?.method === "POST") return previewFixture();
     if (path === "/api/admin/seasons/1/schedule/pins/9001") {
       if (opts?.method === "PUT") {
-        if (putFails) throw new Error("该轮次安排已公布，不能钉住");
+        if (putError) throw putError;
         hasPin = true;
         return {
           pin: { matchId: 9001, segmentId: 201, day: 3, time: "19:30", note: null, createdBy: 1, createdAt: "2026-11-20T00:00:00Z" },
@@ -378,7 +426,7 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
   });
 
   it("PUT 409：弹层保持打开，并在弹层内显示服务端文案", async () => {
-    putFails = true;
+    putError = new Error("该轮次安排已公布，不能钉住");
     await mountPage();
     await click(host!.querySelector('[data-seg="201"]')!);
     await click(rowButton(9001, "钉住"));
@@ -492,5 +540,64 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     await selectOption(daySelect, "2");
     expect(timeSelect.value).toBe("");
     expect(saveButton().disabled).toBe(true);
+  });
+
+  it("改期行：不出现「钉住」按钮，显示「改期不可钉」，解释按钮置灰并带说明", async () => {
+    await mountPage();
+    await click(host!.querySelector('[data-seg="215"]')!);
+
+    const row = rowOf(9007);
+    expect(row.textContent).toContain("改期不可钉");
+    expect(
+      [...row.querySelectorAll("button")].some((b) => (b.textContent ?? "").trim() === "钉住"),
+    ).toBe(false);
+    const explain = rowButton(9007, "解释");
+    expect(explain.disabled).toBe(true);
+    expect(explain.getAttribute("title")).toBe("改期场次按窗口落位解释，暂不支持");
+  });
+
+  it("改期行已有钉子：徽标改成「钉子未生效」，「取消钉住」仍可点", async () => {
+    hasPin = true;
+    pinMatchId = 9007;
+    pinSegmentId = 215;
+    await mountPage();
+    await click(host!.querySelector('[data-seg="215"]')!);
+
+    const badge = rowOf(9007).querySelector(".sb-tag.pin")!;
+    expect(badge.textContent).toBe("钉子未生效");
+    expect(rowOf(9007).textContent).not.toContain("已钉住");
+    expect(rowButton(9007, "取消钉住").disabled).toBe(false);
+  });
+
+  it("PUT 409 带 conflicts：弹层与 toast 都追加第一条冲突原因", async () => {
+    putError = new ApiError("钉子冲突", 409, "pin_conflict", [
+      {
+        aMatchId: 9001,
+        bMatchId: 0,
+        segmentId: 201,
+        day: 2,
+        time: "18:00",
+        reason: "capacity",
+        message: "第 2 天 18:00 档超出容量 2/1",
+      },
+    ]);
+    await mountPage();
+    await click(host!.querySelector('[data-seg="201"]')!);
+    await click(rowButton(9001, "钉住"));
+    await click([...dialog()!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "保存钉子")!);
+
+    expect(dialog()!.textContent).toContain("钉子冲突：第 2 天 18:00 档超出容量 2/1");
+    expect(host!.querySelector(".season-toast")?.textContent).toContain("钉子冲突：第 2 天 18:00 档超出容量 2/1");
+  });
+
+  it("候选排法备注：「已钉 N 场」只出现在有钉子的候选上（缺键也当 0）", async () => {
+    await mountPage();
+    await click(pageButton("看看三套排法"));
+
+    const cards = [...host!.querySelectorAll(".sb-proposal")];
+    expect(cards).toHaveLength(3);
+    expect(cards[0].textContent).toContain("已钉 2 场");
+    expect(cards[1].textContent).not.toContain("已钉");
+    expect(cards[2].textContent).not.toContain("已钉");
   });
 });
