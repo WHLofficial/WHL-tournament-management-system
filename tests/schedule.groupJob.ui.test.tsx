@@ -188,8 +188,8 @@ describe("ScheduleTab 小组赛异步任务结果", () => {
       kind: "generate_group",
       mode: "asymmetric",
       status: "done",
-      // 真实 loops=1 形状：没有 balanced 字段，warnings 为空
-      result: { created: 6, rounds: 3, skippedGroups: [], warnings: [] },
+      // 旧 runner 对 loops=1 也会写 balanced:false（无违例）；UI 不能仅凭它弹告警
+      result: { created: 6, rounds: 3, skippedGroups: [], warnings: [], balanced: false },
       error: null,
     });
     await runPolling();
