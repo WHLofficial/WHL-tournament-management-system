@@ -271,7 +271,7 @@ export function SeasonRulesDrawer({
                   disabled={busy}
                   onChange={(e) => patchRow(key, { consecutiveHomeExempt: e.target.checked })}
                 />
-                两连主只免 64h 软提醒
+                两连主只免软提醒
               </label>
               <label className="season-rule-check">
                 <input

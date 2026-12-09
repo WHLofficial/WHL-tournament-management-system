@@ -130,7 +130,7 @@ export async function clearSeasonPin(
 /**
  * 写钉子前的目标校验：场次存在、有窗口映射、段未公布、日期在窗口内、时刻在档位池里、
  * 场次可排。返回 null 表示可以写。状态码：目标不存在（场次 / 段 / 段号不符）404，
- * 段已公布 / 场次已开打 / 越窗改期 409，其余参数问题 400。
+ * 段已公布 / 场次已开打 / 已改期（override）409，其余参数问题 400。
  */
 export function pinTargetError(
   data: SeasonData,

@@ -383,7 +383,7 @@ describe("赛季排期钉子", () => {
 
     const preview = await call(env, "/api/admin/seasons/1/schedule/preview", {
       method: "POST",
-      body: JSON.stringify({ segmentIds: [201] }),
+      body: JSON.stringify({}),
     });
     expect(preview.status).toBe(200);
   });
@@ -406,7 +406,7 @@ describe("赛季排期钉子", () => {
 
     const preview = await call(env, "/api/admin/seasons/1/schedule/preview", {
       method: "POST",
-      body: JSON.stringify({ segmentIds: [203] }),
+      body: JSON.stringify({}),
     });
     expect(preview.status).toBe(200);
   });
