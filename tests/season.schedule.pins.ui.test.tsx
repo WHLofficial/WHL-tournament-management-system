@@ -2,8 +2,9 @@
 // 赛季排期 · 钉子（P2）：宽屏总览 inspector 每行「钉住 / 取消钉住」，
 // 弹层改 day/time（候选档位从该段池子来，没池子时回落 <input type="time">）。
 // 夹具刻意让 201 缺 pool 键（旧响应）、202 空池子、211 有池子、212 换日、
-// 213 池子只覆盖 day3、214 已公布；分别对应时间输入 / 按钮置灰 / 档位下拉 /
-// 换日重选 / 换日清空 / 锁定置灰。
+// 213 池子只覆盖 day3、214 已公布、215 已越窗改期（override）；分别对应
+// 时间输入 / 按钮置灰 / 档位下拉 / 换日重选 / 换日清空 / 锁定置灰 /
+// 不可钉且解释禁用。placement 9007 落在 215 上（override=true）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -563,9 +564,14 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     await mountPage();
     await click(host!.querySelector('[data-seg="215"]')!);
 
-    const badge = rowOf(9007).querySelector(".sb-tag.pin")!;
-    expect(badge.textContent).toBe("钉子未生效");
-    expect(rowOf(9007).textContent).not.toContain("已钉住");
+    const row = rowOf(9007);
+    const badge = [...row.querySelectorAll(".sb-tag")].find((b) => b.textContent === "钉子未生效")!;
+    expect(badge).toBeTruthy();
+    // 改期行的钉子不参与求解：用中性徽标 + 解释 title，不能伪装成已钉住
+    expect(badge.className).not.toContain("pin");
+    expect(badge.getAttribute("title")).toBe("该场次已越窗改期，钉子不参与求解");
+    expect(row.querySelector(".sb-tag.pin")).toBeNull();
+    expect(row.textContent).not.toContain("已钉住");
     expect(rowButton(9007, "取消钉住").disabled).toBe(false);
   });
 

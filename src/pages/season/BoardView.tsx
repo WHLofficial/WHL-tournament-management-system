@@ -685,7 +685,12 @@ export function BoardInspector({
                         if (pin) {
                           return (
                             <>
-                              <span className="sb-tag pin" title={pinTitle(pin)}>
+                              <span
+                                className={p.override ? "sb-tag" : "sb-tag pin"}
+                                title={
+                                  p.override ? "该场次已越窗改期，钉子不参与求解" : pinTitle(pin)
+                                }
+                              >
                                 {p.override ? "钉子未生效" : "已钉住"}
                               </span>
                               <button

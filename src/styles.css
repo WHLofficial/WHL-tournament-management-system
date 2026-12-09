@@ -6352,7 +6352,7 @@ button.add-stage {
   color: var(--muted);
   font-weight: 600;
 }
-.season-rule-impact-table tbody tr.is-zero { color: var(--muted); opacity: 0.7; }
+.season-rule-impact-table tbody tr.is-zero { color: var(--muted); }
 .season-rule-badge {
   display: inline-block;
   margin-left: 6px;

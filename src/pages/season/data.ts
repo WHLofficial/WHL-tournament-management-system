@@ -418,7 +418,7 @@ export function segmentRoundDisplay(
  * 钉子 409 的提示文案：服务端把第一条具体冲突放在 Error 的 conflicts[] 里，
  * 只显示「钉子冲突」用户不知道是哪一档，拼上冲突原因才可指导修改（F4b）。
  */
-function pinErrorMessage(e: unknown): string {
+export function pinErrorMessage(e: unknown): string {
   const base = e instanceof Error ? e.message : "操作失败";
   if (!(e instanceof ApiError) || !Array.isArray(e.conflicts)) return base;
   const first = e.conflicts[0] as { message?: unknown } | undefined;

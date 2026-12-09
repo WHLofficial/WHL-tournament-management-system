@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RuleImpactCounts, RuleImpactDto, SeasonRuleDto } from "./data";
 
 type RuleCompetition = SeasonRuleDto["competition"];
@@ -59,10 +59,15 @@ function sameRuleValues(a: SeasonRuleDto, b: SeasonRuleDto): boolean {
 
 /** 试算表的范围短名（窄栏里四个字也放得下，不折行） */
 const IMPACT_LABELS: Record<RuleCompetition, string> = {
-  all: "全部赛事",
+  all: "容量/未归类",
   top: "顶级",
   sub: "次级",
   cup: "杯赛",
+};
+
+/** all 是残差桶，不是总数：解释它装的是哪两类违规 */
+const IMPACT_TITLES: Partial<Record<RuleCompetition, string>> = {
+  all: "无赛事归属或档位容量类的违规",
 };
 
 const ZERO_COUNTS: RuleImpactCounts = { hard: 0, soft: 0, report: 0 };
@@ -83,10 +88,14 @@ function orderIssueOf(rows: SeasonRuleDto[]): OrderIssue | null {
   return competitions.length > 0 ? { competitions, message } : null;
 }
 
-/** byCompetition 只回非零桶；这里固定四行，缺失桶按 0 展示并置灰（旧后端也能看） */
+/**
+ * byCompetition 回 all + 每个有场次的赛事（可能缺桶，旧后端可能整个缺键）；
+ * all 是容量/未归类残差，不是总数。这里固定四行，缺失桶按 0 展示并置灰。
+ */
 function ImpactTable({ impact }: { impact: RuleImpactDto }) {
+  const buckets = Array.isArray(impact.byCompetition) ? impact.byCompetition : [];
   const rows = ROWS.map(({ key }) => {
-    const bucket = impact.byCompetition.find((item) => item.competition === key);
+    const bucket = buckets.find((item) => item.competition === key);
     const before = bucket?.before ?? ZERO_COUNTS;
     const after = bucket?.after ?? ZERO_COUNTS;
     const zero =
@@ -106,7 +115,9 @@ function ImpactTable({ impact }: { impact: RuleImpactDto }) {
       <tbody>
         {rows.map(({ key, before, after, zero }) => (
           <tr key={key} className={zero ? "is-zero" : undefined}>
-            <th scope="row">{IMPACT_LABELS[key]}</th>
+            <th scope="row" title={IMPACT_TITLES[key]}>
+              {IMPACT_LABELS[key]}
+            </th>
             <td>
               {before.hard} → {after.hard}
             </td>
@@ -136,31 +147,37 @@ export function SeasonRulesDrawer({
 }: SeasonRulesDrawerProps) {
   const [rows, setRows] = useState<SeasonRuleDto[]>(() => ruleRows(rules));
   const [orderIssue, setOrderIssue] = useState<OrderIssue | null>(null);
+  // 记录上次应用的服务端规则：用来区分「首次打开」与「打开期间总览刷新」
+  const serverRulesRef = useRef(rules);
 
   // 每次打开/总览刷新都按服务端四行重建；编辑中 rows 变但不碰 rules，不会被重置
   useEffect(() => {
     if (!open) return;
+    const serverRulesChanged = serverRulesRef.current !== rules;
+    serverRulesRef.current = rules;
     setRows(ruleRows(rules));
     setOrderIssue(null);
-  }, [open, rules]);
+    // 总览刷新后旧试算数字已不对应当前服务端规则，清掉避免误读
+    if (serverRulesChanged) onClearImpact();
+  }, [open, rules, onClearImpact]);
 
   if (!open) return null;
 
   const patchRow = (competition: RuleCompetition, patch: Partial<SeasonRuleDto>) => {
     // 数字一改，上一次试算就不作数了：清掉旧表格，避免用户对着过期结果点保存
     onClearImpact();
-    setOrderIssue(null);
-    setRows((prev) => {
-      const prevAll = prev.find((r) => r.competition === "all");
-      return prev.map((row) => {
-        if (row.competition === competition) return { ...row, ...patch };
-        // 改全局行时，仍与旧全局值一致的赛事行跟着走；单独改过的行保持独立
-        if (competition === "all" && prevAll && sameRuleValues(row, prevAll)) {
-          return { ...prevAll, ...patch, competition: row.competition };
-        }
-        return row;
-      });
+    const prevAll = rows.find((r) => r.competition === "all");
+    const nextRows = rows.map((row) => {
+      if (row.competition === competition) return { ...row, ...patch };
+      // 改全局行时，仍与旧全局值一致的赛事行跟着走；单独改过的行保持独立
+      if (competition === "all" && prevAll && sameRuleValues(row, prevAll)) {
+        return { ...prevAll, ...patch, competition: row.competition };
+      }
+      return row;
     });
+    setRows(nextRows);
+    // 已显示错误时按改后的行重算：仍非法的行继续标红，不因一次编辑闪没
+    setOrderIssue((prevIssue) => (prevIssue ? orderIssueOf(nextRows) : null));
   };
 
   const setGap = (competition: RuleCompetition, field: "minGapHours" | "softGapHours" | "reportGapHours", raw: string) => {
@@ -197,6 +214,7 @@ export function SeasonRulesDrawer({
           const row = rows.find((r) => r.competition === key) ?? { competition: key, ...DEFAULT_RULE };
           const overridden = key !== "all" && allRow != null && !sameRuleValues(row, allRow);
           const invalid = orderIssue?.competitions.includes(key) ?? false;
+          const errorId = `season-rule-error-${key}`;
           return (
             <fieldset className={`season-rule-row${invalid ? " is-invalid" : ""}`} key={key}>
               <legend>
@@ -213,6 +231,8 @@ export function SeasonRulesDrawer({
                   step={1}
                   value={row.minGapHours}
                   disabled={busy}
+                  aria-invalid={invalid ? "true" : undefined}
+                  aria-describedby={invalid ? errorId : undefined}
                   onChange={(e) => setGap(key, "minGapHours", e.target.value)}
                 />
               </label>
@@ -225,6 +245,8 @@ export function SeasonRulesDrawer({
                   step={1}
                   value={row.softGapHours}
                   disabled={busy}
+                  aria-invalid={invalid ? "true" : undefined}
+                  aria-describedby={invalid ? errorId : undefined}
                   onChange={(e) => setGap(key, "softGapHours", e.target.value)}
                 />
               </label>
@@ -237,6 +259,8 @@ export function SeasonRulesDrawer({
                   step={1}
                   value={row.reportGapHours}
                   disabled={busy}
+                  aria-invalid={invalid ? "true" : undefined}
+                  aria-describedby={invalid ? errorId : undefined}
                   onChange={(e) => setGap(key, "reportGapHours", e.target.value)}
                 />
               </label>
@@ -258,7 +282,11 @@ export function SeasonRulesDrawer({
                 />
                 末轮同时开球
               </label>
-              {invalid && <p className="season-rule-error">「{label}」需满足 最短 ≤ 软提醒 ≤ 报告</p>}
+              {invalid && (
+                <p className="season-rule-error" id={errorId}>
+                  「{label}」需满足 最短 ≤ 软提醒 ≤ 报告
+                </p>
+              )}
             </fieldset>
           );
         })}
@@ -301,7 +329,11 @@ export function SeasonRulesDrawer({
           <ImpactTable impact={impact} />
         </div>
       )}
-      {(orderIssue || message) && <p className="season-rule-error">{orderIssue?.message ?? message}</p>}
+      {(orderIssue || message) && (
+        <p className="season-rule-error" role="alert">
+          {orderIssue?.message ?? message}
+        </p>
+      )}
     </aside>
   );
 }

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, useCallback, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { readFileSync } from "node:fs";
 import { SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
+import { SeasonRulesDrawer } from "../src/pages/season/SeasonRulesDrawer";
 import type { OverviewDto, RuleImpactDto, SeasonRuleDto } from "../src/pages/season/data";
 
 const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }));
@@ -44,7 +45,17 @@ function overviewFixture(rules: SeasonRuleDto[] = [{ competition: "all", ...DEFA
   };
 }
 
-function impactFixture(byCompetition: RuleImpactDto["byCompetition"] = []): RuleImpactDto {
+/**
+ * 试算夹具：all 是残差桶（池容量 / 未归类），不是总数；
+ * top/sub/cup 三个赛事桶相加才等于上面的 totals（before 硬 2/软 1/报告 1）。
+ */
+function impactFixture(
+  byCompetition: RuleImpactDto["byCompetition"] = [
+    { competition: "all", before: { hard: 1, soft: 0, report: 0 }, after: { hard: 0, soft: 0, report: 0 } },
+    { competition: "top", before: { hard: 1, soft: 0, report: 0 }, after: { hard: 0, soft: 0, report: 0 } },
+    { competition: "sub", before: { hard: 0, soft: 1, report: 1 }, after: { hard: 0, soft: 1, report: 0 } },
+  ],
+): RuleImpactDto {
   return {
     before: { hard: 2, soft: 1, report: 1 },
     after: { hard: 0, soft: 1, report: 0 },
@@ -80,6 +91,42 @@ async function typeNumber(el: HTMLInputElement, value: string): Promise<void> {
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await flush();
+}
+
+/** 第 rowIndex 行（0=all，1=top…）的第 fieldIndex 个数字输入（0=最短，1=软提醒，2=报告） */
+function numberInput(rowIndex: number, fieldIndex: number): HTMLInputElement {
+  const row = host!.querySelectorAll(".season-rule-row")[rowIndex];
+  const input = row?.querySelectorAll<HTMLInputElement>('input[type="number"]')[fieldIndex];
+  if (!input) throw new Error(`找不到第 ${rowIndex} 行的第 ${fieldIndex} 个数字输入`);
+  return input;
+}
+
+type DrawerHarnessProps = {
+  rules: SeasonRuleDto[];
+  initialImpact: RuleImpactDto | null;
+  onClearImpact: () => void;
+};
+
+/** 直挂抽屉：impact 由外层 state 持有，用来验证 rules 变化时 onClearImpact 真的清掉表格 */
+function DrawerHarness({ rules, initialImpact, onClearImpact }: DrawerHarnessProps) {
+  const [impact, setImpact] = useState<RuleImpactDto | null>(initialImpact);
+  const clear = useCallback(() => {
+    setImpact(null);
+    onClearImpact();
+  }, [onClearImpact]);
+  return (
+    <SeasonRulesDrawer
+      open
+      rules={rules}
+      busy={false}
+      impact={impact}
+      message={null}
+      onClose={() => {}}
+      onPreview={() => {}}
+      onSave={() => {}}
+      onClearImpact={clear}
+    />
+  );
 }
 
 async function mountPage(): Promise<void> {
@@ -228,33 +275,61 @@ describe("赛季规则抽屉", () => {
     });
   });
 
-  it("试算结果按赛事范围分桶：四行 before → after，零行置灰", async () => {
-    installApiMock(undefined, {
-      before: { hard: 2, soft: 1, report: 1 },
-      after: { hard: 0, soft: 1, report: 0 },
-      delta: { hard: -2, soft: 0, report: -1 },
-      byCompetition: [
-        { competition: "all", before: { hard: 2, soft: 1, report: 1 }, after: { hard: 0, soft: 1, report: 0 } },
-        { competition: "top", before: { hard: 1, soft: 0, report: 0 }, after: { hard: 0, soft: 0, report: 0 } },
-        { competition: "sub", before: { hard: 1, soft: 1, report: 1 }, after: { hard: 0, soft: 1, report: 0 } },
-      ],
-    });
+  it("试算结果按赛事范围分桶：all 是容量/未归类残差，三赛事桶相加等于 totals", async () => {
+    installApiMock(undefined, impactFixture());
     await mountPage();
     await click(button("规则"));
     await click(button("试算影响"));
 
+    // totals 行不变：总数仍是 all + 各赛事桶的总和
+    expect(host!.textContent).toContain("硬冲突 2 → 0");
+    expect(host!.textContent).toContain("软提醒 1 → 1");
+    expect(host!.textContent).toContain("报告 1 → 0");
+
     const table = host!.querySelector(".season-rule-impact-table");
     expect(table).not.toBeNull();
     const rows = [...table!.querySelectorAll("tbody tr")];
-    // 后端只回非零桶；前端固定展示 all/top/sub/cup 四行，缺失桶按零
-    expect(rows.map((r) => r.querySelector("th")!.textContent)).toEqual(["全部赛事", "顶级", "次级", "杯赛"]);
+    // 后端返回 all + 每个有场次的赛事（缺失桶按零），不是只回非零桶
+    expect(rows.map((r) => r.querySelector("th")!.textContent)).toEqual([
+      "容量/未归类",
+      "顶级",
+      "次级",
+      "杯赛",
+    ]);
+    expect(rows[0].querySelector("th")!.getAttribute("title")).toBe("无赛事归属或档位容量类的违规");
+    expect(rows[1].querySelector("th")!.getAttribute("title")).toBeNull();
     const cells = (row: Element) => [...row.querySelectorAll("td")].map((td) => td.textContent);
-    expect(cells(rows[0])).toEqual(["2 → 0", "1 → 1", "1 → 0"]);
+    // all 只装残差：before 硬 1；top 硬 1；sub 软 1/报告 1 —— 三桶相加 = totals
+    expect(cells(rows[0])).toEqual(["1 → 0", "0 → 0", "0 → 0"]);
     expect(cells(rows[1])).toEqual(["1 → 0", "0 → 0", "0 → 0"]);
-    expect(cells(rows[2])).toEqual(["1 → 0", "1 → 1", "1 → 0"]);
+    expect(cells(rows[2])).toEqual(["0 → 0", "1 → 1", "1 → 0"]);
     expect(cells(rows[3])).toEqual(["0 → 0", "0 → 0", "0 → 0"]);
     expect(rows[3].className).toContain("is-zero");
     expect(rows[0].className).not.toContain("is-zero");
+  });
+
+  it("旧后端缺 byCompetition：影响表仍按四行零值渲染，不崩", async () => {
+    const malformed = {
+      before: { hard: 0, soft: 0, report: 0 },
+      after: { hard: 0, soft: 0, report: 0 },
+      delta: { hard: 0, soft: 0, report: 0 },
+    } as unknown as RuleImpactDto;
+    installApiMock(undefined, malformed);
+    await mountPage();
+    await click(button("规则"));
+    await click(button("试算影响"));
+
+    const rows = [...host!.querySelectorAll(".season-rule-impact-table tbody tr")];
+    expect(rows).toHaveLength(4);
+    expect(rows[0].querySelector("th")!.textContent).toBe("容量/未归类");
+    for (const row of rows) {
+      expect([...row.querySelectorAll("td")].map((td) => td.textContent)).toEqual([
+        "0 → 0",
+        "0 → 0",
+        "0 → 0",
+      ]);
+      expect(row.className).toContain("is-zero");
+    }
   });
 
   it("覆盖全局的赛事行带「覆盖全部赛事」徽标，跟随全局的行没有", async () => {
@@ -291,6 +366,169 @@ describe("赛季规则抽屉", () => {
     expect(host!.querySelector(".season-rule-impact")).toBeNull();
   });
 
+  it("抽屉打开时服务端 rules 变化：重建四行并清掉旧试算表", async () => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const rulesA: SeasonRuleDto[] = [{ competition: "all", ...DEFAULT_RULE }];
+    const rulesB: SeasonRuleDto[] = [{ competition: "all", ...DEFAULT_RULE, minGapHours: 40 }];
+    const onClearImpact = vi.fn();
+
+    await act(async () => {
+      root!.render(
+        <DrawerHarness rules={rulesA} initialImpact={impactFixture()} onClearImpact={onClearImpact} />,
+      );
+    });
+    await flush();
+    expect(host.querySelector(".season-rule-impact")).not.toBeNull();
+
+    await act(async () => {
+      root!.render(
+        <DrawerHarness rules={rulesB} initialImpact={impactFixture()} onClearImpact={onClearImpact} />,
+      );
+    });
+    await flush();
+
+    expect(onClearImpact).toHaveBeenCalledTimes(1);
+    expect(host.querySelector(".season-rule-impact")).toBeNull();
+    expect(host.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]')!.value).toBe("40");
+  });
+
+  it("非法行编辑后仍非法：行内错误不闪没；改到合法后错误消失", async () => {
+    await mountPage();
+    await click(button("规则"));
+
+    await typeNumber(numberInput(0, 0), "80");
+    await click(button("试算影响"));
+    expect(host!.querySelectorAll(".season-rule-row")[0].className).toContain("is-invalid");
+
+    // 改软提醒：80 ≤ 90 仍不满足 90 ≤ 72，行还是非法，错误必须留着
+    await typeNumber(numberInput(0, 1), "90");
+    expect(host!.querySelectorAll(".season-rule-row")[0].className).toContain("is-invalid");
+    expect(host!.querySelectorAll(".season-rule-row")[0].textContent).toContain("「全部赛事」需满足 最短 ≤ 软提醒 ≤ 报告");
+
+    // 报告改到 120：80 ≤ 90 ≤ 120，错误整体消失
+    await typeNumber(numberInput(0, 2), "120");
+    expect(host!.querySelectorAll(".season-rule-row")[0].className).not.toContain("is-invalid");
+    expect(host!.querySelector(".season-rule-error")).toBeNull();
+  });
+
+  it("软提醒 > 报告：试算/保存都拦住，行内与底部都报错", async () => {
+    await mountPage();
+    await click(button("规则"));
+
+    await typeNumber(numberInput(0, 1), "80");
+    await click(button("试算影响"));
+
+    expect(apiCalls.filter((c) => c.method === "PUT")).toHaveLength(0);
+    const allRow = host!.querySelectorAll(".season-rule-row")[0];
+    expect(allRow.className).toContain("is-invalid");
+    expect(allRow.textContent).toContain("「全部赛事」需满足 最短 ≤ 软提醒 ≤ 报告");
+    const errors = [...host!.querySelectorAll(".season-rule-error")];
+    expect(errors.at(-1)!.textContent).toContain("「全部赛事」需满足 最短 ≤ 软提醒 ≤ 报告");
+
+    await click(button("保存规则"));
+    expect(apiCalls.filter((c) => c.method === "PUT")).toHaveLength(0);
+  });
+
+  it("只有单个非 all 行非法：只标该行并给出该赛事文案", async () => {
+    installApiMock([
+      { competition: "all", ...DEFAULT_RULE },
+      {
+        competition: "top",
+        minGapHours: 72,
+        softGapHours: 80,
+        reportGapHours: 96,
+        consecutiveHomeExempt: true,
+        lastRoundSimultaneous: true,
+      },
+    ]);
+    await mountPage();
+    await click(button("规则"));
+
+    // top 72 ≤ 80 但 80 > 70
+    await typeNumber(numberInput(1, 2), "70");
+    await click(button("试算影响"));
+
+    expect(apiCalls.filter((c) => c.method === "PUT")).toHaveLength(0);
+    const fieldsets = [...host!.querySelectorAll(".season-rule-row")];
+    expect(fieldsets[0].className).not.toContain("is-invalid");
+    expect(fieldsets[1].className).toContain("is-invalid");
+    expect(fieldsets[2].className).not.toContain("is-invalid");
+    expect(fieldsets[3].className).not.toContain("is-invalid");
+    expect(fieldsets[1].textContent).toContain("「顶级联赛」需满足 最短 ≤ 软提醒 ≤ 报告");
+    expect([...host!.querySelectorAll(".season-rule-error")].at(-1)!.textContent).toContain("「顶级联赛」");
+  });
+
+  it("试算后改非 all 行也会清掉旧影响表", async () => {
+    installApiMock([
+      { competition: "all", ...DEFAULT_RULE },
+      {
+        competition: "top",
+        minGapHours: 72,
+        softGapHours: 80,
+        reportGapHours: 96,
+        consecutiveHomeExempt: true,
+        lastRoundSimultaneous: true,
+      },
+    ]);
+    await mountPage();
+    await click(button("规则"));
+    await click(button("试算影响"));
+    expect(host!.querySelector(".season-rule-impact")).not.toBeNull();
+
+    await typeNumber(numberInput(1, 0), "70");
+    expect(host!.querySelector(".season-rule-impact")).toBeNull();
+  });
+
+  it("赛事行只与 all 差一个布尔值也显示「覆盖全部赛事」", async () => {
+    installApiMock([
+      { competition: "all", ...DEFAULT_RULE },
+      { competition: "top", ...DEFAULT_RULE, consecutiveHomeExempt: true },
+    ]);
+    await mountPage();
+    await click(button("规则"));
+
+    const fieldsets = [...host!.querySelectorAll(".season-rule-row")];
+    expect(fieldsets[0].querySelector(".season-rule-badge")).toBeNull();
+    expect(fieldsets[1].querySelector(".season-rule-badge")?.textContent).toBe("覆盖全部赛事");
+    expect(fieldsets[2].querySelector(".season-rule-badge")).toBeNull();
+    expect(fieldsets[3].querySelector(".season-rule-badge")).toBeNull();
+  });
+
+  it("非法数字输入带 aria-invalid/aria-describedby，底部错误 role=alert", async () => {
+    await mountPage();
+    await click(button("规则"));
+
+    await typeNumber(numberInput(0, 0), "80");
+    await click(button("试算影响"));
+
+    const fieldset = host!.querySelectorAll(".season-rule-row")[0];
+    const inputs = [...fieldset.querySelectorAll<HTMLInputElement>('input[type="number"]')];
+    expect(inputs).toHaveLength(3);
+    for (const input of inputs) {
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      const describedBy = input.getAttribute("aria-describedby");
+      expect(describedBy).toBeTruthy();
+      expect(document.getElementById(describedBy!)?.textContent).toContain(
+        "「全部赛事」需满足 最短 ≤ 软提醒 ≤ 报告",
+      );
+    }
+    const bottom = [...host!.querySelectorAll(".season-rule-error")].at(-1)!;
+    expect(bottom.getAttribute("role")).toBe("alert");
+  });
+
+  it("合法时数字输入不带 aria-invalid/aria-describedby", async () => {
+    await mountPage();
+    await click(button("规则"));
+    const inputs = [...host!.querySelectorAll<HTMLInputElement>('.season-rule-row input[type="number"]')];
+    expect(inputs.length).toBe(12);
+    for (const input of inputs) {
+      expect(input.getAttribute("aria-invalid")).toBeNull();
+      expect(input.getAttribute("aria-describedby")).toBeNull();
+    }
+  });
+
   it("最短 > 软提醒：试算/保存都不发请求，非法行和底部都出错误文案", async () => {
     await mountPage();
     await click(button("规则"));
@@ -312,11 +550,17 @@ describe("赛季规则抽屉", () => {
     expect(apiCalls.filter((c) => c.method === "PUT")).toHaveLength(0);
   });
 
-  it("375px：影响表/徽标/非法行样式在场且表格按窄栏压缩", () => {
+  it("CSS 契约：fixed layout + nowrap + 11px", () => {
     const styles = readFileSync("src/styles.css", "utf8");
     expect(styles).toMatch(/\.season-rule-impact-table \{[^}]*width: 100%;[^}]*table-layout: fixed;/);
     expect(styles).toMatch(/\.season-rule-impact-table th,\s*\n\s*\.season-rule-impact-table td \{[^}]*padding: 2px 4px;/);
+    expect(styles).toMatch(/\.season-rule-impact-table th,\s*\n\s*\.season-rule-impact-table td \{[^}]*white-space: nowrap;/);
     expect(styles).toMatch(/\.season-rule-badge \{[^}]*font-size: 11px;/);
     expect(styles).toMatch(/\.season-rule-row\.is-invalid \{[^}]*border-color: var\(--hard\);/);
+    // 零行用 text 色降低对比（>=4.5:1），不用 opacity 压灰
+    expect(styles).toMatch(
+      /\.season-rule-impact-table tbody tr\.is-zero \{ color: var\(--muted\); \}/,
+    );
+    expect(styles).not.toMatch(/season-rule-impact-table tbody tr\.is-zero[^}]*opacity/);
   });
 });
