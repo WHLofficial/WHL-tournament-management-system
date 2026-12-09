@@ -1,9 +1,9 @@
 // 赛季级排期：解释落位（POST /seasons/:id/schedule/explain）。
 // 口径：只在内存里做「假设性落位」再跑 auditSeason，不写库、不留审计；
-// blockers 只算与本场直接相关的违规（matchId / relatedMatchId），
+// blockers 只算与本场直接相关的违规（matchId / relatedMatchId），以及本场所在档位的容量违规（matchId 0）；
 // alternatives 只给本段档位池里的真实 slot，且只按本场违规计数排序。
 //
-// 夹具（4 段、1 个夏季 top 档池）：
+// 夹具（6 段、1 个夏季 top 档池）：
 //   第 1 轮窗口 201（第 1 天-第 3 天）：101 红蓝 第 1 天 18:00（已排），105 已开打同档；
 //   第 2 轮窗口 202（第 1 天-第 3 天）：102 红黄 第 2 天 18:00（待解释）；
 //   第 3 轮窗口 203（第 1 天-第 3 天）：103/104 同队只隔 24h —— 与本场无关的既有硬冲突；
@@ -301,7 +301,7 @@ describe("赛季落位解释：explainSeasonPlacement", () => {
     const alt = await explain(env, { matchId: 109, segmentId: 205, day: 2, time: "18:00" });
     const sameSlot = alt.alternatives.find((a) => a.day === 1 && a.time === "18:00");
     expect(sameSlot).toBeDefined();
-    expect(sameSlot!.counts.hard).toBeGreaterThanOrEqual(1);
+    expect(sameSlot?.counts.hard).toBeGreaterThanOrEqual(1);
   });
 
   it("赛季不存在 404（seasonNotFound 分支）", async () => {
