@@ -51,12 +51,16 @@ export type SeasonPinInput = {
   note?: string | null;
 };
 
+/** 与 worker/lib/kickoffSeason.ts 的 SeasonViolation 同形（体检 / explain 的 blockers 共用） */
 export type SeasonViolationDto = {
   matchId: number; // 0 = 池容量类违规
   level: "hard" | "soft" | "report";
   reason: string;
   teamId?: number;
-  segmentId?: number;
+  segmentId?: number | null;
+  relatedMatchId?: number;
+  day?: number;
+  time?: string;
 };
 
 export type RevisionDto = {
@@ -86,7 +90,11 @@ export type OverviewDto = {
     unplayable: number;
   };
   segments: SegmentDto[];
-  placements: Array<{ matchId: number; segmentId: number; week: number; day: number; time: string; override: boolean; reason: string | null; homeTeamName: string | null; awayTeamName: string | null }>;
+  /**
+   * segmentId 可为 null（后端 SeasonPlacement 同形）：时刻还在、但映射不到排期段的「烂账」。
+   * 这类场次只在 counts.unmatched 里计数，赛历/总览不展示，解释入口也必须禁用（R59）。
+   */
+  placements: Array<{ matchId: number; segmentId: number | null; week: number; day: number; time: string; override: boolean; reason: string | null; homeTeamName: string | null; awayTeamName: string | null }>;
   unmatchedMatchIds: number[];
   /** 至少落入过一个非草稿版本的段：用于区分「已保存」与「草稿」 */
   savedSegmentIds: number[];
@@ -125,6 +133,17 @@ export type RuleImpactDto = {
     before: RuleImpactCounts;
     after: RuleImpactCounts;
   }>;
+};
+
+/**
+ * POST /schedule/explain 的响应：与 worker/lib/kickoffSeason.ts 的 SeasonExplain 同形（R58）。
+ * blockers 保留完整 SeasonViolation（level/matchId/relatedMatchId/reason/segmentId/day/time），
+ * alternatives 只给同段其它时刻及其硬/软/报告计数；locked 段的 alternatives 恒为空。
+ */
+export type SeasonExplainDto = {
+  locked: boolean;
+  blockers: SeasonViolationDto[];
+  alternatives: Array<{ segmentId: number; day: number; time: string; counts: RuleImpactCounts }>;
 };
 
 /** 0039 §4.3：GET /schedule 的映射行（worker/routes/admin/kickoffSeason.ts:192 组装） */
@@ -242,6 +261,20 @@ export function violationsBySegment(overview: OverviewDto | null): Map<number, S
     m.set(v.segmentId, [...(m.get(v.segmentId) ?? []), v]);
   }
   return m;
+}
+
+/**
+ * 解释入口的准入：只有「有落位且段已知」的场次才能问 explain（R59/R61）。
+ * 没落位的场次在 inspector 里本来就不出行；segmentId null 的烂账行即使出现也置灰，
+ * hook 侧同样返回 null（不发请求）。
+ */
+export function explainSubject(
+  overview: OverviewDto | null,
+  matchId: number,
+): { segmentId: number; day: number; time: string } | null {
+  const p = overview?.placements.find((x) => x.matchId === matchId);
+  if (!p || p.segmentId == null) return null;
+  return { segmentId: p.segmentId, day: p.day, time: p.time };
 }
 
 /**
@@ -585,6 +618,16 @@ export function useSeasonSchedule(seasonId: number) {
       await api(`/api/admin/seasons/${seasonId}/schedule/pins/${matchId}`, { method: "DELETE" });
     }, "已取消钉住。");
 
+  // —— 解释：只按当前落位问「会撞什么」，不写库（R62 只是参考，不改排期） ——
+  const explain = (matchId: number): Promise<SeasonExplainDto | null> => {
+    const subject = explainSubject(overview, matchId);
+    if (!subject) return Promise.resolve(null);
+    return api<SeasonExplainDto>(`/api/admin/seasons/${seasonId}/schedule/explain`, {
+      method: "POST",
+      body: { matchId, ...subject },
+    });
+  };
+
   return {
     overview,
     preview,
@@ -604,5 +647,6 @@ export function useSeasonSchedule(seasonId: number) {
     restoreRevision,
     setPin,
     clearPin,
+    explain,
   };
 }

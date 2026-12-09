@@ -14,9 +14,10 @@ import {
   useSeasonSchedule,
   violationsBySegment,
   type RevisionDto,
+  type SeasonExplainDto,
 } from "./data";
 import { buildLanes, CalendarView } from "./CalendarView";
-import { boardMinWidth, BoardView, PinDialog, ProposalSheet } from "./BoardView";
+import { boardMinWidth, BoardView, ExplainPanel, PinDialog, ProposalSheet } from "./BoardView";
 import { SeasonRulesDrawer } from "./SeasonRulesDrawer";
 
 type View = "calendar" | "board";
@@ -99,6 +100,7 @@ export function SeasonSchedulePage() {
     restoreRevision,
     setPin,
     clearPin,
+    explain,
   } = useSeasonSchedule(seasonId);
   const rows = useMemo(() => tournamentRows(overview), [overview]);
   const lanes = useMemo(() => buildLanes(overview), [overview]);
@@ -153,7 +155,8 @@ export function SeasonSchedulePage() {
   }, [seasonId]);
   const openPin = (matchId: number) => {
     const placement = overview?.placements.find((p) => p.matchId === matchId);
-    if (!placement) return;
+    // 段未知的烂账行没有落点可钉（钉子弹层按 segmentId 反查段）
+    if (!placement || placement.segmentId == null) return;
     setMsg(null);
     setPinTarget({ matchId, segmentId: placement.segmentId });
   };
@@ -162,6 +165,54 @@ export function SeasonSchedulePage() {
   const pinPlacement = pinTarget
     ? (overview?.placements.find((p) => p.matchId === pinTarget.matchId) ?? null)
     : null;
+
+  // 解释弹层（P2）：按当前落位问后端「会撞什么」，只读，不改总览 / 排期
+  const [explainTarget, setExplainTarget] = useState<number | null>(null);
+  const [explainData, setExplainData] = useState<SeasonExplainDto | null>(null);
+  const [explainError, setExplainError] = useState<string | null>(null);
+  const [explainLoading, setExplainLoading] = useState(false);
+  // 连点 / 关闭后丢弃在途响应：旧场次的解释不能盖掉新的
+  const explainSeq = useRef(0);
+  useEffect(() => {
+    explainSeq.current += 1;
+    setExplainTarget(null);
+    setExplainData(null);
+    setExplainError(null);
+    setExplainLoading(false);
+  }, [seasonId]);
+  const closeExplain = () => {
+    explainSeq.current += 1;
+    setExplainTarget(null);
+    setExplainData(null);
+    setExplainError(null);
+    setExplainLoading(false);
+  };
+  const openExplain = (matchId: number) => {
+    const seq = ++explainSeq.current;
+    setMsg(null);
+    setExplainTarget(matchId);
+    setExplainData(null);
+    setExplainError(null);
+    setExplainLoading(true);
+    void explain(matchId)
+      .then((data) => {
+        if (explainSeq.current !== seq) return;
+        // 落位在请求途中被清掉（R61）：保持面板打开，说清为什么没结果
+        if (!data) {
+          setExplainError("这场没有有效落点，没法解释。");
+          return;
+        }
+        setExplainData(data);
+      })
+      .catch((e) => {
+        if (explainSeq.current !== seq) return;
+        // 失败保持面板打开并显示服务端文案（R61）
+        setExplainError(e instanceof Error ? e.message : "解释失败");
+      })
+      .finally(() => {
+        if (explainSeq.current === seq) setExplainLoading(false);
+      });
+  };
 
   // 操作反馈 toast：hook 的 msg 更新即弹（沿用 msg 文案范式），2.6s 自动收起
   const [toast, setToast] = useState<string | null>(null);
@@ -360,7 +411,18 @@ export function SeasonSchedulePage() {
             ops={{ genPreview, commitCandidate, applySuggestion, publishRevision, restoreRevision }}
             onPin={openPin}
             onUnpin={(matchId) => void clearPin(matchId)}
+            onExplain={openExplain}
           />
+          {explainTarget != null && (
+            <ExplainPanel
+              key={explainTarget}
+              matchId={explainTarget}
+              data={explainData}
+              loading={explainLoading}
+              error={explainError}
+              onClose={closeExplain}
+            />
+          )}
           {proposalModal && preview && (
             <ProposalSheet
               preview={preview}

@@ -6017,6 +6017,9 @@ button.add-stage {
 .sb-tag.pin { margin-left: 6px; color: var(--pitch-800); border-color: #c8d9cc; background: #eef6f0; }
 .sb-pin-btn { margin-left: 6px; }
 .sb-pin-btn:disabled { color: var(--muted); cursor: not-allowed; text-decoration: none; }
+/* 解释（P2）：状态列第二个行内动作，与钉子同款文字按钮 */
+.sb-explain-btn { margin-left: 6px; }
+.sb-explain-btn:disabled { color: var(--muted); cursor: not-allowed; text-decoration: none; }
 .sb-conflict-box {
   border: 1px solid #edd4cf;
   border-left: 3px solid var(--hard);
@@ -6172,6 +6175,22 @@ button.add-stage {
 }
 .pin-error { margin: 0; color: var(--hard); font-size: 12px; }
 .pin-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* 解释弹层（P2）：blockers 复用 sb-conflict-box；替代时刻是可点的档位按钮（只展示 counts） */
+.explain-sheet { width: min(520px, 100%); }
+.sb-explain-alts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sb-explain-alt {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+}
+.sb-explain-alt:hover { border-color: var(--pitch); }
+.sb-explain-alt.picked { border-color: var(--pitch); background: #eef6f0; }
+.sb-explain-pick { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
 
 /* 三套排法 */
 .sb-proposals {

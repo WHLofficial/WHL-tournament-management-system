@@ -12,6 +12,7 @@ import type {
   PreviewDto,
   RevisionDto,
   SeasonPinDto,
+  SeasonExplainDto,
   SeasonViolationDto,
   SegmentDto,
   SegmentStatus,
@@ -77,6 +78,7 @@ export function BoardView({
   ops,
   onPin,
   onUnpin,
+  onExplain,
 }: {
   overview: OverviewDto;
   lanes: CalLane[];
@@ -86,6 +88,8 @@ export function BoardView({
   ops: BoardOps;
   onPin: (matchId: number) => void;
   onUnpin: (matchId: number) => void;
+  /** 按当前落位问「会撞什么」（只读，不改排期） */
+  onExplain: (matchId: number) => void;
 }) {
   const navigate = useNavigate();
   const weeks = Math.max(1, overview.season.weeks);
@@ -115,6 +119,8 @@ export function BoardView({
   const placementsBySegment = useMemo(() => {
     const m = new Map<number, OverviewDto["placements"][number][]>();
     for (const p of [...overview.placements].sort((a, b) => a.matchId - b.matchId)) {
+      // 段未知的烂账行没有归属格可画（后端用 counts.unmatched 单独计数）
+      if (p.segmentId == null) continue;
       m.set(p.segmentId, [...(m.get(p.segmentId) ?? []), p]);
     }
     return m;
@@ -396,6 +402,7 @@ export function BoardView({
               onOpenConflicts={() => setConflictsOpen(true)}
               onPin={onPin}
               onUnpin={onUnpin}
+              onExplain={onExplain}
             />
           )}
         </aside>
@@ -517,7 +524,7 @@ export function BoardView({
 type Placement = OverviewDto["placements"][number];
 
 /** inspector：左列 badge + serif 标题 + 三格 stat + 冲突 + 动作 + 内部编号；右列场次表（同赛历视图字段口径） */
-function BoardInspector({
+export function BoardInspector({
   seg,
   status,
   roundDisplay,
@@ -531,6 +538,7 @@ function BoardInspector({
   onOpenConflicts,
   onPin,
   onUnpin,
+  onExplain,
 }: {
   seg: SegmentDto;
   status: SegmentStatus;
@@ -546,6 +554,7 @@ function BoardInspector({
   onOpenConflicts: () => void;
   onPin: (matchId: number) => void;
   onUnpin: (matchId: number) => void;
+  onExplain: (matchId: number) => void;
 }) {
   const hard = violations.filter((v) => v.level === "hard");
   const soft = violations.filter((v) => v.level === "soft");
@@ -699,6 +708,20 @@ function BoardInspector({
                           </button>
                         );
                       })()}
+                      {/* 解释（P2）：按当前落位问「会撞什么」；段未知的烂账行置灰（R59） */}
+                      <button
+                        type="button"
+                        className="sb-link-btn sb-explain-btn"
+                        disabled={busy || p.segmentId == null}
+                        title={
+                          p.segmentId == null
+                            ? "这场没有有效落点，没法解释"
+                            : "按当前落位重排这一场，看会撞什么（不会改排期）"
+                        }
+                        onClick={() => onExplain(p.matchId)}
+                      >
+                        解释
+                      </button>
                       {p.reason ? <span className="sb-why">{p.reason}</span> : null}
                     </td>
                   </tr>
@@ -864,6 +887,132 @@ export function PinDialog({
               保存钉子
             </button>
           </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// —— 冲突解释弹层（P2，只读）：blockers = 当前落位会撞什么，alternatives = 同段其它时刻的计数 ——
+
+const EXPLAIN_LEVEL_TEXT: Record<SeasonViolationDto["level"], string> = {
+  hard: "必须解决",
+  soft: "建议调整",
+  report: "提醒",
+};
+
+/**
+ * 点替代时刻只展示该时刻 counts（R62：本期不做拖拽 / 不自动改排期）。
+ * locked 段的 alternatives 恒为空（服务端保证），这里只给「已公布，不能挪」。
+ */
+export function ExplainPanel({
+  matchId,
+  data,
+  loading,
+  error,
+  onClose,
+}: {
+  matchId: number;
+  data: SeasonExplainDto | null;
+  loading: boolean;
+  /** 请求失败的服务端文案（面板保持打开，R61） */
+  error: string | null;
+  onClose: () => void;
+}) {
+  const [picked, setPicked] = useState<string | null>(null);
+  useEffect(() => setPicked(null), [data]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const pickedAlt =
+    data?.alternatives.find((a) => `${a.segmentId}:${a.day}:${a.time}` === picked) ?? null;
+
+  return (
+    <div className="season-modal-backdrop">
+      <section
+        className="season-sheet explain-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`解释 #${matchId}`}
+      >
+        <div className="season-sheet-head">
+          <div>
+            <h2>解释 #{matchId}</h2>
+            <p>按当前落位重排这一场，只看会撞什么、同段别处怎么样；不会改排期。</p>
+          </div>
+          <button type="button" className="season-close" aria-label="关闭" onClick={onClose}>
+            ×
+          </button>
+        </div>
+        <div className="season-sheet-body">
+          {loading && <p className="sb-muted">正在解释…</p>}
+          {error && (
+            <p className="pin-error" role="alert">
+              {error}
+            </p>
+          )}
+          {data && (
+            <>
+              <div className="sb-ins-section">
+                <div className="sb-sec-head">
+                  <h3>当前落位的冲突</h3>
+                </div>
+                {data.blockers.length === 0 ? (
+                  <p className="sb-muted">当前落位没有直接冲突。</p>
+                ) : (
+                  <div className="sb-conflict-box hard">
+                    {data.blockers.map((v, i) => (
+                      <p key={`${v.level}-${v.matchId}-${i}`}>
+                        <strong>
+                          {EXPLAIN_LEVEL_TEXT[v.level]}
+                          {v.matchId > 0 ? ` · #${v.matchId}` : " · 池容量"}
+                        </strong>
+                        <br />
+                        <span className="why">{v.reason}</span>
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="sb-ins-section">
+                <div className="sb-sec-head">
+                  <h3>同段其它时刻</h3>
+                </div>
+                {data.locked ? (
+                  <p className="sb-muted">已公布，不能挪。</p>
+                ) : data.alternatives.length === 0 ? (
+                  <p className="sb-muted">同段没有别的档位可参考。</p>
+                ) : (
+                  <div className="sb-explain-alts">
+                    {data.alternatives.map((a) => {
+                      const key = `${a.segmentId}:${a.day}:${a.time}`;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          className={`sb-explain-alt${picked === key ? " picked" : ""}`}
+                          onClick={() => setPicked(key)}
+                        >
+                          第{a.day}天 {a.time}（硬 {a.counts.hard} / 软 {a.counts.soft} / 报告 {a.counts.report}）
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              {pickedAlt && !data.locked && (
+                <p className="sb-explain-pick">
+                  已选第{pickedAlt.day}天 {pickedAlt.time}：硬 {pickedAlt.counts.hard} / 软{" "}
+                  {pickedAlt.counts.soft} / 报告 {pickedAlt.counts.report}
+                  （只作参考，不会自动改排期）
+                </p>
+              )}
+            </>
+          )}
         </div>
       </section>
     </div>
