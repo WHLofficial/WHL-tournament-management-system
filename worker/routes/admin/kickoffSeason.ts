@@ -1,7 +1,7 @@
 // 赛季级排期管理端接口（S1 总览/版本 + S3 五端点）。
 //
 // 设计 docs/design-season-scheduler.md §5：
-//   GET    /seasons/:id/schedule                 赛季总览（S1）
+//   GET    /seasons/:id/schedule                 赛季总览（S1，含 pins 钉子）
 //   POST   /seasons/:id/schedule/preview        整季预览（S3，可传 segmentIds 部分求解）
 //   POST   /seasons/:id/schedule/commit          提交成新版本（S3，硬冲突 409）
 //   POST   /seasons/:id/schedule/publish         公布并锁定版本（S3）
@@ -219,7 +219,7 @@ app.get("/current", async (c) => {
   return c.json(row);
 });
 
-// GET /seasons/:id/schedule —— 赛季总览：段、已排场次、整季体检、版本列表
+// GET /seasons/:id/schedule —— 赛季总览：段、已排场次、整季体检、版本列表、pins 钉子
 app.get("/:id/schedule", async (c) => {
   const seasonId = parseSeasonId(c.req.param("id"));
   if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
@@ -298,7 +298,7 @@ app.get("/:id/schedule", async (c) => {
     }),
     unmatchedMatchIds: data.unmatched.map((m) => m.id),
     savedSegmentIds,
-    // 任务 3：钉子随总览一次返回（前端不用再单发一趟）
+    // 钉子随总览一次返回（前端不用再单发一趟）
     pins,
     // 0039：stage ↔ 窗口映射明细（前端展示「显示轮次」用 displayRound，如次级决赛阶段 15–20）。
     stageRoundWindows,

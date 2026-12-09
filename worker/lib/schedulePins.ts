@@ -62,7 +62,7 @@ export async function listSeasonPins(db: D1Database, seasonId: number): Promise<
   return results.map(mapPin);
 }
 
-/** 写钉子（upsert：一场一季一个钉子，改档即覆盖）；审计同批提交，返回落库后的行。 */
+/** 写钉子（upsert：一场一季一个钉子，改档即覆盖）；审计同批提交，返回值由输入构建。 */
 export async function setSeasonPin(
   db: D1Database,
   seasonId: number,
@@ -70,34 +70,41 @@ export async function setSeasonPin(
   input: SeasonPinInput,
   createdBy: number | null
 ): Promise<SeasonPin> {
+  // 写入后不再回读：读失败会把已提交的写入变成 500，且同一时刻也拿不到更可信的行。
+  const createdAt = new Date().toISOString();
+  const note = input.note ?? null;
   await db.batch([
     db
       .prepare(
-        `INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time, note, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time, note, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(season_id, match_id) DO UPDATE SET
            segment_id = excluded.segment_id,
            day        = excluded.day,
            time       = excluded.time,
            note       = excluded.note,
-           created_by = excluded.created_by`
+           created_by = excluded.created_by,
+           created_at = excluded.created_at`
       )
-      .bind(seasonId, matchId, input.segmentId, input.day, input.time, input.note ?? null, createdBy),
+      .bind(seasonId, matchId, input.segmentId, input.day, input.time, note, createdBy, createdAt),
     auditStmt(
       db,
       createdBy,
       "schedule_pin_set",
       seasonId,
-      { matchId, segmentId: input.segmentId, day: input.day, time: input.time, note: input.note ?? null },
+      { matchId, segmentId: input.segmentId, day: input.day, time: input.time, note },
       "season"
     ),
   ]);
-  const row = await db
-    .prepare(`SELECT ${PIN_COLUMNS} FROM schedule_pin WHERE season_id = ? AND match_id = ?`)
-    .bind(seasonId, matchId)
-    .first<PinRow>();
-  if (!row) throw new Error("排期钉子写入后读不到");
-  return mapPin(row);
+  return {
+    matchId,
+    segmentId: input.segmentId,
+    day: input.day,
+    time: input.time,
+    note,
+    createdBy,
+    createdAt,
+  };
 }
 
 /** 取消钉子：先读到才删（不存在的返回 false），删除与审计同批。 */

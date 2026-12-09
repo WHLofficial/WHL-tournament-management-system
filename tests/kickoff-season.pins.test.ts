@@ -1,4 +1,4 @@
-// 赛季级排期 P1 任务 3：排期钉子（schedule_pin）接口。
+// 赛季级排期：排期钉子（schedule_pin）接口。
 // 钉子只改「哪一天哪一档」，不改窗口归属；已公布（locked_at 非空）的段冻结，
 // 写入/取消都回 409。夹具自带一份夏季 top 档池（第 2 天 18:00 / 21:00），
 // 避免复用 fullEnv 时被真实档池与已开赛冻结上下文干扰。
@@ -52,18 +52,25 @@ function pinsEnv() {
     sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (?, 1, ?, ?)").run(id, name, iso);
     sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (?, 13, ?, ?)").run(900 + id, id, id);
   }
-  sqlite
-    .prepare("INSERT INTO time_pool (season_id, phase, competition, day, slots) VALUES (1, 'summer', 'top', 2, ?)")
-    .run(JSON.stringify([{ time: "18:00", cap: 2 }, { time: "21:00", cap: 2 }]));
+  const slots = JSON.stringify([
+    { time: "18:00", cap: 2 },
+    { time: "21:00", cap: 2 },
+    { time: "23:59", cap: 1 },
+  ]);
+  const insertPool = sqlite.prepare(
+    "INSERT INTO time_pool (season_id, phase, competition, day, slots) VALUES (1, 'summer', 'top', ?, ?)"
+  );
+  insertPool.run(2, slots);
+  insertPool.run(7, slots);
 
   const insertWindow = sqlite.prepare(
     `INSERT INTO round_window
        (id, season_id, tournament_id, stream, round, leg, week, day_start, day_end, locked_at)
-     VALUES (?, 1, 13, 'league', ?, NULL, 1, 1, 2, ?)`
+     VALUES (?, 1, 13, 'league', ?, NULL, 1, ?, ?, ?)`
   );
-  insertWindow.run(201, 1, null);
-  insertWindow.run(202, 2, "2026-11-01T00:00:00Z");
-  insertWindow.run(203, 3, null);
+  insertWindow.run(201, 1, 1, 7, null);
+  insertWindow.run(202, 2, 1, 2, "2026-11-01T00:00:00Z");
+  insertWindow.run(203, 3, 1, 2, null);
   sqlite
     .prepare(
       `INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
@@ -206,8 +213,8 @@ describe("赛季排期钉子", () => {
 
   it("钉子日期要落在该段窗口内，时刻要落在档位池里", async () => {
     const { env, sqlite } = pinsEnv();
-    // 窗口 201 只开第 1-2 天，第 3 天越窗
-    const outOfWindow = await putPin(env, 101, { segmentId: 201, day: 3, time: "18:00" });
+    // 窗口 203 只开第 1-2 天，第 3 天越窗
+    const outOfWindow = await putPin(env, 103, { segmentId: 203, day: 3, time: "18:00" });
     expect(outOfWindow.status).toBe(400);
     expect(((await outOfWindow.json()) as { message: string }).message).toContain("窗口");
 
@@ -281,5 +288,64 @@ describe("赛季排期钉子", () => {
 
     const missingSeason = await call(env, "/api/admin/seasons/999/schedule/pins");
     expect(missingSeason.status).toBe(404);
+  });
+
+  it("坏请求体：非 JSON / 数组 / null / 空 body 都回 400", async () => {
+    const { env, sqlite } = pinsEnv();
+    const path = "/api/admin/seasons/1/schedule/pins/101";
+    const cases: Array<[string, string]> = [
+      ["malformed", "{not json"],
+      ["array", "[]"],
+      ["null", "null"],
+      ["empty", ""],
+    ];
+    for (const [label, body] of cases) {
+      const res = await call(env, path, { method: "PUT", body });
+      expect(res.status, label).toBe(400);
+    }
+    expect(pinCount(sqlite)).toBe(0);
+  });
+
+  it("边界值：day 7 / 200 字备注 / 23:59 可写，day 8 / 201 字 / 24:00 拒绝", async () => {
+    const { env, sqlite } = pinsEnv();
+    const day7 = await putPin(env, 101, { segmentId: 201, day: 7, time: "18:00", note: "x".repeat(200) });
+    expect(day7.status).toBe(200);
+
+    const lastMinute = await putPin(env, 101, { segmentId: 201, day: 2, time: "23:59", note: null });
+    expect(lastMinute.status).toBe(200);
+
+    for (const body of [
+      { segmentId: 201, day: 8, time: "18:00" },
+      { segmentId: 201, day: 2, time: "24:00" },
+      { segmentId: 201, day: 2, time: "23:59", note: "x".repeat(201) },
+    ]) {
+      expect((await putPin(env, 101, body)).status, JSON.stringify(body).slice(0, 60)).toBe(400);
+    }
+    expect(
+      sqlite.prepare("SELECT day, time, note FROM schedule_pin WHERE match_id = 101").all()
+    ).toEqual([{ day: 2, time: "23:59", note: null }]);
+  });
+
+  it("PUT → DELETE → 再 DELETE：第二次 404，列表为空且只有一条 clear 审计", async () => {
+    const { env, sqlite } = pinsEnv();
+    expect((await putPin(env, 101, { segmentId: 201, day: 2, time: "18:00" })).status).toBe(200);
+    expect((await deletePin(env, 101)).status).toBe(200);
+
+    expect((await deletePin(env, 101)).status).toBe(404);
+    expect(await getSchedulePins(env)).toEqual([]);
+    expect(auditRows(sqlite, "schedule_pin_clear")).toHaveLength(1);
+  });
+
+  it("库层兜底：day/time 越界被 0045 的 CHECK 拒绝", () => {
+    const { sqlite } = pinsEnv();
+    const insert = sqlite.prepare(
+      `INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time)
+       VALUES (1, 101, 201, ?, ?)`
+    );
+    expect(() => insert.run(8, "18:00")).toThrow(/CHECK/);
+    expect(() => insert.run(0, "18:00")).toThrow(/CHECK/);
+    expect(() => insert.run(2, "18:60")).toThrow(/CHECK/);
+    expect(() => insert.run(2, "9:00")).toThrow(/CHECK/);
+    expect(pinCount(sqlite)).toBe(0);
   });
 });
