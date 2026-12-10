@@ -407,6 +407,80 @@ describe("资格赛阶段卡", () => {
     expect(calls("GET", "/qualifier")).toHaveLength(1);
   });
 
+  it("双回合树决赛按总比分选晋级队，不按次回合当场胜者", async () => {
+    const twoLeg: MatchDTO[] = [
+      // 树 1：首回合甲 2:0 丙，次回合丙 1:0 甲，总比分甲 2:1 晋级。
+      match({
+        id: 301,
+        treeNo: 1,
+        round: 2,
+        slot: 1,
+        leg: 1,
+        homeEntryId: 11,
+        awayEntryId: 13,
+        homeTeamName: "甲队",
+        awayTeamName: "丙队",
+        scoreHome: 2,
+        scoreAway: 0,
+        status: "finished",
+        winnerEntryId: 11,
+      }),
+      match({
+        id: 302,
+        treeNo: 1,
+        round: 2,
+        slot: 1,
+        leg: 2,
+        homeEntryId: 13,
+        awayEntryId: 11,
+        homeTeamName: "丙队",
+        awayTeamName: "甲队",
+        scoreHome: 1,
+        scoreAway: 0,
+        status: "finished",
+        winnerEntryId: 13,
+      }),
+      // 树 2：丁两回合 1:0 胜己。
+      match({
+        id: 311,
+        treeNo: 2,
+        round: 2,
+        slot: 1,
+        leg: 1,
+        homeEntryId: 14,
+        awayEntryId: 16,
+        homeTeamName: "丁队",
+        awayTeamName: "己队",
+        scoreHome: 1,
+        scoreAway: 0,
+        status: "finished",
+        winnerEntryId: 14,
+      }),
+      match({
+        id: 312,
+        treeNo: 2,
+        round: 2,
+        slot: 1,
+        leg: 2,
+        homeEntryId: 16,
+        awayEntryId: 14,
+        homeTeamName: "己队",
+        awayTeamName: "丁队",
+        scoreHome: 0,
+        scoreAway: 0,
+        status: "finished",
+        winnerEntryId: 14,
+      }),
+    ];
+    await renderTab({ stages: [qualifierStage()], matches: twoLeg });
+
+    expect(text()).toContain("已晋级 · 甲队");
+    expect(text()).not.toContain("已晋级 · 丙队");
+    const boxes = [...(host?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]') ?? [])];
+    expect(boxes).toHaveLength(2);
+    expect(boxes.every((b) => b.checked)).toBe(true);
+  });
+
   it("全部树结束后列出 Q 个胜者并手动加入下一阶段名册", async () => {
     const next: StageDTO = {
       id: 11,

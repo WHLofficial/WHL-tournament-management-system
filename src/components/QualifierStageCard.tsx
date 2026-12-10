@@ -19,7 +19,39 @@ type QualifierPayload = {
   slots: QualifierSlotRow[];
 };
 
-type TreeFinal = { tree: number; entryId: number } | null;
+type TreeFinal = { tree: number; entryId: number; matchId: number } | null;
+
+// 树决赛胜者：单场直接看 winner；两回合必须两 leg 都 finished，再按总比分/点球算，
+// 不能把 leg2 的当场 winner 当成树冠军（两回合各赢一场时会是错的）。
+function treeFinalWinner(rows: MatchDTO[]): number | null {
+  if (rows.length === 0) return null;
+  if (rows.length === 1) {
+    const row = rows[0];
+    return row.status === "finished" ? row.winnerEntryId : null;
+  }
+  const leg1 = rows.find((row) => row.leg !== 2);
+  const leg2 = rows.find((row) => row.leg === 2);
+  if (!leg1 || !leg2) return null;
+  if (leg1.status !== "finished" || leg2.status !== "finished") return null;
+  if (
+    leg1.homeEntryId == null ||
+    leg1.awayEntryId == null ||
+    leg2.homeEntryId == null ||
+    leg2.awayEntryId == null
+  ) {
+    return null;
+  }
+  const aId = leg1.homeEntryId;
+  const bId = leg1.awayEntryId;
+  if (leg2.awayEntryId !== aId || leg2.homeEntryId !== bId) return null;
+  const a = (leg1.scoreHome ?? 0) + (leg2.scoreAway ?? 0);
+  const b = (leg1.scoreAway ?? 0) + (leg2.scoreHome ?? 0);
+  if (a !== b) return a > b ? aId : bId;
+  if (leg2.penAway != null && leg2.penHome != null && leg2.penAway !== leg2.penHome) {
+    return leg2.penAway > leg2.penHome ? aId : bId;
+  }
+  return null;
+}
 
 // 资格赛阶段卡：标题 + 按 treeNo 分组的树内对阵 + 落位/清空 + 全部树结束后的手动晋级。
 export default function QualifierStageCard({
@@ -115,9 +147,10 @@ export default function QualifierStageCard({
       const rows = matches.filter(
         (m) => m.treeNo === tree.tree && m.round === tree.rounds
       );
-      const final = rows.sort((a, b) => (b.leg ?? 0) - (a.leg ?? 0))[0];
-      if (!final || final.status !== "finished" || final.winnerEntryId == null) return null;
-      return { tree: tree.tree, entryId: final.winnerEntryId };
+      const entryId = treeFinalWinner(rows);
+      if (entryId == null) return null;
+      const row = rows.find((m) => m.leg === 2) ?? rows[0];
+      return { tree: tree.tree, entryId, matchId: row.id };
     });
   }, [matches, shape]);
 
@@ -242,8 +275,7 @@ export default function QualifierStageCard({
                 <table className="qualifier-tree-table">
                   <tbody>
                     {rows.map((m) => {
-                      const isFinal =
-                        m.round === tree.rounds && m.winnerEntryId != null;
+                      const isFinal = final?.matchId === m.id;
                       const bye = m.note === BYE_NOTE;
                       return (
                         <tr key={m.id}>
@@ -267,7 +299,7 @@ export default function QualifierStageCard({
                             {bye && <span className="badge">轮空</span>}
                             {isFinal && (
                               <span className="badge">
-                                已晋级 · {nameOf(m.winnerEntryId)}
+                                已晋级 · {nameOf(final.entryId)}
                               </span>
                             )}
                           </td>
