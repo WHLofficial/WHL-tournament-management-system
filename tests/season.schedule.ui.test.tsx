@@ -189,6 +189,16 @@ function overviewFixture() {
         assignmentCount: 8,
       },
     ],
+    rules: [
+      {
+        competition: "all",
+        minGapHours: 48,
+        softGapHours: 64,
+        reportGapHours: 72,
+        consecutiveHomeExempt: true,
+        lastRoundSimultaneous: true,
+      },
+    ],
   };
 }
 
@@ -1569,6 +1579,7 @@ function overviewMappingFixture(): OverviewDto {
     savedSegmentIds: [],
     violations: [],
     revisions: [],
+    rules: [],
     stageRoundWindows: [
       { stageId: 1, stageRound: 22, leg: 0, windowId: 22, displayRound: 22 },
       { stageId: 2, stageRound: 1, leg: 0, windowId: 23, displayRound: 1 },

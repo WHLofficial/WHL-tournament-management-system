@@ -16,6 +16,7 @@
 import { auditStmt } from "./audit";
 import { sha256Hex } from "./crypto";
 import { phaseForWeek, type Competition, type Stream } from "./kickoffCalendar";
+import { listSeasonPins, type SeasonPin } from "./schedulePins";
 import {
   absHours,
   mulberry32,
@@ -141,6 +142,37 @@ export type SeasonViolation = {
    * 本窗口重排修不了，不该卡窗口提交（Medium-2）。
    */
   relatedMatchId?: number;
+  /**
+   * 容量类违规（matchId=0）指向的档位：段 + 天 + 时刻。
+   * 只用于把体检结果指到具体档位；commit 门槛不按钉子豁免任何硬冲突。
+   */
+  day?: number;
+  time?: string;
+};
+
+/** P2 解释落位：把某场假设放到一个 slot，问「会撞什么、同段别处怎么样」。 */
+export type SeasonExplainInput = {
+  matchId: number;
+  segmentId: number;
+  day: number;
+  time: string;
+};
+
+export type SeasonExplainAlternative = {
+  segmentId: number;
+  day: number;
+  time: string;
+  /** 只统计本场（matchId / relatedMatchId）的违规，不含赛季既有的其他冲突 */
+  counts: RuleImpactCounts;
+};
+
+export type SeasonExplain = {
+  /** 段已公布：blockers 照常算，但不给 alternatives（锁定后不能改） */
+  locked: boolean;
+  /** 假设落位后与本场直接相关的违规（matchId 或 relatedMatchId 是本场） */
+  blockers: SeasonViolation[];
+  /** 同段池子里除当前 slot 外的档位，按本场违规数升序，最多 5 条 */
+  alternatives: SeasonExplainAlternative[];
 };
 
 export type RevisionStatus = "draft" | "committed" | "published" | "restored";
@@ -197,6 +229,26 @@ export class SeasonRevisionError extends Error {
   ) {
     super(message);
     this.name = "SeasonRevisionError";
+  }
+}
+
+/** P2 解释落位的业务错误：match_not_found → 404，其余 → 400（路由映射，不落 500）。 */
+export type SeasonExplainErrorCode =
+  | "match_not_found"
+  | "match_not_pending"
+  | "segment_not_found"
+  | "segment_mismatch"
+  | "teams_unknown"
+  | "day_out_of_window"
+  | "time_not_in_pool";
+
+export class SeasonExplainError extends Error {
+  constructor(
+    public readonly code: SeasonExplainErrorCode,
+    message: string
+  ) {
+    super(message);
+    this.name = "SeasonExplainError";
   }
 }
 
@@ -659,6 +711,151 @@ export async function loadSeasonRules(db: D1Database, seasonId: number): Promise
   );
 }
 
+// ---------- 规则读写与影响试算（P1） ----------
+
+/** 违规按 hard/soft/report 分档计数（影响试算与规则对比共用）。 */
+export type RuleImpactCounts = { hard: number; soft: number; report: number };
+
+export type SeasonRuleImpact = {
+  before: RuleImpactCounts;
+  after: RuleImpactCounts;
+  delta: RuleImpactCounts;
+  byCompetition: Array<{
+    competition: Competition | "all";
+    before: RuleImpactCounts;
+    after: RuleImpactCounts;
+  }>;
+};
+
+export function countsOf(violations: SeasonViolation[]): RuleImpactCounts {
+  return {
+    hard: violations.filter((v) => v.level === "hard").length,
+    soft: violations.filter((v) => v.level === "soft").length,
+    report: violations.filter((v) => v.level === "report").length,
+  };
+}
+
+/** 规则集的静态校验：null = 合法，否则返回给用户看的原因（路由直接 400）。 */
+export function validateSeasonRuleSet(rules: SeasonRule[]): string | null {
+  if (!Array.isArray(rules)) return "rules 必须是数组";
+  if (rules.length === 0) return "规则不能为空";
+  const seen = new Set<string>();
+  for (const r of rules) {
+    // 请求体来自客户端：数组里可能是 null/标量，不能让这里抛异常把 PUT 打成 500。
+    if (r == null || typeof r !== "object") return "规则格式不合法";
+    if (!["all", "top", "sub", "cup"].includes(r.competition)) return `未知赛事类型：${r.competition}`;
+    if (seen.has(r.competition)) return `赛事类型重复：${r.competition}`;
+    seen.add(r.competition);
+    if (typeof r.consecutiveHomeExempt !== "boolean" || typeof r.lastRoundSimultaneous !== "boolean")
+      return "consecutiveHomeExempt / lastRoundSimultaneous 必须是布尔值";
+    for (const [key, value] of Object.entries({
+      minGapHours: r.minGapHours,
+      softGapHours: r.softGapHours,
+      reportGapHours: r.reportGapHours,
+    })) {
+      // DB 是权威（CHECK min_gap_hours > 0）：三档下限是 1，上限按 spec 到 336。
+      if (!Number.isInteger(value) || value < 1 || value > 336) return `${key} 必须是 1..336 的整数`;
+    }
+    if (!(r.minGapHours <= r.softGapHours && r.softGapHours <= r.reportGapHours))
+      return "间隔必须满足 min <= soft <= report";
+  }
+  if (!seen.has("all")) return "必须包含 all 行";
+  return null;
+}
+
+/**
+ * 全量替换赛季规则：先读旧规则做审计 before，再在同一个 batch 里
+ * DELETE + 逐行 INSERT（布尔写 1/0，updated_by 记操作者）+ audit_log，
+ * 最后用 loadSeasonRules 回读，返回的即是下一次体检会用的规则。
+ */
+export async function saveSeasonRules(
+  db: D1Database,
+  seasonId: number,
+  rules: SeasonRule[],
+  actorUserId: number | null
+): Promise<SeasonRule[]> {
+  const before = await loadSeasonRules(db, seasonId);
+  const updatedBy = actorUserId == null ? null : String(actorUserId);
+  const stmts: D1PreparedStatement[] = [
+    db.prepare("DELETE FROM season_rule WHERE season_id = ?").bind(seasonId),
+    ...rules.map((r) =>
+      db
+        .prepare(
+          `INSERT INTO season_rule
+             (season_id, competition, min_gap_hours, soft_gap_hours, report_gap_hours,
+              consecutive_home_exempt, last_round_simultaneous, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          seasonId,
+          r.competition,
+          r.minGapHours,
+          r.softGapHours,
+          r.reportGapHours,
+          r.consecutiveHomeExempt ? 1 : 0,
+          r.lastRoundSimultaneous ? 1 : 0,
+          updatedBy
+        )
+    ),
+    auditStmt(db, actorUserId, "season_rule_update", seasonId, { before, after: rules }, "season"),
+  ];
+  await db.batch(stmts);
+  return loadSeasonRules(db, seasonId);
+}
+
+/**
+ * 规则影响试算（只读）：同一份全季数据分别按「库里现有规则」与「候选规则」体检，
+ * 对比 hard/soft/report 违规条数。byCompetition 按场次所属段（R2：match.segmentId 优先，
+ * segmentId 为空时用 stageId 映射到段）归到赛事桶；matchId 0 的池容量违规和归不了桶的
+ * 违规计入 "all"。
+ */
+export async function impactSeasonRules(
+  db: D1Database,
+  seasonId: number,
+  rules: SeasonRule[]
+): Promise<SeasonRuleImpact> {
+  const data = await loadSeasonData(db, seasonId);
+  const beforeRules = await loadSeasonRules(db, seasonId);
+  const beforeViolations = auditSeason(data, beforeRules).violations;
+  const afterViolations = auditSeason(data, rules).violations;
+  const before = countsOf(beforeViolations);
+  const after = countsOf(afterViolations);
+  const delta: RuleImpactCounts = {
+    hard: after.hard - before.hard,
+    soft: after.soft - before.soft,
+    report: after.report - before.report,
+  };
+
+  const segmentById = new Map(data.segments.map((s) => [s.id, s]));
+  const segmentByStage = new Map<number, SeasonSegment>();
+  for (const seg of data.segments) {
+    for (const stageId of seg.stageIds) {
+      if (!segmentByStage.has(stageId)) segmentByStage.set(stageId, seg);
+    }
+  }
+  const competitionByMatch = new Map<number, Competition>();
+  for (const m of data.matches) {
+    const seg = m.segmentId != null ? segmentById.get(m.segmentId) : segmentByStage.get(m.stageId);
+    if (seg) competitionByMatch.set(m.id, seg.competition);
+  }
+
+  const competitions = new Set<Competition>(competitionByMatch.values());
+  const buckets: Array<Competition | "all"> = ["all", ...[...competitions].sort()];
+  const byCompetition = buckets.map((competition) => {
+    const pick = (violations: SeasonViolation[]): RuleImpactCounts =>
+      countsOf(
+        violations.filter((v) =>
+          competition === "all"
+            ? v.matchId === 0 || !competitionByMatch.has(v.matchId)
+            : competitionByMatch.get(v.matchId) === competition
+        )
+      );
+    return { competition, before: pick(beforeViolations), after: pick(afterViolations) };
+  });
+
+  return { before, after, delta, byCompetition };
+}
+
 export function resolveSeasonRule(rules: SeasonRule[], competition: Competition | null): SeasonRule {
   if (competition) {
     const exact = rules.find((r) => r.competition === competition);
@@ -809,7 +1006,7 @@ export function auditSeason(
       pairs += 1;
       if (gap < minGap) minGap = gap;
       const rule = ruleFor(cur.p.segmentId);
-      // 两连主：上一场和本场都是该队主场，才允许压到 minGapHours
+      // 两连主：只影响软约束（64h）豁免；48h 硬线一律不豁免
       const exempt =
         rule.consecutiveHomeExempt && prev.p.homeTeamId === team && cur.p.homeTeamId === team;
       if (gap < rule.minGapHours) {
@@ -902,6 +1099,8 @@ export function auditSeason(
       matchId: 0,
       level: "hard",
       segmentId: meta.segmentId,
+      day: meta.day,
+      time: meta.time,
       reason: `第 ${meta.day} 天 ${meta.time} 档超出容量 ${n}/${slot.cap}`,
     });
   }
@@ -961,6 +1160,151 @@ export function validateSeason(
   return auditSeason(data, rules).violations;
 }
 
+// ---------- P2：解释落位 ----------
+
+const EXPLAIN_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * 只看与本场直接相关的违规：同队间隔类可能记在 relatedMatchId 上；
+ * 容量类记在 matchId=0 + segmentId/day/time 上，只认「本场要落的那个档位」，
+ * 别的档位满了不是本场的锅（R33）。
+ */
+function ownViolations(
+  violations: SeasonViolation[],
+  matchId: number,
+  slot: { segmentId: number; day: number; time: string }
+): SeasonViolation[] {
+  return violations.filter(
+    (v) =>
+      v.matchId === matchId ||
+      v.relatedMatchId === matchId ||
+      (v.matchId === 0 &&
+        v.segmentId === slot.segmentId &&
+        v.day === slot.day &&
+        v.time === slot.time)
+  );
+}
+
+/**
+ * 解释落位（P2，只读）：把假设的 slot 放进本赛季的副本里再跑整季体检，
+ * 只报与本场直接相关的违规；同段候选按「本场违规数」升序给前 5 个。
+ * 段已公布（locked_at）时不抛 409：blockers 照常返回，alternatives 为空。
+ */
+export async function explainSeasonPlacement(
+  db: D1Database,
+  seasonId: number,
+  input: SeasonExplainInput
+): Promise<SeasonExplain> {
+  const data = await loadSeasonData(db, seasonId);
+  const match = data.matches.find((m) => m.id === input.matchId);
+  if (!match) throw new SeasonExplainError("match_not_found", `场次 ${input.matchId} 不存在`);
+  if (match.status !== "pending") {
+    throw new SeasonExplainError("match_not_pending", `场次 ${input.matchId} 只有待排状态能调整落位`);
+  }
+  const seg = data.segments.find((s) => s.id === input.segmentId);
+  if (!seg) throw new SeasonExplainError("segment_not_found", `排期段 ${input.segmentId} 不存在`);
+  if (match.segmentId !== seg.id) {
+    throw new SeasonExplainError("segment_mismatch", `场次 ${match.id} 不属于排期段 ${seg.id}`);
+  }
+  if (match.homeTeamId == null || match.awayTeamId == null) {
+    throw new SeasonExplainError("teams_unknown", `场次 ${match.id} 的双方球队尚未确定`);
+  }
+  // R37：day 是 1..7（不是 0..7），且必须落在段窗口内
+  if (!Number.isInteger(input.day) || input.day < 1 || input.day > 7) {
+    throw new SeasonExplainError("day_out_of_window", "day 要是 1–7 的整数");
+  }
+  if (input.day < seg.dayStart || input.day > seg.dayEnd) {
+    throw new SeasonExplainError(
+      "day_out_of_window",
+      `第 ${input.day} 天不在排期段 ${seg.dayStart}–${seg.dayEnd}`
+    );
+  }
+  if (typeof input.time !== "string" || !EXPLAIN_TIME.test(input.time)) {
+    throw new SeasonExplainError("time_not_in_pool", "time 要是 HH:MM 格式");
+  }
+  const pool = data.pools.find((p) => p.segmentId === seg.id);
+  // 段配了池子时，时刻必须是该天池子里的真实档位。
+  // 空池 = 没有可选档位（auditSeason 对空池不报违规）：这里不拦，下面的 alternatives 会直接为空。
+  if (
+    pool &&
+    slotCountOf(pool) > 0 &&
+    !(pool.pool[input.day] ?? []).some((s) => s.time === input.time)
+  ) {
+    throw new SeasonExplainError(
+      "time_not_in_pool",
+      `时刻 ${input.time} 不在第 ${input.day} 天的可开球档位`
+    );
+  }
+
+  const rules = await loadSeasonRules(db, seasonId);
+  // R30：假设落位按段窗口口径（override=false / reason=null），周次、天窗口、池子都照常校验。
+  const hypothetical: SeasonData = {
+    ...data,
+    placements: [
+      ...data.placements.filter((p) => p.matchId !== match.id),
+      {
+        matchId: match.id,
+        segmentId: seg.id,
+        week: seg.week,
+        day: input.day,
+        time: input.time,
+        override: false,
+        reason: null,
+        homeTeamId: match.homeTeamId,
+        awayTeamId: match.awayTeamId,
+      },
+    ],
+  };
+  // R33：同队间隔只认 matchId / relatedMatchId；容量类（matchId=0）只认本场要落的档位。
+  const blockers = ownViolations(auditSeason(hypothetical, rules).violations, match.id, {
+    segmentId: seg.id,
+    day: input.day,
+    time: input.time,
+  });
+  if (seg.lockedAt) return { locked: true, blockers, alternatives: [] };
+
+  // R34：候选只取本段池子的真实档位；跳过当前 slot、段窗口外的天、按 day|time 去重。
+  const seen = new Set<string>();
+  const alternatives: SeasonExplainAlternative[] = [];
+  for (const [rawDay, slots] of Object.entries(pool?.pool ?? {})) {
+    const day = Number(rawDay);
+    // 池子按 phase 配了整周的天，段窗口只开其中几天；窗口外的档位落下去必是 hard。
+    if (day < seg.dayStart || day > seg.dayEnd) continue;
+    for (const slot of slots) {
+      const key = `${day}|${slot.time}`;
+      if ((day === input.day && slot.time === input.time) || seen.has(key)) continue;
+      seen.add(key);
+      const trial: SeasonData = {
+        ...hypothetical,
+        placements: hypothetical.placements.map((p) =>
+          p.matchId === match.id ? { ...p, day, time: slot.time } : p
+        ),
+      };
+      alternatives.push({
+        segmentId: seg.id,
+        day,
+        time: slot.time,
+        counts: countsOf(
+          ownViolations(auditSeason(trial, rules).violations, match.id, {
+            segmentId: seg.id,
+            day,
+            time: slot.time,
+          })
+        ),
+      });
+    }
+  }
+  alternatives.sort(
+    (a, b) =>
+      a.counts.hard - b.counts.hard ||
+      a.counts.soft - b.counts.soft ||
+      a.counts.report - b.counts.report ||
+      a.day - b.day ||
+      a.time.localeCompare(b.time)
+  );
+  return { locked: false, blockers, alternatives: alternatives.slice(0, 5) };
+}
+
 /**
  * commit 门槛（设计 §4.4）：有硬冲突直接拒绝，没有绕过开关。
  * S2 是 lib 层，S3 的 commit 路由接这个函数。
@@ -990,6 +1334,8 @@ export type ScheduleSeasonOptions = {
   seed?: number;
   /** 固定步数，默认 2000 */
   steps?: number;
+  /** 测试注入的钉子；不传 = 读库（生产路径）。请求体永远传不到这里（R24）。 */
+  pins?: SeasonPin[];
 };
 
 /** 一场的求解位置：段内 week 由 segmentId 决定，状态里只存段/天/时刻 */
@@ -1010,11 +1356,13 @@ export type SeasonCandidate = {
   steps: number;
   /** 可动场的新时刻（override 一律 false；不动场不在这里，见 result.fixed） */
   assignments: SeasonPlacement[];
+  /** 本候选钉住的场次（排序去重；时刻在 fixed，不进 assignments） */
+  pinnedMatchIds: number[];
   metrics: SeasonMetrics;
   violations: SeasonViolation[];
   /** 该候选最终状态下仍未排上的可动场（不是搜索前的快照） */
   unplacedMatchIds: number[];
-  /** 该候选最终状态下不动的现有时刻（已开赛 / 已公布段 / 越窗改期 / 范围外） */
+  /** 该候选最终状态下不动的现有时刻（已开赛 / 已公布段 / 越窗改期 / 范围外 / 钉住） */
   fixed: SeasonPlacement[];
   /** 提案指纹：不动场 + 本提案的全量 placements 的 SHA-256（与 revision hash 同口径） */
   hash: string;
@@ -1062,6 +1410,57 @@ function effectivePoolOf(raw: SegmentPool, rule: SeasonRule, playable: number): 
   return { ...raw, simultaneous: false };
 }
 
+/** 单场是否可动：段已解锁且有可用档位、双方球队已定、待开打、未越窗改期。 */
+function isMovableSeasonMatch(
+  segment: SeasonSegment,
+  match: SeasonMatch,
+  effective: EffectivePool
+): boolean {
+  if (segment.lockedAt != null) return false;
+  if (slotCountOf(effective) === 0) return false;
+  if (match.homeTeamId == null || match.awayTeamId == null) return false;
+  return match.status === "pending" && !(match.override && match.kickoffTime != null);
+}
+
+/**
+ * 可动场判定（求解器与 PUT 写钉子共用）：这些场会为钉子让位，不参与钉子静态检查。
+ * scopeIds 为空表示全部段。口径与 scheduleSeason 的求解集合一致。
+ */
+export function movableSeasonMatchIds(
+  data: SeasonData,
+  rules: SeasonRule[],
+  scopeIds?: ReadonlySet<number>
+): Set<number> {
+  const poolsById = new Map(data.pools.map((p) => [p.segmentId, p]));
+  const matchesBySegment = new Map<number, SeasonMatch[]>();
+  const playableBySegment = new Map<number, number>();
+  for (const m of data.matches) {
+    if (m.segmentId == null) continue;
+    const list = matchesBySegment.get(m.segmentId);
+    if (list) list.push(m);
+    else matchesBySegment.set(m.segmentId, [m]);
+    if (m.homeTeamId != null && m.awayTeamId != null) {
+      playableBySegment.set(m.segmentId, (playableBySegment.get(m.segmentId) ?? 0) + 1);
+    }
+  }
+
+  const movable = new Set<number>();
+  for (const segment of data.segments) {
+    if (scopeIds != null && !scopeIds.has(segment.id)) continue;
+    const raw = poolsById.get(segment.id);
+    if (!raw) continue;
+    const effective = effectivePoolOf(
+      raw,
+      resolveSeasonRule(rules, segment.competition),
+      playableBySegment.get(segment.id) ?? 0
+    );
+    for (const match of matchesBySegment.get(segment.id) ?? []) {
+      if (isMovableSeasonMatch(segment, match, effective)) movable.add(match.id);
+    }
+  }
+  return movable;
+}
+
 /** 随机提议一个移动；本期只有段内 reslot。原地踏步返回 null（不算一步）。 */
 function proposeSeasonMove(
   target: { matchId: number; segmentId: number },
@@ -1080,6 +1479,221 @@ function proposeSeasonMove(
 /** 应用移动到状态。resegment（跨段）分支同样可用，等接入跨段搜索。 */
 function applySeasonMove(state: Map<number, SlotPos>, move: SeasonMove): void {
   state.set(move.matchId, { segmentId: move.segmentId, day: move.day, time: move.time });
+}
+
+/** 求解前就能判定的钉子冲突：档位不在有效池、超容量、同队间隔不足。 */
+export type SeasonPinConflict = {
+  aMatchId: number;
+  bMatchId: number | null;
+  segmentId: number;
+  day: number;
+  time: string;
+  reason: "pool" | "capacity" | "gap";
+  teamId?: number;
+  message: string;
+};
+
+export class SeasonPinConflictError extends Error {
+  readonly code = "pin_conflicts";
+
+  constructor(readonly conflicts: SeasonPinConflict[]) {
+    super("钉子冲突");
+    this.name = "SeasonPinConflictError";
+  }
+}
+
+/**
+ * 剔除失效钉子（求解前 / 写钉子前共用）：
+ *   - 段不存在 / 已公布 / 不在本次范围；
+ *   - 场次不存在 / 段不符 / 已开赛（非 pending）/ 已越窗改期。
+ * 同一场次只保留排序后的第一颗（与旧求解器行为一致）。返回顺序按 matchId 升序。
+ */
+export function normalizeSeasonPins(
+  data: SeasonData,
+  pins: SeasonPin[],
+  scopeIds?: ReadonlySet<number>
+): SeasonPin[] {
+  const segmentsById = new Map(data.segments.map((s) => [s.id, s]));
+  const matchesById = new Map(data.matches.map((m) => [m.id, m]));
+  const seen = new Set<number>();
+  const out: SeasonPin[] = [];
+  for (const p of [...pins].sort((a, b) => a.matchId - b.matchId)) {
+    if (seen.has(p.matchId)) continue;
+    const segment = segmentsById.get(p.segmentId);
+    const match = matchesById.get(p.matchId);
+    if (!segment || segment.lockedAt != null) continue;
+    if (scopeIds != null && !scopeIds.has(segment.id)) continue;
+    if (!match || match.segmentId !== p.segmentId || match.status !== "pending" || match.override)
+      continue;
+    seen.add(p.matchId);
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * 钉子静态检查（求解前 / 写钉子前）：
+ *   - pool：钉子时刻不在该段「有效池」里（末轮同开的段只留折叠后的那一档）；
+ *   - capacity：钉子档位上的不动场 + 全部钉子超过档位容量；
+ *   - gap：钉子和不动场 / 其他钉子同队间隔不足 minGapHours。
+ * 可动场由求解器让位，不参与检查；调用方要先用 normalizeSeasonPins 剔除失效钉子
+ * （段不在范围/已公布、场次不存在/已开赛/越窗改期、段不符）。
+ */
+export function validateSeasonPins(
+  data: SeasonData,
+  pins: SeasonPin[],
+  movableMatchIds: Set<number>,
+  rules: SeasonRule[]
+): SeasonPinConflict[] {
+  const segmentsById = new Map(data.segments.map((s) => [s.id, s]));
+  const matchesById = new Map(data.matches.map((m) => [m.id, m]));
+  const pinIds = new Set(pins.map((p) => p.matchId));
+  const slotKey = (segmentId: number, day: number, time: string) => `${segmentId}|${day}|${time}`;
+  const sortedPins = [...pins].sort((a, b) => a.matchId - b.matchId);
+
+  // 有效池：末轮同开的段折叠成单档，容量放开到整轮场次（与求解器同口径）
+  const playableBySegment = new Map<number, number>();
+  for (const m of data.matches) {
+    if (m.segmentId == null || m.homeTeamId == null || m.awayTeamId == null) continue;
+    playableBySegment.set(m.segmentId, (playableBySegment.get(m.segmentId) ?? 0) + 1);
+  }
+  const effectivePools = new Map<number, EffectivePool>();
+  for (const raw of data.pools) {
+    const seg = segmentsById.get(raw.segmentId);
+    if (!seg) continue;
+    effectivePools.set(
+      raw.segmentId,
+      effectivePoolOf(
+        raw,
+        resolveSeasonRule(rules, seg.competition),
+        playableBySegment.get(raw.segmentId) ?? 0
+      )
+    );
+  }
+
+  // 档位占用：不动场 + 全部钉子（可动场会让位，不计）
+  type FixedPlacement = SeasonPlacement & { segmentId: number };
+  const fixedPlacements: FixedPlacement[] = [];
+  for (const p of data.placements) {
+    if (p.segmentId == null) continue;
+    if (movableMatchIds.has(p.matchId) || pinIds.has(p.matchId)) continue;
+    fixedPlacements.push({ ...p, segmentId: p.segmentId });
+  }
+  const slotCounts = new Map<string, number>();
+  const bump = (segmentId: number, day: number, time: string) => {
+    const key = slotKey(segmentId, day, time);
+    slotCounts.set(key, (slotCounts.get(key) ?? 0) + 1);
+  };
+  for (const p of fixedPlacements) bump(p.segmentId, p.day, p.time);
+  for (const p of sortedPins) bump(p.segmentId, p.day, p.time);
+
+  // 同队时间轴：不动场 + 钉子（钉住场的 week 取自所属段）
+  type GapEntry = { matchId: number; at: number };
+  const byTeam = new Map<number, GapEntry[]>();
+  const addTeams = (
+    matchId: number,
+    at: number,
+    homeTeamId: number | null,
+    awayTeamId: number | null
+  ) => {
+    for (const team of [homeTeamId, awayTeamId]) {
+      if (team == null) continue;
+      const list = byTeam.get(team);
+      const entry = { matchId, at };
+      if (list) list.push(entry);
+      else byTeam.set(team, [entry]);
+    }
+  };
+  for (const p of fixedPlacements) {
+    try {
+      addTeams(p.matchId, absHours(p.week, p.day, p.time), p.homeTeamId, p.awayTeamId);
+    } catch {
+      // 脏数据由 auditSeason 报 hard，这里不能把它变成 500
+    }
+  }
+  for (const pin of sortedPins) {
+    const segment = segmentsById.get(pin.segmentId);
+    const match = matchesById.get(pin.matchId);
+    if (!segment || !match) continue;
+    try {
+      addTeams(pin.matchId, absHours(segment.week, pin.day, pin.time), match.homeTeamId, match.awayTeamId);
+    } catch {
+      // 同上的脏数据兜底
+    }
+  }
+
+  const conflicts: SeasonPinConflict[] = [];
+  const seen = new Set<string>();
+  const push = (conflict: SeasonPinConflict) => {
+    const key = `${conflict.aMatchId}|${conflict.bMatchId ?? ""}|${conflict.reason}|${
+      conflict.teamId ?? ""
+    }|${conflict.segmentId}|${conflict.day}|${conflict.time}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    conflicts.push(conflict);
+  };
+
+  for (const pin of sortedPins) {
+    const match = matchesById.get(pin.matchId);
+    if (!match) continue;
+    const segment = segmentsById.get(pin.segmentId);
+    const rule = resolveSeasonRule(rules, segment?.competition ?? null);
+
+    const slot = effectivePools
+      .get(pin.segmentId)
+      ?.pool[pin.day]?.find((s) => s.time === pin.time);
+    if (!slot) {
+      push({
+        aMatchId: pin.matchId,
+        bMatchId: null,
+        segmentId: pin.segmentId,
+        day: pin.day,
+        time: pin.time,
+        reason: "pool",
+        message: "钉子时刻不在该段有效档位（末轮需同开）",
+      });
+    } else {
+      const used = slotCounts.get(slotKey(pin.segmentId, pin.day, pin.time)) ?? 0;
+      if (used > slot.cap) {
+        push({
+          aMatchId: pin.matchId,
+          bMatchId: null,
+          segmentId: pin.segmentId,
+          day: pin.day,
+          time: pin.time,
+          reason: "capacity",
+          message: `第 ${pin.day} 天 ${pin.time} 档超出容量 ${used}/${slot.cap}`,
+        });
+      }
+    }
+
+    if (!segment) continue;
+    let at: number;
+    try {
+      at = absHours(segment.week, pin.day, pin.time);
+    } catch {
+      continue;
+    }
+    for (const team of [match.homeTeamId, match.awayTeamId]) {
+      if (team == null) continue;
+      for (const other of byTeam.get(team) ?? []) {
+        if (other.matchId === pin.matchId) continue;
+        const gap = Math.abs(at - other.at);
+        if (gap >= rule.minGapHours) continue;
+        push({
+          aMatchId: pin.matchId,
+          bMatchId: other.matchId,
+          segmentId: pin.segmentId,
+          day: pin.day,
+          time: pin.time,
+          reason: "gap",
+          teamId: team,
+          message: `队伍 ${team} 间隔 ${gap.toFixed(1)}h < ${rule.minGapHours}h`,
+        });
+      }
+    }
+  }
+  return conflicts;
 }
 
 /**
@@ -1119,6 +1733,31 @@ export async function scheduleSeason(
     (a, b) => a.week - b.week || a.dayStart - b.dayStart || a.id - b.id
   );
 
+  // 钉子：测试可从 opts 注入；生产一律读库（R24，请求体不参与）。
+  // 失效钉子统一由 normalizeSeasonPins 忽略，写钉子接口也用同一套口径。
+  const pins = normalizeSeasonPins(data, opts.pins ?? (await listSeasonPins(db, seasonId)), scopeIds);
+  const segmentsById = new Map(data.segments.map((s) => [s.id, s]));
+  const matchesById = new Map(data.matches.map((m) => [m.id, m]));
+  const pinByMatch = new Map(pins.map((p) => [p.matchId, p]));
+  const pinPlacements: SeasonPlacement[] = [];
+  for (const p of pins) {
+    const m = matchesById.get(p.matchId);
+    const seg = segmentsById.get(p.segmentId);
+    if (!m || !seg) continue; // 上面已过滤；这里只是收窄类型（R26：不写非空断言）
+    pinPlacements.push({
+      matchId: p.matchId,
+      segmentId: p.segmentId,
+      week: seg.week,
+      day: p.day,
+      time: p.time,
+      override: false,
+      reason: "钉住",
+      homeTeamId: m.homeTeamId,
+      awayTeamId: m.awayTeamId,
+    });
+  }
+  const pinnedMatchIds = [...new Set(pinPlacements.map((p) => p.matchId))].sort((a, b) => a - b);
+
   const poolsById = new Map(data.pools.map((p) => [p.segmentId, p]));
   const matchesBySegment = new Map<number, SeasonMatch[]>();
   for (const m of data.matches) {
@@ -1149,19 +1788,22 @@ export async function scheduleSeason(
       continue;
     }
     for (const m of segMatches) {
-      if (m.homeTeamId == null || m.awayTeamId == null) continue;
-      if (m.status !== "pending") continue; // 已开赛/已完赛：保持现状
-      if (m.override && m.kickoffTime != null) continue; // 越窗改期：保留人工决定
-      movable.set(m.id, m);
+      if (isMovableSeasonMatch(seg, m, eff)) movable.set(m.id, m);
     }
   }
+
+  // 钉子只和不动场/其他钉子比档位；可动场交给求解器让位。冲突在求解前拒绝。
+  const pinConflicts = validateSeasonPins(data, pins, new Set(movable.keys()), rules);
+  if (pinConflicts.length > 0) throw new SeasonPinConflictError(pinConflicts);
+  for (const id of pinByMatch.keys()) movable.delete(id);
 
   // 1) 初始化：scheduleWindow 逐段跑，历史（上一场时刻）跨段累积
   const state = new Map<number, SlotPos>();
   {
     const events: Array<{ at: number; teamId: number; wasHome: boolean }> = [];
     for (const p of data.placements) {
-      if (movable.has(p.matchId)) continue; // 可动场的旧时刻不进历史（求解会给它新位置）
+      // 可动场和钉住场的旧时刻都不进历史：前者由求解重排，后者以钉子档位为准
+      if (movable.has(p.matchId) || pinByMatch.has(p.matchId)) continue;
       // 历史脏数据（坏 week/time）由 auditSeason 报 hard；这里不能因为 absHours 抛错把预览打成 500。
       let at: number;
       try {
@@ -1173,45 +1815,58 @@ export async function scheduleSeason(
       if (p.awayTeamId != null) events.push({ at, teamId: p.awayTeamId, wasHome: false });
     }
     for (const seg of ordered) {
+      if (seg.lockedAt != null) continue; // 已公布：不动
       const eff = effById.get(seg.id);
-      if (!eff || seg.lockedAt != null || slotCountOf(eff) === 0) continue;
-      const schedMatches = (matchesBySegment.get(seg.id) ?? [])
-        .filter((m) => movable.has(m.id))
-        .map((m) => ({ id: m.id, slot: m.slot, homeTeamId: m.homeTeamId!, awayTeamId: m.awayTeamId! }));
-      if (schedMatches.length === 0) continue;
-      // 与窗口级 loadHistory 同口径：只看窗口开始之前的场
-      const windowStart = absHours(seg.week, eff.dayStart, "00:00");
-      const history: History = new Map();
-      for (const ev of events) {
-        if (ev.at >= windowStart) continue;
-        const prev = history.get(ev.teamId);
-        if (!prev || prev.lastStartHours < ev.at)
-          history.set(ev.teamId, { lastStartHours: ev.at, lastWasHome: ev.wasHome });
+      if (eff && slotCountOf(eff) > 0) {
+        const schedMatches = (matchesBySegment.get(seg.id) ?? [])
+          .filter((m) => movable.has(m.id))
+          .map((m) => ({ id: m.id, slot: m.slot, homeTeamId: m.homeTeamId!, awayTeamId: m.awayTeamId! }));
+        if (schedMatches.length > 0) {
+          // 与窗口级 loadHistory 同口径：只看窗口开始之前的场
+          const windowStart = absHours(seg.week, eff.dayStart, "00:00");
+          const history: History = new Map();
+          for (const ev of events) {
+            if (ev.at >= windowStart) continue;
+            const prev = history.get(ev.teamId);
+            if (!prev || prev.lastStartHours < ev.at)
+              history.set(ev.teamId, { lastStartHours: ev.at, lastWasHome: ev.wasHome });
+          }
+          const { assignments } = scheduleWindow({
+            week: seg.week,
+            dayStart: eff.dayStart,
+            dayEnd: eff.dayEnd,
+            pool: eff.pool,
+            matches: schedMatches,
+            history,
+          });
+          for (const a of assignments) {
+            state.set(a.matchId, { segmentId: seg.id, day: a.day, time: a.time });
+            const m = movable.get(a.matchId)!;
+            const at = absHours(seg.week, a.day, a.time);
+            if (m.homeTeamId != null) events.push({ at, teamId: m.homeTeamId, wasHome: true });
+            if (m.awayTeamId != null) events.push({ at, teamId: m.awayTeamId, wasHome: false });
+          }
+        }
       }
-      const { assignments } = scheduleWindow({
-        week: seg.week,
-        dayStart: eff.dayStart,
-        dayEnd: eff.dayEnd,
-        pool: eff.pool,
-        matches: schedMatches,
-        history,
-      });
-      for (const a of assignments) {
-        state.set(a.matchId, { segmentId: seg.id, day: a.day, time: a.time });
-        const m = movable.get(a.matchId)!;
-        const at = absHours(seg.week, a.day, a.time);
-        if (m.homeTeamId != null) events.push({ at, teamId: m.homeTeamId, wasHome: true });
-        if (m.awayTeamId != null) events.push({ at, teamId: m.awayTeamId, wasHome: false });
+      // 钉住的场次不经过 scheduleWindow，但同样占用球队历史（按钉子档位）
+      for (const p of pinPlacements) {
+        if (p.segmentId !== seg.id) continue;
+        const at = absHours(seg.week, p.day, p.time);
+        if (p.homeTeamId != null) events.push({ at, teamId: p.homeTeamId, wasHome: true });
+        if (p.awayTeamId != null) events.push({ at, teamId: p.awayTeamId, wasHome: false });
       }
     }
   }
 
   const assignedIds = new Set(state.keys());
-  // 不动场 = 提案没覆盖的现有时刻（unplaced 场保留旧时刻，不凭空消失）
-  const fixed = data.placements.filter((p) => !assignedIds.has(p.matchId));
+  // 不动场 = 提案没覆盖的现有时刻（unplaced 场保留旧时刻，不凭空消失）；
+  // 钉住场次单独覆盖：以钉子档位为准，不用库里的旧时刻（两者可能不同）。
+  const fixed = [
+    ...data.placements.filter((p) => !assignedIds.has(p.matchId) && !pinByMatch.has(p.matchId)),
+    ...pinPlacements,
+  ];
 
   // 2) 局部搜索：段内换天/换时刻；单档段（末轮折叠/slot_override）没有移动空间，不参与
-  const segmentsById = new Map(data.segments.map((s) => [s.id, s]));
   const optionsBySegment = new Map<number, Array<{ day: number; time: string }>>();
   for (const [id, eff] of effById) {
     const list: Array<{ day: number; time: string }> = [];
@@ -1319,6 +1974,7 @@ export async function scheduleSeason(
       seed,
       steps,
       assignments,
+      pinnedMatchIds,
       metrics: bestAudit.metrics,
       violations: bestAudit.violations,
       unplacedMatchIds: [...movable.keys()].filter((id) => !bestAssignedIds.has(id)),
@@ -1331,7 +1987,10 @@ export async function scheduleSeason(
   // 不再返回搜索前的旧快照。
   const assignedByAny = new Set(candidates.flatMap((c) => c.assignments.map((a) => a.matchId)));
   const resultUnplaced = [...movable.keys()].filter((id) => !assignedByAny.has(id));
-  const resultFixed = data.placements.filter((p) => !assignedByAny.has(p.matchId));
+  const resultFixed = [
+    ...data.placements.filter((p) => !assignedByAny.has(p.matchId) && !pinByMatch.has(p.matchId)),
+    ...pinPlacements,
+  ];
 
   return {
     seasonId,

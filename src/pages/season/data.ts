@@ -3,7 +3,7 @@
 // preview / commit / publish / restore 操作，以及赛季级 useSeasonSchedule hook。
 // 页面（SeasonSchedulePage）与赛历/宽屏两个视图都从这里拿数据。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../../api";
+import { ApiError, api } from "../../api";
 
 // —— 后端 DTO（worker/routes/admin/kickoffSeason.ts 的响应形状）——
 
@@ -24,14 +24,43 @@ export type SegmentDto = {
   matchCount: number;
   scheduledCount: number;
   playableCount: number;
+  /**
+   * 该段的时刻池（day → 档位），与 worker/lib/kickoffSeason.ts 的 SegmentPool.pool 同形。
+   * GET /schedule 现在会带池子；`{}` 表示该段没有可开球档位（钉住按钮置灰），
+   * `null` 只是防御性兜底（旧响应缺键是 `undefined`）；两者都回落时间输入，由 PUT 校验档位。
+   */
+  pool?: Record<number, Array<{ time: string }>> | null;
 };
 
+/** 赛季级排期钉子（worker/routes/admin/kickoffSeason.ts 的 pins 形状） */
+export type SeasonPinDto = {
+  matchId: number;
+  segmentId: number;
+  day: number;
+  time: string;
+  note: string | null;
+  createdBy?: number | null;
+  createdAt?: string;
+};
+
+/** PUT /schedule/pins/:matchId 的请求体；note 省略 = 不写备注 */
+export type SeasonPinInput = {
+  segmentId: number;
+  day: number;
+  time: string;
+  note?: string | null;
+};
+
+/** 与 worker/lib/kickoffSeason.ts 的 SeasonViolation 同形（体检 / explain 的 blockers 共用） */
 export type SeasonViolationDto = {
   matchId: number; // 0 = 池容量类违规
   level: "hard" | "soft" | "report";
   reason: string;
   teamId?: number;
-  segmentId?: number;
+  segmentId?: number | null;
+  relatedMatchId?: number;
+  day?: number;
+  time?: string;
 };
 
 export type RevisionDto = {
@@ -61,17 +90,60 @@ export type OverviewDto = {
     unplayable: number;
   };
   segments: SegmentDto[];
-  placements: Array<{ matchId: number; segmentId: number; week: number; day: number; time: string; override: boolean; reason: string | null; homeTeamName: string | null; awayTeamName: string | null }>;
+  /**
+   * segmentId 可为 null（后端 SeasonPlacement 同形）：时刻还在、但映射不到排期段的「烂账」。
+   * 这类场次只在 counts.unmatched 里计数，赛历/总览不展示，解释入口也必须禁用（R59）。
+   */
+  placements: Array<{ matchId: number; segmentId: number | null; week: number; day: number; time: string; override: boolean; reason: string | null; homeTeamName: string | null; awayTeamName: string | null }>;
   unmatchedMatchIds: number[];
   /** 至少落入过一个非草稿版本的段：用于区分「已保存」与「草稿」 */
   savedSegmentIds: number[];
   violations: SeasonViolationDto[];
   revisions: RevisionDto[];
+  /** season_rule 全量行（后端保证至少有一行 all）；规则抽屉是它的唯一编辑入口 */
+  rules: SeasonRuleDto[];
+  /** 赛季级钉子（Task 3 起 GET /schedule 内联；旧后端没有时按空数组） */
+  pins?: SeasonPinDto[];
   /**
    * 0039 §4.3：stage_round_window 映射行（段=窗口，windowId 即 segments[].id）。
    * 可选字段：后端未部署/未迁移时响应里没有它，展示一律回落裸 round（旧口径）。
    */
   stageRoundWindows?: StageRoundWindowDto[];
+};
+
+/** 与 worker/lib/kickoffSeason.ts 的 SeasonRule 同形（GET/PUT /schedule/rules） */
+export type SeasonRuleDto = {
+  competition: "all" | "top" | "sub" | "cup";
+  minGapHours: number;
+  softGapHours: number;
+  reportGapHours: number;
+  consecutiveHomeExempt: boolean;
+  lastRoundSimultaneous: boolean;
+};
+
+export type RuleImpactCounts = { hard: number; soft: number; report: number };
+
+/** PUT /schedule/rules 且 body 带 dryRun: true 的试算结果：before=当前库里的规则，after=提交的规则 */
+export type RuleImpactDto = {
+  before: RuleImpactCounts;
+  after: RuleImpactCounts;
+  delta: RuleImpactCounts;
+  byCompetition: Array<{
+    competition: SeasonRuleDto["competition"];
+    before: RuleImpactCounts;
+    after: RuleImpactCounts;
+  }>;
+};
+
+/**
+ * POST /schedule/explain 的响应：与 worker/lib/kickoffSeason.ts 的 SeasonExplain 同形（R58）。
+ * blockers 保留完整 SeasonViolation（level/matchId/relatedMatchId/reason/segmentId/day/time），
+ * alternatives 只给同段其它时刻及其硬/软/报告计数；locked 段的 alternatives 恒为空。
+ */
+export type SeasonExplainDto = {
+  locked: boolean;
+  blockers: SeasonViolationDto[];
+  alternatives: Array<{ segmentId: number; day: number; time: string; counts: RuleImpactCounts }>;
 };
 
 /** 0039 §4.3：GET /schedule 的映射行（worker/routes/admin/kickoffSeason.ts:192 组装） */
@@ -99,6 +171,8 @@ export type CandidateDto = {
   steps: number;
   metrics: CandidateMetrics;
   violations: SeasonViolationDto[];
+  /** 该候选自己的钉子数（后端求解时按钉子固定）；旧后端没有这个键，展示按 0 */
+  pinnedMatchIds?: number[];
   /** 该候选自己还没落档的场次；结果级 unplacedMatchIds 是三套并集，不能拿来判断单套 */
   unplacedMatchIds: number[];
   hash: string;
@@ -155,6 +229,21 @@ export function segmentStatus(seg: SegmentDto, savedSegmentIds: readonly number[
   return savedSegmentIds.includes(seg.id) ? "saved" : "draft";
 }
 
+/** 该段某一天的候选档位（去重升序）；池子缺失时返回空数组，由调用方决定回落方式 */
+export function segmentPoolTimes(seg: SegmentDto, day: number): string[] {
+  const slots = seg.pool?.[day] ?? [];
+  return [...new Set(slots.map((slot) => slot.time))].sort();
+}
+
+/**
+ * 段是否还有可开球档位：池子缺失视为「未知」→ 保持可点（PUT 会以 400 兜底），
+ * 带池子但全空才是真的没档位（钉住按钮置灰）。
+ */
+export function segmentHasKickoffSlots(seg: SegmentDto): boolean {
+  if (seg.pool == null) return true;
+  return Object.values(seg.pool).some((slots) => slots.length > 0);
+}
+
 /** 三套候选里挑综合最优：先排除自己还有未落档场次的候选，再按硬→软→报告比较 */
 export function pickBest(candidates: CandidateDto[]): CandidateDto | null {
   if (candidates.length === 0) return null;
@@ -174,6 +263,20 @@ export function violationsBySegment(overview: OverviewDto | null): Map<number, S
     m.set(v.segmentId, [...(m.get(v.segmentId) ?? []), v]);
   }
   return m;
+}
+
+/**
+ * 解释入口的准入：只有「有落位且段已知」的场次才能问 explain（R59/R61）。
+ * 没落位的场次在 inspector 里本来就不出行；segmentId null 的烂账行即使出现也置灰，
+ * hook 侧同样返回 null（不发请求）。
+ */
+export function explainSubject(
+  overview: OverviewDto | null,
+  matchId: number,
+): { segmentId: number; day: number; time: string } | null {
+  const p = overview?.placements.find((x) => x.matchId === matchId);
+  if (!p || p.segmentId == null) return null;
+  return { segmentId: p.segmentId, day: p.day, time: p.time };
 }
 
 /**
@@ -312,6 +415,18 @@ export function segmentRoundDisplay(
 }
 
 /**
+ * 钉子 409 的提示文案：服务端把第一条具体冲突放在 Error 的 conflicts[] 里，
+ * 只显示「钉子冲突」用户不知道是哪一档，拼上冲突原因才可指导修改（F4b）。
+ */
+export function pinErrorMessage(e: unknown): string {
+  const base = e instanceof Error ? e.message : "操作失败";
+  if (!(e instanceof ApiError) || !Array.isArray(e.conflicts)) return base;
+  const first = e.conflicts[0] as { message?: unknown } | undefined;
+  const detail = typeof first?.message === "string" ? first.message : "";
+  return detail ? `${base}：${detail}` : base;
+}
+
+/**
  * 赛季排期总览 hook：GET /api/admin/seasons/:id/schedule + 四个写操作。
  * seasonId 来自路由参数（不再走 /windows 反查）；沿用 seasonIdRef 防旧响应覆盖新总览。
  */
@@ -321,6 +436,7 @@ export function useSeasonSchedule(seasonId: number) {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
+  const [ruleImpact, setRuleImpact] = useState<RuleImpactDto | null>(null);
   // 赛季切换后旧请求可能晚回来；用 ref 记当前赛季，别让旧响应覆盖新总览。
   const seasonIdRef = useRef(seasonId);
   useEffect(() => {
@@ -331,13 +447,14 @@ export function useSeasonSchedule(seasonId: number) {
     const requested = seasonId;
     const body = await api<OverviewDto>(`/api/admin/seasons/${requested}/schedule`);
     if (seasonIdRef.current !== requested || body.season.id !== requested) return;
-    setOverview(body);
+    setOverview({ ...body, rules: body.rules ?? [] });
   }, [seasonId]);
 
   useEffect(() => {
     setOverview(null);
     setPreview(null);
     setMsg(null);
+    setRuleImpact(null);
     setLoading(true);
     let alive = true;
     loadOverview()
@@ -369,6 +486,29 @@ export function useSeasonSchedule(seasonId: number) {
     }
   }, []);
 
+  /**
+   * 钉子写操作：与 act 同一套 busy/msg 纪律，但返回是否成功——
+   * 弹层失败要保持打开并显示服务端文案（R57），成功后 hook 侧已重拉总览。
+   */
+  const pinWrite = useCallback(
+    async (fn: () => Promise<void>, note: string): Promise<boolean> => {
+      setBusy(true);
+      setMsg(null);
+      try {
+        await fn();
+        await refresh();
+        setMsg(note);
+        return true;
+      } catch (e) {
+        setMsg(pinErrorMessage(e));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refresh],
+  );
+
   // —— 排法预览：整季三套候选 ——
   const genPreview = () =>
     act(async () => {
@@ -383,6 +523,29 @@ export function useSeasonSchedule(seasonId: number) {
         ? `已生成 3 套方案：最优 ${best.key}（硬 ${best.metrics.hard} / 软 ${best.metrics.soft}）`
         : "没有可排的场次";
     });
+
+  // —— 规则：PUT 全量替换；先 dryRun 试算影响，再落库并刷新体检 ——
+  const previewRules = (rules: SeasonRuleDto[]) =>
+    act(async () => {
+      const r = await api<{ impact: RuleImpactDto }>(`/api/admin/seasons/${seasonId}/schedule/rules`, {
+        method: "PUT",
+        body: { rules, dryRun: true },
+      });
+      // 赛季已切走：试算结果属于旧赛季，别写进新赛季的抽屉
+      if (seasonIdRef.current !== seasonId) return null;
+      setRuleImpact(r.impact);
+      return null;
+    });
+
+  const saveRules = (rules: SeasonRuleDto[]) =>
+    act(async () => {
+      await api(`/api/admin/seasons/${seasonId}/schedule/rules`, { method: "PUT", body: { rules } });
+      setRuleImpact(null);
+      await refresh();
+      return "规则已保存，已按新规则重算体检。";
+    });
+
+  const clearRuleImpact = useCallback(() => setRuleImpact(null), []);
 
   const commitCandidate = (candidate: CandidateDto, segmentIds?: number[]) =>
     act(async () => {
@@ -458,6 +621,27 @@ export function useSeasonSchedule(seasonId: number) {
       }`;
     });
 
+  // —— 钉子：PUT 是 upsert，DELETE 取消；写完重拉总览（徽标只认 pins） ——
+  const setPin = (matchId: number, input: SeasonPinInput) =>
+    pinWrite(async () => {
+      await api(`/api/admin/seasons/${seasonId}/schedule/pins/${matchId}`, { method: "PUT", body: input });
+    }, "已钉住。");
+
+  const clearPin = (matchId: number) =>
+    pinWrite(async () => {
+      await api(`/api/admin/seasons/${seasonId}/schedule/pins/${matchId}`, { method: "DELETE" });
+    }, "已取消钉住。");
+
+  // —— 解释：只按当前落位问「会撞什么」，不写库（R62 只是参考，不改排期） ——
+  const explain = (matchId: number): Promise<SeasonExplainDto | null> => {
+    const subject = explainSubject(overview, matchId);
+    if (!subject) return Promise.resolve(null);
+    return api<SeasonExplainDto>(`/api/admin/seasons/${seasonId}/schedule/explain`, {
+      method: "POST",
+      body: { matchId, ...subject },
+    });
+  };
+
   return {
     overview,
     preview,
@@ -466,10 +650,17 @@ export function useSeasonSchedule(seasonId: number) {
     msg,
     setMsg,
     refresh,
+    ruleImpact,
+    clearRuleImpact,
+    previewRules,
+    saveRules,
     genPreview,
     commitCandidate,
     applySuggestion,
     publishRevision,
     restoreRevision,
+    setPin,
+    clearPin,
+    explain,
   };
 }

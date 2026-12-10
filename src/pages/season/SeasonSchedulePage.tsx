@@ -14,9 +14,11 @@ import {
   useSeasonSchedule,
   violationsBySegment,
   type RevisionDto,
+  type SeasonExplainDto,
 } from "./data";
 import { buildLanes, CalendarView } from "./CalendarView";
-import { boardMinWidth, BoardView, ProposalSheet } from "./BoardView";
+import { boardMinWidth, BoardView, ExplainPanel, PinDialog, ProposalSheet } from "./BoardView";
+import { SeasonRulesDrawer } from "./SeasonRulesDrawer";
 
 type View = "calendar" | "board";
 
@@ -85,12 +87,20 @@ export function SeasonSchedulePage() {
     busy,
     loading,
     msg,
+    setMsg,
     refresh,
+    ruleImpact,
+    clearRuleImpact,
+    previewRules,
+    saveRules,
     genPreview,
     commitCandidate,
     applySuggestion,
     publishRevision,
     restoreRevision,
+    setPin,
+    clearPin,
+    explain,
   } = useSeasonSchedule(seasonId);
   const rows = useMemo(() => tournamentRows(overview), [overview]);
   const lanes = useMemo(() => buildLanes(overview), [overview]);
@@ -133,6 +143,76 @@ export function SeasonSchedulePage() {
   useEffect(() => {
     if (proposalModal && !preview) setProposalModal(null);
   }, [preview, proposalModal]);
+
+  // 规则抽屉：四行规则 + 影响试算；保存后 hook 会刷新总览（体检/违规跟着重算）
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const rules = useMemo(() => overview?.rules ?? [], [overview]);
+
+  // 钉子弹层：行来自 placements，段 id 由该场反查；切赛季清掉旧目标
+  const [pinTarget, setPinTarget] = useState<{ matchId: number; segmentId: number } | null>(null);
+  useEffect(() => {
+    setPinTarget(null);
+  }, [seasonId]);
+  const openPin = (matchId: number) => {
+    const placement = overview?.placements.find((p) => p.matchId === matchId);
+    // 段未知的烂账行没有落点可钉（钉子弹层按 segmentId 反查段）
+    if (!placement || placement.segmentId == null) return;
+    setMsg(null);
+    setPinTarget({ matchId, segmentId: placement.segmentId });
+  };
+  // 刷新后仍按 matchId 取最新落点，弹层默认值跟着服务端数据走
+  const pinSeg = pinTarget ? (overview?.segments.find((s) => s.id === pinTarget.segmentId) ?? null) : null;
+  const pinPlacement = pinTarget
+    ? (overview?.placements.find((p) => p.matchId === pinTarget.matchId) ?? null)
+    : null;
+
+  // 解释弹层（P2）：按当前落位问后端「会撞什么」，只读，不改总览 / 排期
+  const [explainTarget, setExplainTarget] = useState<number | null>(null);
+  const [explainData, setExplainData] = useState<SeasonExplainDto | null>(null);
+  const [explainError, setExplainError] = useState<string | null>(null);
+  const [explainLoading, setExplainLoading] = useState(false);
+  // 连点 / 关闭后丢弃在途响应：旧场次的解释不能盖掉新的
+  const explainSeq = useRef(0);
+  useEffect(() => {
+    explainSeq.current += 1;
+    setExplainTarget(null);
+    setExplainData(null);
+    setExplainError(null);
+    setExplainLoading(false);
+  }, [seasonId]);
+  const closeExplain = () => {
+    explainSeq.current += 1;
+    setExplainTarget(null);
+    setExplainData(null);
+    setExplainError(null);
+    setExplainLoading(false);
+  };
+  const openExplain = (matchId: number) => {
+    const seq = ++explainSeq.current;
+    setMsg(null);
+    setExplainTarget(matchId);
+    setExplainData(null);
+    setExplainError(null);
+    setExplainLoading(true);
+    void explain(matchId)
+      .then((data) => {
+        if (explainSeq.current !== seq) return;
+        // 落位在请求途中被清掉（R61）：保持面板打开，说清为什么没结果
+        if (!data) {
+          setExplainError("这场没有有效落点，没法解释。");
+          return;
+        }
+        setExplainData(data);
+      })
+      .catch((e) => {
+        if (explainSeq.current !== seq) return;
+        // 失败保持面板打开并显示服务端文案（R61）
+        setExplainError(e instanceof Error ? e.message : "解释失败");
+      })
+      .finally(() => {
+        if (explainSeq.current === seq) setExplainLoading(false);
+      });
+  };
 
   // 操作反馈 toast：hook 的 msg 更新即弹（沿用 msg 文案范式），2.6s 自动收起
   const [toast, setToast] = useState<string | null>(null);
@@ -202,6 +282,17 @@ export function SeasonSchedulePage() {
               </button>
             )}
           </div>
+          <button
+            className="btn ghost"
+            type="button"
+            onClick={() => {
+              setMsg(null);
+              clearRuleImpact();
+              setRulesOpen(true);
+            }}
+          >
+            规则
+          </button>
           {view === "calendar" ? (
             <button className="btn" type="button" onClick={() => window.print()}>
               导出赛历图
@@ -315,9 +406,23 @@ export function SeasonSchedulePage() {
             overview={overview}
             lanes={lanes}
             violationsBySegment={violBySeg}
+            pins={overview.pins ?? []}
             busy={busy}
             ops={{ genPreview, commitCandidate, applySuggestion, publishRevision, restoreRevision }}
+            onPin={openPin}
+            onUnpin={(matchId) => void clearPin(matchId)}
+            onExplain={openExplain}
           />
+          {explainTarget != null && (
+            <ExplainPanel
+              key={explainTarget}
+              matchId={explainTarget}
+              data={explainData}
+              loading={explainLoading}
+              error={explainError}
+              onClose={closeExplain}
+            />
+          )}
           {proposalModal && preview && (
             <ProposalSheet
               preview={preview}
@@ -327,8 +432,43 @@ export function SeasonSchedulePage() {
               onClose={() => setProposalModal(null)}
             />
           )}
+          {pinTarget && pinSeg && (
+            <PinDialog
+              key={pinTarget.matchId}
+              matchId={pinTarget.matchId}
+              seg={pinSeg}
+              placement={pinPlacement}
+              busy={busy}
+              error={msg}
+              onClose={() => setPinTarget(null)}
+              onConfirm={(input) => {
+                void (async () => {
+                  const ok = await setPin(pinTarget.matchId, {
+                    segmentId: pinTarget.segmentId,
+                    day: input.day,
+                    time: input.time,
+                    ...(input.note ? { note: input.note } : {}),
+                  });
+                  // 失败保持弹层打开，msg 里是服务端文案（R57）
+                  if (ok) setPinTarget(null);
+                })();
+              }}
+            />
+          )}
         </>
       )}
+
+      <SeasonRulesDrawer
+        open={rulesOpen}
+        rules={rules}
+        busy={busy}
+        impact={ruleImpact}
+        message={msg}
+        onClose={() => setRulesOpen(false)}
+        onPreview={(next) => void previewRules(next)}
+        onSave={(next) => void saveRules(next)}
+        onClearImpact={clearRuleImpact}
+      />
 
       <div className={`season-toast${toast ? " show" : ""}`} role="status">
         {toast}

@@ -232,14 +232,16 @@ button.btn:disabled {
   opacity: 0.6;
   cursor: default;
 }
-button.btn-ghost {
+button.btn-ghost,
+button.btn.ghost {
   background: transparent;
   color: var(--ink);
   border-color: #ccd5cd;
   font-size: 13px;
   padding: 4px 10px;
 }
-button.btn-ghost:hover:not(:disabled) {
+button.btn-ghost:hover:not(:disabled),
+button.btn.ghost:hover:not(:disabled) {
   background: #eef3ee;
 }
 
@@ -5532,6 +5534,7 @@ button.add-stage {
   body:has(.cal-view) .topbar,
   body:has(.cal-view) .app-footer,
   body:has(.cal-view) .season-head-actions,
+  body:has(.cal-view) .season-rule-drawer,
   body:has(.cal-view) .season-breadcrumb,
   body:has(.cal-view) .cal-phase-strip,
   body:has(.cal-view) .cal-mobile-note,
@@ -6010,6 +6013,13 @@ button.add-stage {
 }
 .sb-tag.ok { color: var(--pitch-800); border-color: #bfd8c7; background: #f0f7f2; }
 .sb-tag.hard { color: var(--hard); border-color: #e2c2bc; background: var(--hard-soft); }
+/* 钉子：状态列里的「已钉住」徽标 + 行内动作（不另加列，保持 5 列场次表宽度） */
+.sb-tag.pin { margin-left: 6px; color: var(--pitch-800); border-color: #c8d9cc; background: #eef6f0; }
+.sb-pin-btn { margin-left: 6px; }
+.sb-pin-btn:disabled { color: var(--muted); cursor: not-allowed; text-decoration: none; }
+/* 解释（P2）：状态列第二个行内动作，与钉子同款文字按钮 */
+.sb-explain-btn { margin-left: 6px; }
+.sb-explain-btn:disabled { color: var(--muted); cursor: not-allowed; text-decoration: none; }
 .sb-conflict-box {
   border: 1px solid #edd4cf;
   border-left: 3px solid var(--hard);
@@ -6151,6 +6161,37 @@ button.add-stage {
 }
 .season-sheet-body { padding: 16px 18px 20px; }
 
+/* 钉子弹层：窄表单（日期 / 档位 / 备注 + 操作） */
+.pin-sheet { width: min(420px, 100%); }
+.pin-form { display: grid; gap: 12px; }
+.pin-field { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
+.pin-field select,
+.pin-field input {
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: #fff;
+}
+.pin-error { margin: 0; color: var(--hard); font-size: 12px; }
+.pin-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* 解释弹层（P2）：blockers 复用 sb-conflict-box；替代时刻是可点的档位按钮（只展示 counts） */
+.explain-sheet { width: min(520px, 100%); }
+.sb-explain-alts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sb-explain-alt {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+}
+.sb-explain-alt:hover { border-color: var(--pitch); }
+.sb-explain-alt.picked { border-color: var(--pitch); background: #eef6f0; }
+.sb-explain-pick { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+
 /* 三套排法 */
 .sb-proposals {
   display: grid;
@@ -6225,6 +6266,105 @@ button.add-stage {
   max-width: min(480px, calc(100vw - 40px));
 }
 .season-toast.show { opacity: 1; transform: translateY(0); }
+
+/* 规则抽屉（右侧固定窄栏，mockup §7.1）：375px 下也一列放下，不横向溢出 */
+.season-rule-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 49;
+  width: min(420px, 100vw);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px 20px;
+  background: var(--paper);
+  border-left: 1px solid var(--line-strong);
+  box-shadow: -16px 0 48px rgba(10, 61, 36, 0.16);
+  overflow-y: auto;
+}
+.season-rule-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.season-rule-head h2 { margin: 0 0 4px; font-family: var(--font-display); font-size: 22px; }
+.season-rule-head p { margin: 0; font-size: 12px; line-height: 1.5; }
+.season-rule-rows { display: grid; gap: 10px; }
+.season-rule-row {
+  margin: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: grid;
+  gap: 8px;
+}
+.season-rule-row legend { padding: 0 4px; font-weight: 600; font-size: 13px; }
+.season-rule-row label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.season-rule-row input[type="number"] {
+  width: 84px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.season-rule-row input[type="number"]:focus { outline: 2px solid rgba(15, 81, 50, 0.25); outline-offset: 1px; }
+.season-rule-row label.season-rule-check { justify-content: flex-start; flex-wrap: wrap; }
+.season-rule-row p { margin: 0; font-size: 12px; }
+.season-rule-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.season-rule-impact {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.season-rule-impact p { margin: 2px 0; }
+/* 试算表：四列定宽紧凑表，375px 窄栏下（抽屉内宽约 339px）仍不折行、不横滚 */
+.season-rule-impact-table {
+  width: 100%;
+  margin-top: 6px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 11px;
+}
+.season-rule-impact-table th,
+.season-rule-impact-table td {
+  padding: 2px 4px;
+  text-align: right;
+  white-space: nowrap;
+}
+.season-rule-impact-table th:first-child,
+.season-rule-impact-table td:first-child { text-align: left; }
+.season-rule-impact-table thead th {
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-weight: 600;
+}
+.season-rule-impact-table tbody tr.is-zero { color: var(--muted); }
+.season-rule-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  color: var(--pitch-800);
+  font-size: 11px;
+  font-weight: 600;
+}
+.season-rule-row.is-invalid { border-color: var(--hard); }
+.season-rule-error { margin: 0; color: var(--hard); font-size: 12px; line-height: 1.5; }
 
 @media (max-width: 820px) {
   .sb-ins-layout { grid-template-columns: 1fr; gap: 14px; }

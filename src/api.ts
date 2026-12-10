@@ -1,11 +1,14 @@
 export class ApiError extends Error {
   status: number;
   code: string;
+  /** 服务端错误体里的 conflicts 数组（钉子冲突等），不是数组时为 undefined */
+  conflicts?: unknown;
 
-  constructor(message: string, status: number, code: string) {
+  constructor(message: string, status: number, code: string, conflicts?: unknown) {
     super(message);
     this.status = status;
     this.code = code;
+    this.conflicts = conflicts;
   }
 }
 
@@ -49,13 +52,20 @@ export async function api<T>(
     });
     const data: unknown = await res.json().catch(() => null);
     if (!res.ok) {
-      const err = (data ?? {}) as { message?: string; code?: string };
+      const err = (data ?? {}) as { message?: string; code?: string; conflicts?: unknown };
       // 用着网站时密码被重置：陈旧会话收到此 403 就硬跳改密码页，不弹错误
       if (res.status === 403 && err.code === "password_change_required") {
         window.location.href = "/password";
         throw new ApiError("密码刚被重置，请先设置新密码", res.status, err.code);
       }
-      throw new ApiError(err.message ?? fallbackMessage(res.status), res.status, err.code ?? "error");
+      // 钉子冲突等错误体带结构化 conflicts 数组；调用方直接读，不用再解析 response
+      const conflicts = Array.isArray(err.conflicts) ? err.conflicts : undefined;
+      throw new ApiError(
+        err.message ?? fallbackMessage(res.status),
+        res.status,
+        err.code ?? "error",
+        conflicts
+      );
     }
     return data as T;
   } catch (e) {

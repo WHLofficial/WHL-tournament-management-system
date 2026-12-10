@@ -163,6 +163,8 @@ export function CalendarView({
   const placementsBySegment = useMemo(() => {
     const m = new Map<number, OverviewDto["placements"][number][]>();
     for (const p of [...overview.placements].sort((a, b) => a.matchId - b.matchId)) {
+      // 段未知的烂账行没有归属格可画（后端用 counts.unmatched 单独计数）
+      if (p.segmentId == null) continue;
       m.set(p.segmentId, [...(m.get(p.segmentId) ?? []), p]);
     }
     return m;
