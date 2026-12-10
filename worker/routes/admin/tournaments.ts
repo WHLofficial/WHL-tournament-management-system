@@ -2,10 +2,12 @@ import { Hono } from "hono";
 import type { AppEnv, Bindings } from "../../env";
 import {
   DEFAULT_TOURNAMENT_CONFIG,
+  isKnockoutKind,
   type DeductionDTO,
   type EntryDTO,
   type PlayerDTO,
   type StageEntryDTO,
+  type StageKind,
   type StageRosterState,
   type TournamentDTO,
 } from "../../../shared/types";
@@ -373,7 +375,7 @@ app.post("/:id/rebuild-standings", async (c) => {
       .bind(stageId, id)
       .first<{ id: number; kind: string; sort_order: number }>();
     if (!stage) return c.json({ message: "阶段不存在" }, 404);
-    if (stage.kind === "elim") {
+    if (isKnockoutKind(stage.kind as StageKind)) {
       return c.json({ message: "淘汰赛阶段没有积分榜" }, 400);
     }
     stmts = await buildStandingsChainStmts(c.env.DB, stageId);

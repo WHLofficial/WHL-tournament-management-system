@@ -90,21 +90,35 @@ async function loadMatchCtx(db: D1Database, matchId: number): Promise<MatchCtx> 
   return { m: row, stageKind: row.stage_kind, tournamentId: row.tournament_id };
 }
 
-// 淘汰赛结构闸门（资格赛按同一套树结构校验）：首轮场次数不是 2 的幂时后续轮次尚未铺开，开打入口一律拒绝
+// 淘汰赛结构闸门（资格赛按同一套树结构校验）：每棵树首轮场次数不是 2 的幂时后续轮次尚未铺开，
+// 开打入口一律拒绝。资格赛同一阶段有多棵树，必须按 tree_no 分组计数，不能把整阶段相加。
 async function assertBracketReady(db: D1Database, ctx: MatchCtx) {
   if (!isKnockoutKind(ctx.stageKind)) return;
   const rows =
     (
       await db
         .prepare(
-          `SELECT id, round, slot, leg, home_entry_id, away_entry_id, winner_entry_id, status, note
-           FROM match WHERE stage_id = ? AND round = 1 ORDER BY slot, leg`
+          `SELECT id, round, slot, leg, home_entry_id, away_entry_id, winner_entry_id, status, note, tree_no
+           FROM match WHERE stage_id = ? AND round = 1 ORDER BY tree_no, slot, leg`
         )
         .bind(ctx.m.stage_id)
-        .all<ManualRow>()
+        .all<ManualRow & { tree_no: number | null }>()
     ).results ?? [];
-  const err = firstRoundSizeError(rows);
-  if (err) throw new HttpError(409, err);
+  if (rows.length === 0) {
+    const err = firstRoundSizeError([]);
+    if (err) throw new HttpError(409, err);
+  }
+  const byTree = new Map<number, ManualRow[]>();
+  for (const row of rows) {
+    const tree = row.tree_no ?? 0;
+    const group = byTree.get(tree);
+    if (group) group.push(row);
+    else byTree.set(tree, [row]);
+  }
+  for (const [tree, group] of byTree) {
+    const err = firstRoundSizeError(group);
+    if (err) throw new HttpError(409, tree === 0 ? err : `资格赛第 ${tree} 棵树：${err}`);
+  }
 }
 
 /**

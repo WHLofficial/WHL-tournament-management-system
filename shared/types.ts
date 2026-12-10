@@ -19,7 +19,7 @@ export type {
 export type Role = "coach" | "admin" | "superadmin";
 export type TournamentStatus = "draft" | "registering" | "running" | "archived";
 export type TournamentFormat = "single_elim" | "round_robin" | "group_knockout" | "custom";
-export type StageKind = "elim" | "round_robin" | "group" | "qualifier" | "qualifier";
+export type StageKind = "elim" | "round_robin" | "group" | "qualifier";
 /**
  * 淘汰赛型阶段：有对阵树、没有积分榜。资格赛按树形淘汰推进，和 elim 同属一类；
  * 但「季军赛」「双方弃权判定」这类规则只对 elim 成立，不要用这个函数代替判断。

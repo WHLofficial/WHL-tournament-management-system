@@ -41,6 +41,10 @@ CREATE TABLE schedule_revision_assignment_bak AS SELECT * FROM schedule_revision
 --    先清空，回灌 match 之后再插回（行已快照）。
 DELETE FROM motm_vote;
 
+-- 2b. points_deduction.stage_id 可空：stage_id IS NULL 的全局扣分不随 DROP 级联，
+--     会与回灌的同一 id 冲突。先清空，后面按快照原样插回。
+DELETE FROM points_deduction;
+
 -- 3. 重建 stage：kind 加 qualifier；name 列来自 0008_stage_name.sql，必须保留。
 DROP TABLE stage;
 CREATE TABLE stage (

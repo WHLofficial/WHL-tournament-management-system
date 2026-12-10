@@ -45,7 +45,8 @@ function dbBefore0046(): DatabaseSync {
   return sqlite;
 }
 
-// 存量形态：18 张表各 1 行，覆盖三条与重建冲突的引用路径——
+// 存量形态：18 张表各至少 1 行；points_deduction 额外多一条 stage_id IS NULL 的
+// 全局扣分，它不随 DROP stage 级联，是回灌主键冲突的真实触发点。
 // entry.group_id / schedule_revision_assignment.segment_id 会被 SET NULL 需回填，
 // motm_vote.match_id 是唯一 NO ACTION、必须在 DROP 前清空再插回，其余走级联。
 function seedExistingData(sqlite: DatabaseSync): void {
@@ -67,6 +68,7 @@ function seedExistingData(sqlite: DatabaseSync): void {
       VALUES (1, 1, 10, 50, 40, 'initial', 0);
     INSERT INTO standing (id, stage_id, group_id, entry_id, played) VALUES (1, 10, 40, 50, 1);
     INSERT INTO points_deduction (id, entry_id, stage_id, points) VALUES (1, 50, 10, 3);
+    INSERT INTO points_deduction (id, entry_id, stage_id, points) VALUES (2, 50, NULL, 2);
     INSERT INTO match_event (id, match_id, entry_id, player_id, type, created_by) VALUES (1, 30, 50, 1, 'goal', 1);
     INSERT INTO injury (id, team_id, player_id, event_id) VALUES (1, 1, 1, 1);
     INSERT INTO injury_miss (id, injury_id, match_id) VALUES (1, 1, 30);
@@ -102,6 +104,13 @@ describe("0046 qualifier schema", () => {
     run0046(db);
 
     expect(tableCounts(db)).toEqual(before);
+    // 全局扣分（stage_id IS NULL）不能因重建丢失
+    expect(
+      sqlGet<{ stage_id: number | null; points: number }>(
+        db,
+        "SELECT stage_id, points FROM points_deduction WHERE id=2",
+      ),
+    ).toEqual({ stage_id: null, points: 2 });
     expect(sqlAll(db, "PRAGMA foreign_key_check")).toEqual([]);
     expect(sqlGet<{ integrity_check: string }>(db, "PRAGMA integrity_check")!.integrity_check).toBe("ok");
     // 迁移结束不留 *_bak 快照表
@@ -110,6 +119,12 @@ describe("0046 qualifier schema", () => {
         .map((r) => r.name)
         .filter((n) => n.endsWith("_bak")),
     ).toEqual([]);
+    // DROP TABLE 会带走旧索引，重建的三条必须补回来
+    for (const idx of ["ux_round_window", "idx_stage_tournament", "idx_match_stage_tree"]) {
+      expect(
+        sqlGet<{ name: string }>(db, "SELECT name FROM sqlite_master WHERE type='index' AND name=?", idx),
+      ).toBeTruthy();
+    }
     // 两处 ON DELETE SET NULL 的引用被补回
     expect(sqlGet<{ group_id: number | null }>(db, "SELECT group_id FROM entry WHERE id=50")!.group_id).toBe(40);
     expect(
