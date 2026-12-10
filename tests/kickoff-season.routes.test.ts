@@ -223,6 +223,26 @@ describe("赛季级排期 S5：五端点全链路", () => {
     ]);
     expect(after.revisions[0].hash).toBe(after.revisions[1].hash);
     expect(after.violations.filter((v) => v.level === "hard")).toEqual([]);
+
+    // 8) 钉子：回滚会把已钉场次挪走 → 整次 409，不落 restored 版本
+    const pinned = after.placements.find(
+      (p) => p.segmentId != null && p.matchId > 104
+    );
+    expect(pinned).toBeTruthy();
+    sqlite
+      .prepare(
+        `INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time, note, created_by)
+         VALUES (1, ?, ?, ?, ?, NULL, NULL)`
+      )
+      .run(
+        pinned!.matchId,
+        pinned!.segmentId,
+        pinned!.day === 7 ? 1 : pinned!.day + 1,
+        pinned!.time
+      );
+    const pinRestore = await post(env, "/api/admin/seasons/1/schedule/restore/1");
+    expect(pinRestore.status).toBe(409);
+    expect(await pinRestore.json()).toMatchObject({ message: "钉子冲突" });
   });
 });
 

@@ -1488,7 +1488,7 @@ export type SeasonPinConflict = {
   segmentId: number;
   day: number;
   time: string;
-  reason: "pool" | "capacity" | "gap";
+  reason: "pool" | "capacity" | "gap" | "restore";
   teamId?: number;
   message: string;
 };
@@ -2798,6 +2798,39 @@ export async function restoreSeasonRevision(
     });
   }
   placements.sort((a, b) => a.matchId - b.matchId);
+
+  // 回滚也不能把已钉场次悄悄挪走：目标时刻与钉子不一致就整次拒绝。
+  // 只检查本次回滚实际会写的场次；已开赛/无比分跳过的场次不会被移动。
+  const pins = await listSeasonPins(db, seasonId);
+  if (pins.length > 0) {
+    const targetById = new Map(placements.map((p) => [p.matchId, p]));
+    const pinConflicts: SeasonPinConflict[] = [];
+    for (const pin of pins) {
+      if (!currentPlacementById.has(pin.matchId) || skippedSet.has(pin.matchId)) continue;
+      const next = targetById.get(pin.matchId);
+      if (
+        !next ||
+        next.segmentId !== pin.segmentId ||
+        next.day !== pin.day ||
+        next.time !== pin.time
+      ) {
+        const seg = data.segments.find((s) => s.id === pin.segmentId);
+        const where = seg ? `${seg.tournamentName} ${seg.stream}` : `段 ${pin.segmentId}`;
+        const message = `#${pin.matchId} 已钉在 ${where} 第 ${pin.day} 天 ${pin.time}，回滚会移动或清空它`;
+        pinConflicts.push({
+          aMatchId: pin.matchId,
+          bMatchId: null,
+          segmentId: pin.segmentId,
+          day: pin.day,
+          time: pin.time,
+          reason: "restore",
+          message,
+        });
+      }
+    }
+    if (pinConflicts.length > 0) throw new SeasonPinConflictError(pinConflicts);
+  }
+
   const violations = validateSeason(
     { segments: data.segments, placements, pools: data.pools, season: data.season, matches: data.matches },
     rules
