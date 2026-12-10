@@ -120,7 +120,12 @@ describe("0046 qualifier schema", () => {
         .filter((n) => n.endsWith("_bak")),
     ).toEqual([]);
     // DROP TABLE 会带走旧索引，重建的三条必须补回来
-    for (const idx of ["ux_round_window", "idx_stage_tournament", "idx_match_stage_tree"]) {
+    for (const idx of [
+      "ux_round_window",
+      "idx_round_window_tournament",
+      "idx_stage_tournament",
+      "idx_match_stage_tree",
+    ]) {
       expect(
         sqlGet<{ name: string }>(db, "SELECT name FROM sqlite_master WHERE type='index' AND name=?", idx),
       ).toBeTruthy();
