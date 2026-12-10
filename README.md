@@ -41,4 +41,4 @@ npm run build     # 生产构建
 
 ## 当前版本
 
-**v5.22.0** —— 赛程编排工作台 P1+P2：赛季规则可编辑并带 dryRun 影响预览；计划内钉子（`schedule_pin`）在求解、hash/CAS 与 publish 中生效，钉子冲突按有效池/容量/最小间隔预检；板面可钉住场次并解释当前落位的 blockers 与替代档位。完整条目见 [VERSIONS.md](VERSIONS.md)。
+**v5.23.0** —— 可配置资格赛：N 2..32、Q 1..floor(N/2)，按晋级比例分三档拆成 Q 棵小淘汰树，支持轮空、手动落位/晋级、双回合，报分后自动推进下一轮；新增迁移 0046（`stage.kind` / `round_window.stream` / `match.tree_no`）。完整条目见 [VERSIONS.md](VERSIONS.md)。

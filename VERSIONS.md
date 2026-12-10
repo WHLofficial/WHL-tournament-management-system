@@ -73,7 +73,8 @@
 | 86 | v5.21.0 | Free 第二阶段（性能/CPU）：整点 cron 迁入 `JobRunnerDO`（`read-model`/`cron-hourly`/`schedule` 三类后台任务）；feed/home 改全局 D1 读模型 + 5 分钟预热（命中 `pubCache(300)`、503 不缓存）；group/double 赛程生成只建 `schedule_job` 并入队 `background_job`，路由移除 `waitUntil(runScheduleJob)`；生产 `wrangler.jsonc` 移除 `tail_consumers`；新增 Free CPU/D1/DO 审计与预检。测试 123 文件 / **1654 通过（7 跳过；1 个既有 mockup 缺失失败）**，typecheck/build/`wrangler deploy --dry-run` 通过；`finish` 同步重建链仍为 Free 硬阻塞 | minor：Free-first 后台执行与 feed 读模型能力；无公开 API/表结构变更 |
 | 87 | v5.21.1 | P2-D3/P2-D4 复审收口：赛程任务复用守卫改用精确行断言、成功路径 `waitUntil` 钉死、cron 与 schedule 分轮 alarm 预算、`failScheduleJob` 终态守卫；新增 `JobRunnerDO.alarm` 布线、空 `onlyKinds` fail-closed、failed 终态、复用 pending 入队失败测试；文档补 CPU 探针口径与 D1 batch 计数。测试 123 文件 / **1666 通过（7 跳过；1 个既有 mockup 缺失失败）**，typecheck/build 通过 | patch：后台任务预算与复审覆盖；无公开 API/表结构变更 |
 | 88 | v5.22.0 | 赛程编排工作台 P1+P2（spec `docs/superpowers/specs/2026-12-08-schedule-editor-p1p2-design.md`、plan `docs/superpowers/plans/2026-12-08-schedule-editor-p1p2.md`）：①规则可编辑——`season_rule` 从只读变 GET + PUT（全量替换、1..336、布尔严格、min≤soft≤report、至少 all），PUT 带 `dryRun` 返回按赛事分桶的 before/after/delta（`all` 是容量/未归类残差），规则抽屉固定四行、缺失继承 all、覆盖徽标、试算影响表；②计划内钉子——迁移 `0045_schedule_pin.sql`，GET/PUT/DELETE `/:id/schedule/pins[/:matchId]`，校验有效池（末轮折叠）、档位容量、同队最小间隔（48h 硬线不豁免）并返回 `{message:"钉子冲突",conflicts}`；求解器读库钉子、陈旧钉子在求解期丢弃、钉子进 fixed，hash/CAS 与 publish 校验覆盖钉子，commit 写入 `kickoff_reason="钉住"`；③解释——`POST /:id/schedule/explain` 只读返回 blockers 与最多 5 个同段替代档位，容量违规按档位归因，已公布段返回 `locked:true`；板面 inspector 加钉子列/钉住弹窗/解释面板，提案卡显示已钉场次并对硬冲突禁用「用这套」。测试 132 文件 / **1783 通过（8 跳过）**；typecheck/build 通过；管理端能力，无公开 API 变更 | minor：赛季规则编辑、计划内钉子与落位解释；新增迁移 0045，无破坏性接口变更 |
-**当前版本：v5.22.0**
+| 89 | v5.23.0 | 资格赛（qualifier）可配置：只允许放在第一阶段，N 2..32、Q 1..floor(N/2)；按 Q/N 分三档拆成 Q 棵小单败树——>1/2 拒绝，=1/4 全 4 队树，1/4–1/2 均衡分树，<1/4 每树至少 4 队且总轮空最少；每队至少打一场，支持轮空、手动落位/清空、手动晋级、双回合、无季军赛。新增 `stage.kind='qualifier'`、`round_window.stream='qualifier'`、`match.tree_no`（迁移 `0046_qualifier.sql`）；管理端建阶段/树内落位/开打冻结/晋级加名册，公开端按树展示与晋级徽标，报分后自动推进下一轮。测试 140 文件通过（1 文件跳过）/ **1856 通过（7 跳过）**；worker/client typecheck、build 通过；资格赛窗口需预置，暂无自动创建入口 | minor：新增用户可见的资格赛编排能力；迁移 0046，无破坏性接口变更 |
+**当前版本：v5.23.0**
 
 
 ## 落地位置
@@ -87,3 +88,4 @@
 
 - 1–6、11–16、18–31、34、35 在本仓无任何「增量 N」标注（追踪与未追踪文件都查过），只能按时序推断，**不作为判级依据**；地基一段整体记为 v0.1.0。
 - 本仓 `docs/` 只有用户手册资产，此前无台账文件。
+- 资格赛的 `round_window` 目前需运维预置；日历 CSV 不支持 qualifier 流，管理端暂无创建窗口入口。
