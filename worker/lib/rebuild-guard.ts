@@ -12,6 +12,8 @@ import {
 } from "./standings";
 import { recalcInjuriesForStage, snapshotStageEntities } from "./injuryTriggers";
 import type { EntityKey } from "./injuryTriggers";
+import { qualifierShape } from "./qualifier";
+import { buildQualifierAdvanceStmts } from "./qualifierBracket";
 
 // 触发点：六个写入点（五类链）。存进 rebuild_pending.source 只为排查时能追源头。
 export type RebuildSource =
@@ -106,11 +108,23 @@ export function stageFollowUpSteps(
 ): FollowUpStep[] {
   const first: FollowUpStep = async () => {
     const st = await db
-      .prepare("SELECT kind FROM stage WHERE id = ?")
+      .prepare(
+        `SELECT s.kind, s.config_json,
+                (SELECT COUNT(*) FROM stage_entry se
+                  WHERE se.stage_id = s.id AND se.status = 'active') AS n
+           FROM stage s WHERE s.id = ?`
+      )
       .bind(mark.stageId)
-      .first<{ kind: string }>();
+      .first<{ kind: string; config_json: string | null; n: number }>();
     // 阶段已被删除（欠账还挂着）：退化成全赛事重算，别留「标记在、榜没修」的僵局
     if (!st) return buildStandingsForStagesStmts(db, mark.tournamentId, [null]);
+    if (st.kind === "qualifier") {
+      // 资格赛没有积分榜；报分/改判后按 tree_no 把胜者推进下一轮。
+      if (mark.source !== "scoring") return buildStandingsChainStmts(db, mark.stageId);
+      const cfg = JSON.parse(st.config_json ?? "{}") as { qualifyCount?: number };
+      const shape = qualifierShape(Number(st.n ?? 0), cfg.qualifyCount ?? 2);
+      return buildQualifierAdvanceStmts(db, mark.stageId, shape);
+    }
     if (st.kind === "elim") {
       // 晋级填位只在报分链上；删除场次等其他触发点沿用现状：走榜链
       // （淘汰阶段自身无榜，重算的是排在它后面的积分阶段）
