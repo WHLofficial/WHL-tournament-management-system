@@ -1580,6 +1580,17 @@ async function applyQualifierChange(
       .all<{ id: number }>();
     const found = new Set((erows.results ?? []).map((row) => row.id));
     if (ids.some((id) => !found.has(id))) throw new HttpError(400, "参赛队伍不存在");
+    const srows = await db
+      .prepare(
+        `SELECT entry_id FROM stage_entry
+          WHERE stage_id = ? AND status = 'active' AND entry_id IN (${ids.map(() => "?").join(",")})`
+      )
+      .bind(stage.id, ...ids)
+      .all<{ entry_id: number }>();
+    const inRoster = new Set((srows.results ?? []).map((row) => row.entry_id));
+    if (ids.some((id) => !inRoster.has(id))) {
+      throw new HttpError(400, "参赛队伍不在本阶段名册");
+    }
   }
   // 两个 batch 分开：晋级器必须读「结构变动后」的场次（D1 batch 内语句互相看不到写入）。
   const injurySnapshot = await snapshotStageEntities(db, stage.id);

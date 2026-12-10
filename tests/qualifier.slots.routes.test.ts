@@ -172,6 +172,21 @@ describe("PUT /:id/stages/:stageId/qualifier", () => {
     expect(res.status).toBe(400);
     expect(((await res.json()) as { message: string }).message).toBe("参赛队伍不存在");
 
+    sqlite
+      .prepare("INSERT INTO team (id, org_id, name) VALUES (107, 1, 'T107')")
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (107, 1, 107, 107)"
+      )
+      .run();
+    const notInRoster = SLOTS_6_2.map((s) =>
+      s.tree === 2 && s.slot === 2 ? { ...s, homeEntryId: 107 } : s
+    );
+    res = await put(env, QUALIFIER, { slots: notInRoster });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { message: string }).message).toBe("参赛队伍不在本阶段名册");
+
     // 全部拒绝后库里没有留下任何场次
     expect(readMatches(sqlite)).toHaveLength(0);
   });
