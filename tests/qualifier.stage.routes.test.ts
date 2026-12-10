@@ -53,7 +53,7 @@ describe("POST /:id/stages · qualifier", () => {
     ]);
 
     const entryCount = sqlite
-      .prepare("SELECT COUNT(*) AS n FROM stage_entry WHERE stage_id = ?")
+      .prepare("SELECT COUNT(*) AS n FROM stage_entry WHERE stage_id = ? AND status = 'active'")
       .get(body.stageId) as { n: number };
     expect(entryCount.n).toBe(6);
   });
