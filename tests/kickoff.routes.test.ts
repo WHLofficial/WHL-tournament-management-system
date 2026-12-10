@@ -93,6 +93,11 @@ const call = (env: Record<string, unknown>, path: string, init?: RequestInit) =>
 const post = (env: Record<string, unknown>, path: string, body?: unknown) =>
   call(env, path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
+const pin = (sqlite: DatabaseSync, matchId: number, day: number, time: string, segmentId = 10) =>
+  sqlite
+    .prepare("INSERT INTO schedule_pin (season_id, match_id, segment_id, day, time) VALUES (1, ?, ?, ?, ?)")
+    .run(matchId, segmentId, day, time);
+
 type Dto = { matchId: number; week: number | null; day: number | null; time: string | null; override: boolean };
 
 describe("排期窗口接口", () => {
@@ -242,5 +247,99 @@ describe("单场改期", () => {
     expect(
       sqlite.prepare("SELECT kickoff_time, kickoff_override FROM match WHERE id = 1").get()
     ).toEqual({ kickoff_time: null, kickoff_override: 0 });
+  });
+});
+
+describe("钉子与窗口写路径", () => {
+  it("窗口提交不能移动已钉住的场次", async () => {
+    const { env, sqlite } = freshEnv();
+    const preview = (await (await post(env, "/api/admin/tournaments/13/windows/10/schedule/preview")).json()) as {
+      proposalHash: string;
+      matches: Dto[];
+    };
+    const place = preview.matches.find((m) => m.matchId === 1)!;
+    const other = place.day === 6 && place.time === "12:30" ? { day: 7, time: "20:00" } : { day: 6, time: "12:30" };
+    pin(sqlite, 1, other.day, other.time);
+
+    const res = await post(env, "/api/admin/tournaments/13/windows/10/schedule/commit", {
+      proposalHash: preview.proposalHash,
+    });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { message: string }).message).toContain("钉住");
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM schedule_snapshot").get()).toEqual({ n: 0 });
+    expect(sqlite.prepare("SELECT kickoff_time FROM match WHERE id = 1").get()).toEqual({ kickoff_time: null });
+  });
+
+  it("提案落在钉子档位时窗口提交放行", async () => {
+    const { env, sqlite } = freshEnv();
+    const preview = (await (await post(env, "/api/admin/tournaments/13/windows/10/schedule/preview")).json()) as {
+      proposalHash: string;
+      matches: Dto[];
+    };
+    const place = preview.matches.find((m) => m.matchId === 1)!;
+    pin(sqlite, 1, place.day!, place.time!);
+
+    const res = await post(env, "/api/admin/tournaments/13/windows/10/schedule/commit", {
+      proposalHash: preview.proposalHash,
+    });
+    expect(res.status).toBe(200);
+    expect(sqlite.prepare("SELECT kickoff_day, kickoff_time FROM match WHERE id = 1").get()).toEqual({
+      kickoff_day: place.day,
+      kickoff_time: place.time,
+    });
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM schedule_pin").get()).toEqual({ n: 1 });
+  });
+
+  it("有钉子的窗口不能一键清空", async () => {
+    const { env, sqlite } = freshEnv();
+    pin(sqlite, 1, 6, "12:30");
+    const res = await call(env, "/api/admin/tournaments/13/windows/10/schedule", { method: "DELETE" });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { message: string }).message).toContain("钉住");
+    expect(sqlite.prepare("SELECT kickoff_time FROM match WHERE id = 1").get()).toEqual({ kickoff_time: null });
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'kickoff_clear'").get()).toEqual({ n: 0 });
+  });
+
+  it("回滚不能移动已钉住的场次", async () => {
+    const { env, sqlite } = freshEnv();
+    const preview = (await (await post(env, "/api/admin/tournaments/13/windows/10/schedule/preview")).json()) as {
+      proposalHash: string;
+    };
+    const committed = await post(env, "/api/admin/tournaments/13/windows/10/schedule/commit", {
+      proposalHash: preview.proposalHash,
+    });
+    expect(committed.status).toBe(200);
+    const snap = sqlite.prepare("SELECT id FROM schedule_snapshot ORDER BY id DESC LIMIT 1").get() as { id: number };
+    const row = sqlite.prepare("SELECT kickoff_day, kickoff_time FROM match WHERE id = 1").get() as {
+      kickoff_day: number;
+      kickoff_time: string;
+    };
+    const other =
+      row.kickoff_day === 6 && row.kickoff_time === "12:30" ? { day: 7, time: "20:00" } : { day: 6, time: "12:30" };
+    pin(sqlite, 1, other.day, other.time);
+
+    const res = await post(env, `/api/admin/tournaments/13/windows/10/restore/${snap.id}`);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { message: string }).message).toContain("钉住");
+    expect(sqlite.prepare("SELECT kickoff_day, kickoff_time FROM match WHERE id = 1").get()).toEqual(row);
+  });
+
+  it("单场改期不能动已钉住的场次", async () => {
+    const { env, sqlite } = freshEnv();
+    pin(sqlite, 1, 6, "12:30");
+
+    const set = await call(env, "/api/admin/tournaments/13/matches/1/kickoff", {
+      method: "PATCH",
+      body: JSON.stringify({ week: 12, day: 7, time: "20:00", reason: "调整" }),
+    });
+    expect(set.status).toBe(409);
+    expect(((await set.json()) as { message: string }).message).toContain("钉住");
+    expect(sqlite.prepare("SELECT kickoff_time FROM match WHERE id = 1").get()).toEqual({ kickoff_time: null });
+
+    const clear = await call(env, "/api/admin/tournaments/13/matches/1/kickoff", {
+      method: "PATCH",
+      body: JSON.stringify({}),
+    });
+    expect(clear.status).toBe(409);
   });
 });

@@ -9,6 +9,7 @@ import { auditStmt } from "../../lib/audit";
 import { sha256Hex } from "../../lib/crypto";
 import { phaseForWeek, type Competition, type Stream } from "../../lib/kickoffCalendar";
 import { enqueueMatchesInjuryScans } from "../../lib/injury-scan-triggers";
+import { listSeasonPins, type SeasonPin } from "../../lib/schedulePins";
 import {
   absHours,
   parseTime,
@@ -29,6 +30,21 @@ import {
 } from "../../lib/kickoffSeason";
 
 const app = new Hono<AppEnv>();
+
+// 窗口级写路径不改钉子：只要提案会把已钉场次挪到别的段/天/档，就整窗拒绝。
+// 钉子与提案完全一致时放行（提交/回滚写 override=0、reason=NULL 不影响钉子生效）。
+function movedPinConflicts(
+  pins: SeasonPin[],
+  segmentId: number,
+  places: Array<{ matchId: number; day: number | null; time: string | null }>
+): SeasonPin[] {
+  const byMatch = new Map(places.map((p) => [p.matchId, p]));
+  return pins.filter((pin) => {
+    const place = byMatch.get(pin.matchId);
+    if (!place) return false;
+    return pin.segmentId !== segmentId || place.day !== pin.day || place.time !== pin.time;
+  });
+}
 
 type WindowRow = {
   id: number;
@@ -583,6 +599,16 @@ app.post("/:id/windows/:wid/schedule/commit", async (c) => {
   if ((await hashProposal(places)) !== body.proposalHash)
     return c.json({ message: "预览已过期（窗口数据或历史变了），请重新预览" }, 409);
 
+  const movedPins = movedPinConflicts(await listSeasonPins(c.env.DB, window.season_id), window.id, places);
+  if (movedPins.length > 0)
+    return c.json(
+      {
+        message: `本窗口有 ${movedPins.length} 场已钉住，当前提案会把它们挪走；请先取消钉子，或让提案落在钉子档位`,
+        pinnedMatchIds: movedPins.map((p) => p.matchId),
+      },
+      409
+    );
+
   const conflicts = solved.conflicts;
   // S3：提交门槛改看整季体检（同 preview 口径）；窗口级 conflicts 照旧随快照留档
   const state = await seasonAuditState(c.env.DB, window.season_id, placesAsOverrides(places));
@@ -700,6 +726,13 @@ app.delete("/:id/windows/:wid/schedule", async (c) => {
   if (blocked) return c.json({ message: blocked }, 409);
   const user = c.get("user")!;
   const ids = plan.matches.map((m) => m.id);
+  const pinnedIds = new Set((await listSeasonPins(c.env.DB, window.season_id)).map((p) => p.matchId));
+  const pinned = ids.filter((id) => pinnedIds.has(id));
+  if (pinned.length > 0)
+    return c.json(
+      { message: `本窗口有 ${pinned.length} 场已钉住，先取消钉子再清空`, pinnedMatchIds: pinned },
+      409
+    );
   const idsJson = JSON.stringify(ids.map((id) => ({ matchId: id })));
   const stmts: D1PreparedStatement[] = [
     c.env.DB
@@ -883,6 +916,17 @@ app.post("/:id/windows/:wid/restore/:snapshotId", async (c) => {
   const plan = await buildPlan(c.env.DB, window);
   const blocked = lockReason(plan.matches);
   if (blocked) return c.json({ message: blocked }, 409);
+
+  const movedPins = movedPinConflicts(await listSeasonPins(c.env.DB, window.season_id), window.id, places);
+  if (movedPins.length > 0)
+    return c.json(
+      {
+        message: `本窗口有 ${movedPins.length} 场已钉住，回滚会把它们挪走；请先取消钉子，或让快照与钉子一致`,
+        pinnedMatchIds: movedPins.map((p) => p.matchId),
+      },
+      409
+    );
+
   const user = c.get("user")!;
   // High-2 + Medium-3：回滚也是整窗写路径，改成 json_each 一条 UPDATE，并补 revision。
   // Important-12：旧快照没有 override/reason；回滚写库统一归零，和 revision 里的
@@ -981,6 +1025,16 @@ app.patch("/:id/matches/:matchId/kickoff", async (c) => {
   if (window.locked_at) return c.json({ message: "窗口已公布，先解锁再改单场" }, 409);
   if (row.status !== "pending" || row.score_home != null || row.score_away != null)
     return c.json({ message: "已有赛果，不能再改时刻" }, 409);
+
+  const pin = (await listSeasonPins(c.env.DB, window.season_id)).find((p) => p.matchId === matchId);
+  if (pin)
+    return c.json(
+      {
+        message: `该场次已钉住（第 ${pin.day} 天 ${pin.time}），先取消钉子再改期`,
+        pinned: { day: pin.day, time: pin.time },
+      },
+      409
+    );
 
   const user = c.get("user")!;
   if (clearing) {
