@@ -23,7 +23,7 @@ import {
   type AssistMethod,
   type GoalMethod,
 } from "../../../shared/methods";
-import type { MatchEventDTO, MatchEventType, MatchLineupDTO } from "../../../shared/types";
+import { isKnockoutKind, type MatchEventDTO, type MatchEventType, type MatchLineupDTO } from "../../../shared/types";
 import { BYE_NOTE } from "../../../shared/matchNotes";
 
 const app = new Hono<AppEnv>();
@@ -62,7 +62,7 @@ type MatchRow = {
 
 type MatchCtx = {
   m: MatchRow;
-  stageKind: "elim" | "round_robin" | "group";
+  stageKind: "elim" | "round_robin" | "group" | "qualifier";
   tournamentId: number;
 };
 
@@ -90,9 +90,9 @@ async function loadMatchCtx(db: D1Database, matchId: number): Promise<MatchCtx> 
   return { m: row, stageKind: row.stage_kind, tournamentId: row.tournament_id };
 }
 
-// 淘汰赛结构闸门：首轮场次数不是 2 的幂时后续轮次尚未铺开，开打入口一律拒绝
+// 淘汰赛结构闸门（资格赛按同一套树结构校验）：首轮场次数不是 2 的幂时后续轮次尚未铺开，开打入口一律拒绝
 async function assertBracketReady(db: D1Database, ctx: MatchCtx) {
-  if (ctx.stageKind !== "elim") return;
+  if (!isKnockoutKind(ctx.stageKind)) return;
   const rows =
     (
       await db

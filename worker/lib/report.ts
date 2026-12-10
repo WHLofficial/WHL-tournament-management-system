@@ -2,6 +2,7 @@
 // 标题（结果导向）→ 导语（谁/何时/结果/意义）→ 过程（比分状态机选句）→ 赛事背景段 → 数据框。
 // 全部句子由比赛事实模板化生成：数据不动文章一字不动，数据变了自动重写（纯派生，无撤稿概念）。
 import type { MatchReportDTO, ReportCardDTO, ReportGoalDTO } from "../../shared/news";
+import { isKnockoutKind } from "../../shared/types";
 import { chance, pickText } from "../../shared/textpick";
 import {
   cnDate,
@@ -475,7 +476,11 @@ function resultPhrases(m: FinishedMatch, events: RawEvent[], facts: MatchFacts) 
 
   let outcome: string;
   if (shootout && penWinner) outcome = `${penWinner} 点球 ${m.penHome}:${m.penAway} 淘汰对手`;
-  else if (winner) outcome = m.stageKind === "elim" ? `${winner} 挺进下一轮` : `${winner} 拿下三分`;
+  else if (winner)
+    outcome =
+      m.stageKind && isKnockoutKind(m.stageKind)
+        ? `${winner} 挺进下一轮`
+        : `${winner} 拿下三分`;
   else outcome = "双方各取一分";
 
   return { title, outcome, hero };
@@ -704,7 +709,9 @@ export async function buildMatchReport(db: D1Database, mid: number): Promise<Mat
   const aftermath: string[] = [];
   if (m.walkoverSide === "") {
     const [snap, tFinished, scorerTotals] = await Promise.all([
-      m.stageKind === "elim" ? Promise.resolve(null) : standingsSnapshot(db, m.stageId),
+      m.stageKind && isKnockoutKind(m.stageKind)
+        ? Promise.resolve(null)
+        : standingsSnapshot(db, m.stageId),
       fetchTournamentFinished(db, m.tournamentId),
       fetchScorerTotals(db, m.tournamentId),
     ]);

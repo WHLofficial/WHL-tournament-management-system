@@ -200,7 +200,7 @@ async function buildMeMatches(db: D1Database, teamId: number) {
       tournament_id: number;
       tournament_name: string;
       stage_name: string | null;
-      stage_kind: "elim" | "round_robin" | "group";
+      stage_kind: "elim" | "round_robin" | "group" | "qualifier";
       home_tid: number | null;
       away_tid: number | null;
       home_team_name: string | null;
@@ -529,9 +529,10 @@ type SeasonEntryRow = {
 };
 
 // 阶段兜底：本队还没有任何场次（赛程未生成）时，仍按 spec §6.3 给「第一个非淘汰阶段」。
+// 资格赛没有积分榜，同样不进这个兜底（spec §5.6）。
 const COACH_ME_SEASON_FIRST_STAGE_SQL = `SELECT id, name, kind, sort_order
      FROM stage
-     WHERE tournament_id = ? AND kind != 'elim'
+     WHERE tournament_id = ? AND kind NOT IN ('elim', 'qualifier')
      ORDER BY sort_order, id
      LIMIT 1`;
 
@@ -586,7 +587,7 @@ type SeasonMatchRow = {
   kickoff_time: string | null;
   stage_id: number;
   stage_name: string | null;
-  stage_kind: "elim" | "round_robin" | "group";
+  stage_kind: "elim" | "round_robin" | "group" | "qualifier";
   sort_order: number;
   tournament_id: number;
   tournament_name: string;
@@ -671,7 +672,7 @@ function seasonMatchOf(r: SeasonMatchRow, teamId: number): CoachMeSeasonMatchDTO
   };
 }
 
-type SeasonStageMeta = { name: string | null; kind: "elim" | "round_robin" | "group"; sortOrder: number };
+type SeasonStageMeta = { name: string | null; kind: "elim" | "round_robin" | "group" | "qualifier"; sortOrder: number };
 
 async function buildMeSeason(
   env: AppEnv["Bindings"],
@@ -732,7 +733,9 @@ async function buildMeSeason(
         ? "联赛阶段"
         : stageKind === "elim"
           ? "淘汰赛"
-          : "赛程");
+          : stageKind === "qualifier"
+            ? "资格赛"
+            : "赛程");
 
   // 积分榜优先（只覆盖 group/round_robin）；淘汰赛或榜上无本队行 → 本队完赛聚合
   const standingStage = stageId != null ? standings.find((s) => s.stageId === stageId) : undefined;

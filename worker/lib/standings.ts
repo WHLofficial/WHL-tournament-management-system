@@ -5,6 +5,7 @@ import type {
   StandingGroupDTO,
   TiebreakerKey,
 } from "../../shared/types";
+import { isKnockoutKind, type StageKind } from "../../shared/types";
 import { mediaUrl } from "./media";
 import { BYE_NOTE } from "../../shared/matchNotes";
 // 积分重算 + 淘汰晋级器（TECH_DESIGN §6：全量重算而非增量累加，
@@ -197,12 +198,12 @@ async function computeStageStandings(
     .prepare("SELECT kind, tournament_id, sort_order, config_json FROM stage WHERE id = ?")
     .bind(stageId)
     .first<{
-      kind: string;
+      kind: StageKind;
       tournament_id: number;
       sort_order: number;
       config_json: string | null;
     }>();
-  if (!stage || stage.kind === "elim") return null;
+  if (!stage || isKnockoutKind(stage.kind)) return null;
 
   // 参赛集：小组阶段取挂在本阶段组下的 entry；循环赛默认本赛事全部报名。
   // 例外：配了 source（从上游取人）的循环赛阶段，参赛集收敛为「本阶段场次里出现过的 entry」——
@@ -418,7 +419,7 @@ export async function buildStandingsForStagesStmts(
               (SELECT COUNT(*) FROM standing x WHERE x.stage_id = s.id) AS has_rows,
               (SELECT COUNT(*) FROM match m WHERE m.stage_id = s.id AND m.status = 'finished') AS has_finished
        FROM stage s
-       WHERE s.tournament_id = ? AND s.kind != 'elim'
+       WHERE s.tournament_id = ? AND s.kind NOT IN ('elim', 'qualifier')
        ORDER BY s.sort_order`
     )
     .bind(tournamentId)
@@ -948,7 +949,7 @@ export async function readStageStandings(
     db
       .prepare(
         `SELECT id, kind, name, sort_order, config_json FROM stage
-         WHERE tournament_id = ? AND kind != 'elim' ORDER BY sort_order`
+         WHERE tournament_id = ? AND kind NOT IN ('elim', 'qualifier') ORDER BY sort_order`
       )
       .bind(tournamentId)
       .all<{

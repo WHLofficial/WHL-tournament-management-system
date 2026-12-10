@@ -17,7 +17,7 @@ export interface FinishedMatch {
   stageId: number;
   tournamentId: number;
   tournamentName: string;
-  stageKind: "elim" | "round_robin" | "group";
+  stageKind: "elim" | "round_robin" | "group" | "qualifier";
   stageName: string | null;
   round: number;
   slot: number; // 同轮内的先后次序（as-of 赛前上下文的排序键）
@@ -65,7 +65,7 @@ export const FINISHED_FROM_ROUND = `FROM match m INDEXED BY idx_match_stage
 
 type FinishedRow = {
   id: number; stage_id: number; tournament_id: number; tournament_name: string;
-  stage_kind: "elim" | "round_robin" | "group"; stage_name: string | null; round: number; slot: number;
+  stage_kind: "elim" | "round_robin" | "group" | "qualifier"; stage_name: string | null; round: number; slot: number;
   home_entry_id: number; away_entry_id: number;
   home_team_name: string; away_team_name: string;
   home_logo_key: string | null; away_logo_key: string | null;

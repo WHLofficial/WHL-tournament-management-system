@@ -432,8 +432,9 @@ describe("迁移 0027：存量扣分回填成记录表", () => {
     const sqlite = new DatabaseSync(":memory:");
     sqlite.exec("PRAGMA foreign_keys = ON");
     // 先停在 0026：这样 0027 是单独执行的，能真实走一遍「老库升级」路径
+    // （只跑 0001–0026；0027 之后的迁移在真实升级里一定晚于 0027，提前套在 0026 的库上会缺表）
     for (const f of files) {
-      if (f.startsWith("0027_")) continue;
+      if (f.slice(0, 4) > "0026") continue;
       sqlite.exec(readFileSync(dir + f, "utf8"));
     }
     const iso = "2026-02-01T00:00:00Z";

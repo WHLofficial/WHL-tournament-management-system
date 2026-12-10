@@ -92,7 +92,7 @@ export function buildInjuryCalendar(
     seasonEndsAfterReturn,
   };
 }
-export type InjuryMissStageKind = "elim" | "round_robin" | "group";
+export type InjuryMissStageKind = "elim" | "round_robin" | "group" | "qualifier";
 export type InjuryMissMatchStatus = "pending" | "live" | "finished";
 
 /** 自动展开的候选行：由 SQL（spec §5.2 伪 SQL）查出后交给纯函数筛选。 */

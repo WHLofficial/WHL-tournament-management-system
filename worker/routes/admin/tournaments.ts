@@ -188,7 +188,7 @@ app.get("/:id", async (c) => {
       "SELECT id, kind, sort_order, name, config_json FROM stage WHERE tournament_id = ? ORDER BY sort_order"
     )
       .bind(id)
-      .all<{ id: number; kind: "elim" | "round_robin" | "group"; sort_order: number; name: string | null; config_json: string }>(),
+      .all<{ id: number; kind: "elim" | "round_robin" | "group" | "qualifier"; sort_order: number; name: string | null; config_json: string }>(),
     c.env.DB.prepare(
       `SELECT g.id, g.stage_id, g.name, g.sort_order FROM "group" g
        JOIN stage s ON s.id = g.stage_id WHERE s.tournament_id = ?
@@ -571,7 +571,7 @@ async function syncStageConfigs(
     .bind(tid)
     .all<{
       id: number;
-      kind: "elim" | "round_robin" | "group";
+      kind: "elim" | "round_robin" | "group" | "qualifier";
       config_json: string | null;
     }>();
   let hasGroup = false;
@@ -1018,7 +1018,7 @@ async function resolveRebuildMarkStage(
   if (affected.some((x) => x == null)) {
     const first = await db
       .prepare(
-        "SELECT id FROM stage WHERE tournament_id = ? AND kind != 'elim' ORDER BY sort_order, id LIMIT 1"
+        "SELECT id FROM stage WHERE tournament_id = ? AND kind NOT IN ('elim', 'qualifier') ORDER BY sort_order, id LIMIT 1"
       )
       .bind(tournamentId)
       .first<{ id: number }>();
@@ -1076,13 +1076,13 @@ app.patch(
     );
     if (stageIds.length > 0) {
       const found = await c.env.DB.prepare(
-        `SELECT id FROM stage WHERE tournament_id = ? AND kind != 'elim'
+        `SELECT id FROM stage WHERE tournament_id = ? AND kind NOT IN ('elim', 'qualifier')
            AND id IN (${stageIds.map(() => "?").join(",")})`
       )
         .bind(id, ...stageIds)
         .all<{ id: number }>();
       if ((found.results ?? []).length !== stageIds.length) {
-        return c.json({ message: "扣分生效阶段必须是本赛事的积分阶段（淘汰赛没有积分榜）" }, 400);
+        return c.json({ message: "扣分生效阶段必须是本赛事的积分阶段（淘汰赛/资格赛没有积分榜）" }, 400);
       }
     }
 

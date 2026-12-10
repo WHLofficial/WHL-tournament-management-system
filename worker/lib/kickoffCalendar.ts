@@ -10,7 +10,7 @@
 
 export type Phase = "summer" | "autumn" | "winter" | "spring";
 export type Competition = "top" | "sub" | "cup";
-export type Stream = "league" | "playoff" | "group" | "elim";
+export type Stream = "league" | "playoff" | "group" | "elim" | "qualifier";
 
 /** 赛事键 → tournament.name 的中文部分（全名是 `${season} | ${部分}`） */
 export const COMPETITION_LABEL: Record<Competition, string> = {
@@ -20,11 +20,13 @@ export const COMPETITION_LABEL: Record<Competition, string> = {
 };
 
 /** stream → 该赛事里对应的 stage.kind */
-export const STAGE_KIND_BY_STREAM: Record<Stream, "round_robin" | "group" | "elim"> = {
+export const STAGE_KIND_BY_STREAM: Record<Stream, "round_robin" | "group" | "elim" | "qualifier"> = {
   league: "round_robin",
   playoff: "round_robin",
   group: "group",
   elim: "elim",
+  // 资格赛不在导赛历的 CSV 里（T4 起由排期单独建窗口），这里只为类型完整性留位
+  qualifier: "qualifier",
 };
 
 // ---------- 季节 ----------

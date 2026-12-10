@@ -29,6 +29,7 @@ import { shanghaiDateOf } from "../lib/time";
 import { fetchMatchLineup, LineupError, parseSlotsJson } from "../lib/lineup";
 import { FORMS } from "../../shared/tactics";
 import type { StoredLineupSlot } from "../../shared/types";
+import { isKnockoutKind, type StageKind } from "../../shared/types";
 import { pubCache } from "../lib/cache";
 import { readReadModel, readModelMiss, readModelResponse } from "../lib/read-model";
 import { BYE_NOTE } from "../../shared/matchNotes";
@@ -96,7 +97,7 @@ app.get("/tournaments/:id", pubCache(300), async (c) => {
       "SELECT id, kind, sort_order, config_json FROM stage WHERE tournament_id = ? ORDER BY sort_order"
     )
       .bind(id)
-      .all<{ id: number; kind: "elim" | "round_robin" | "group"; sort_order: number; config_json: string }>(),
+      .all<{ id: number; kind: "elim" | "round_robin" | "group" | "qualifier"; sort_order: number; config_json: string }>(),
     c.env.DB.prepare(
       `SELECT g.id, g.stage_id, g.name, g.sort_order FROM "group" g
        JOIN stage s ON s.id = g.stage_id WHERE s.tournament_id = ?
@@ -293,6 +294,7 @@ type PubMatchRow = {
   pen_home: number | null; pen_away: number | null;
   status: MatchDTO["status"]; winner_entry_id: number | null; note: string | null;
   walkover_side: string | null;
+  tree_no: number | null;
   kickoff_week: number | null; kickoff_day: number | null; kickoff_time: string | null;
   stage_kind: MatchDTO["stageKind"];
   stage_name: string | null; stage_order: number;
@@ -302,7 +304,7 @@ const MATCH_COLS = `SELECT m.id, m.stage_id, m.round, m.slot, m.leg,
    ht.name AS home_team_name, at.name AS away_team_name,
    ht.logo_key AS home_logo_key, at.logo_key AS away_logo_key,
    m.score_home, m.score_away, m.pen_home, m.pen_away,
-   m.status, m.winner_entry_id, m.note, m.walkover_side,
+   m.status, m.winner_entry_id, m.note, m.walkover_side, m.tree_no,
    m.kickoff_week, m.kickoff_day, m.kickoff_time, s.kind AS stage_kind,
    s.name AS stage_name, s.sort_order AS stage_order`;
 const MATCH_FROM = `FROM match m
@@ -336,6 +338,7 @@ const toPubMatch = (
     winnerEntryId: r.winner_entry_id,
     note: r.note,
     walkoverSide: (r.walkover_side || null) as MatchDTO["walkoverSide"],
+    treeNo: r.tree_no,
     kickoffWeek: r.kickoff_week,
     kickoffDay: r.kickoff_day,
     kickoffTime: r.kickoff_time,
@@ -652,7 +655,7 @@ app.get("/tournaments/:id/matches/:mid", pubCache(60), async (c) => {
        ht.name AS home_team_name, at.name AS away_team_name,
        ht.logo_key AS home_logo_key, at.logo_key AS away_logo_key,
        m.score_home, m.score_away, m.pen_home, m.pen_away,
-       m.status, m.winner_entry_id, m.note, m.walkover_side, s.kind AS stage_kind
+       m.status, m.winner_entry_id, m.note, m.walkover_side, m.tree_no, s.kind AS stage_kind
      FROM match m
      JOIN stage s ON s.id = m.stage_id
      LEFT JOIN entry he ON he.id = m.home_entry_id
@@ -672,6 +675,7 @@ app.get("/tournaments/:id/matches/:mid", pubCache(60), async (c) => {
       pen_home: number | null; pen_away: number | null;
       status: MatchDTO["status"]; winner_entry_id: number | null; note: string | null;
       walkover_side: string | null;
+      tree_no: number | null;
       stage_kind: MatchDTO["stageKind"];
     }>();
   if (!row) return c.json({ message: "比赛不存在" }, 404);
@@ -716,6 +720,7 @@ app.get("/tournaments/:id/matches/:mid", pubCache(60), async (c) => {
     winnerEntryId: row.winner_entry_id,
     note: row.note,
     walkoverSide: (row.walkover_side || null) as MatchDTO["walkoverSide"],
+    treeNo: row.tree_no,
     rescored: (rescored?.n ?? 0) > 0,
     events: eventsByMatch.get(row.id) ?? [],
     stageKind: row.stage_kind,
@@ -859,7 +864,7 @@ app.get("/tournaments/:id/matches/:mid/h2h", pubCache(60), async (c) => {
       stage_id: number;
       home_entry_id: number | null;
       away_entry_id: number | null;
-      stage_kind: string;
+      stage_kind: StageKind;
       home_tid: number | null;
       away_tid: number | null;
       home_name: string | null;
@@ -876,8 +881,8 @@ app.get("/tournaments/:id/matches/:mid/h2h", pubCache(60), async (c) => {
       .all<PairRow>(),
     c.env.DB.prepare(H2H_FORM_SQL).bind(mid, m.home_tid, m.home_tid).all<PairRow>(),
     c.env.DB.prepare(H2H_FORM_SQL).bind(mid, m.away_tid, m.away_tid).all<PairRow>(),
-    // 排名对话只有非淘汰赛阶段才有；淘汰赛直接跳过省一趟查询
-    m.stage_kind === "elim"
+    // 排名对话只有小组/循环赛阶段才有；淘汰赛与资格赛都直接跳过省一趟查询
+    isKnockoutKind(m.stage_kind)
       ? Promise.resolve([])
       : readStageStandings(c.env.DB, tid),
   ]);
@@ -1238,7 +1243,7 @@ const UPCOMING_LIMIT = 8;
 
 type UpcomingRow = {
   tournament_id: number; tournament_name: string; tournament_status: string;
-  match_id: number; stage_kind: "elim" | "round_robin" | "group";
+  match_id: number; stage_kind: "elim" | "round_robin" | "group" | "qualifier";
   stage_order: number; round: number;
 };
 
@@ -1304,7 +1309,7 @@ app.get("/live", pubCache(60), async (c) => {
      ORDER BY t.id, s.sort_order, m.round, m.slot`
   ).all<{
     tournament_id: number; tournament_name: string;
-    match_id: number; stage_kind: "elim" | "round_robin" | "group"; round: number;
+    match_id: number; stage_kind: "elim" | "round_robin" | "group" | "qualifier"; round: number;
     home_entry_id: number; away_entry_id: number;
     home_team_name: string; away_team_name: string;
   }>();
@@ -1390,7 +1395,7 @@ app.get("/recent", pubCache(60), async (c) => {
      LIMIT 10`
   ).all<{
     tournament_id: number; tournament_name: string;
-    match_id: number; stage_kind: "elim" | "round_robin" | "group"; round: number;
+    match_id: number; stage_kind: "elim" | "round_robin" | "group" | "qualifier"; round: number;
     home_entry_id: number | null; away_entry_id: number | null;
     home_team_name: string; away_team_name: string;
     score_home: number; score_away: number; finished_at: string | null;

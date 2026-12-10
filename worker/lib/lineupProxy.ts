@@ -5,7 +5,7 @@ import type { AdminProxyGrantDTO, ProxySessionDTO } from "../../shared/types";
 // 精确到单场，所以有效性只有两个条件——未撤销 + 比赛未开打。开赛即天然失效。
 // 判活集中在这里，调用方不要再各自拼 status 条件。
 
-type StageKind = "elim" | "round_robin" | "group";
+type StageKind = "elim" | "round_robin" | "group" | "qualifier";
 
 type GrantRow = {
   id: number;

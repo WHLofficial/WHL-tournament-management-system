@@ -105,7 +105,7 @@ async function weekMatches(db: D1Database, startISO: string, endISO: string): Pr
     .bind(startISO, endISO)
     .all<{
       id: number; stage_id: number; tournament_id: number; tournament_name: string;
-      stage_kind: "elim" | "round_robin" | "group"; stage_name: string | null; round: number; slot: number;
+      stage_kind: "elim" | "round_robin" | "group" | "qualifier"; stage_name: string | null; round: number; slot: number;
       home_entry_id: number; away_entry_id: number;
       home_team_name: string; away_team_name: string;
       home_logo_key: string | null; away_logo_key: string | null;
@@ -688,13 +688,13 @@ export async function buildFeed(
     id: number; type: "red" | "red_2y"; created_at: string;
     player_name: string | null;
     match_id: number; tournament_id: number; tournament_name: string;
-    stage_kind: "elim" | "round_robin" | "group"; stage_name: string | null; round: number; stage_id: number;
+    stage_kind: "elim" | "round_robin" | "group" | "qualifier"; stage_name: string | null; round: number; stage_id: number;
   };
   type AuditRow = {
     id: number; created_at: string; target_id: number; detail_json: string | null;
     tournament_id: number; tournament_name: string;
     home_team_name: string; away_team_name: string;
-    stage_kind: "elim" | "round_robin" | "group"; stage_name: string | null; stage_id: number; round: number;
+    stage_kind: "elim" | "round_robin" | "group" | "qualifier"; stage_name: string | null; stage_id: number; round: number;
   };
   type RecapGroupRow = {
     stage_id: number;
@@ -702,7 +702,7 @@ export async function buildFeed(
     last_at: string | null;
     tournament_id: number;
     tournament_name: string;
-    stage_kind: "elim" | "round_robin" | "group";
+    stage_kind: "elim" | "round_robin" | "group" | "qualifier";
     stage_name: string | null;
   };
   const windowP = fetchFinishedWindow(db, Math.max(cap * 3, 40), before);
@@ -1283,7 +1283,7 @@ export async function buildRoundRecap(
   const stage = await db
     .prepare("SELECT kind, name FROM stage WHERE id = ? AND tournament_id = ?")
     .bind(stageId, tournamentId)
-    .first<{ kind: "elim" | "round_robin" | "group"; name: string | null }>();
+    .first<{ kind: "elim" | "round_robin" | "group" | "qualifier"; name: string | null }>();
   if (!stage) return null;
   // 该轮应赛场数（排除轮空与未定空壳）——「齐轮」以此为准
   const total = await db

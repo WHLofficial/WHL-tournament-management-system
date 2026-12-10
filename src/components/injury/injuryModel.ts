@@ -216,8 +216,10 @@ export function initials(name: string): string {
   return clean.replace(/\s+/g, "").slice(0, 2);
 }
 
-export function roundLabel(stageKind: "elim" | "round_robin" | "group", round: number): string {
-  return stageKind === "group" ? `小组赛第 ${round} 轮` : `第 ${round} 轮`;
+export function roundLabel(stageKind: "elim" | "round_robin" | "group" | "qualifier", round: number): string {
+  if (stageKind === "group") return `小组赛第 ${round} 轮`;
+  if (stageKind === "qualifier") return `资格赛第 ${round} 轮`;
+  return `第 ${round} 轮`;
 }
 
 export function eventLine(event: InjuryEventCandidateDTO): string {

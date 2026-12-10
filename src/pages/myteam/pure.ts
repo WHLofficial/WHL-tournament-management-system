@@ -15,10 +15,11 @@ import type {
 export type Season = NonNullable<CoachMeSeasonResp["season"]>;
 export type SeasonMatch = CoachMeSeasonMatchDTO;
 
-const STAGE_KIND_LABEL: Record<"elim" | "round_robin" | "group", string> = {
+const STAGE_KIND_LABEL: Record<"elim" | "round_robin" | "group" | "qualifier", string> = {
   group: "小组赛",
   round_robin: "联赛阶段",
   elim: "淘汰赛",
+  qualifier: "资格赛",
 };
 
 /**
@@ -28,7 +29,7 @@ const STAGE_KIND_LABEL: Record<"elim" | "round_robin" | "group", string> = {
 export function stageText(
   stageName: string | null | undefined,
   stageLabel: string,
-  stageKind: "elim" | "round_robin" | "group" | null | undefined,
+  stageKind: "elim" | "round_robin" | "group" | "qualifier" | null | undefined,
 ): string {
   if (!stageName) return stageLabel;
   const type = stageKind ? STAGE_KIND_LABEL[stageKind] : null;
@@ -46,7 +47,7 @@ export function stageText(
 export function stageRoundLabel(
   stageName: string | null | undefined,
   stageLabel: string,
-  stageKind: "elim" | "round_robin" | "group" | null | undefined,
+  stageKind: "elim" | "round_robin" | "group" | "qualifier" | null | undefined,
   round: number,
   leg: number | null,
 ): string {
@@ -61,7 +62,7 @@ export function stageRoundLabel(
 
 /** 阶段类型规范名；跨赛事卡片没有默认赛事的 stageLabel 时用它兜底。 */
 export function stageLabelOf(
-  stageKind: "elim" | "round_robin" | "group" | null | undefined,
+  stageKind: "elim" | "round_robin" | "group" | "qualifier" | null | undefined,
 ): string {
   return stageKind ? STAGE_KIND_LABEL[stageKind] : "";
 }

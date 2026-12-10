@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { AppEnv } from "../../env";
 import { requirePermission } from "../../middleware/auth";
 import { mediaUrl } from "../../lib/media";
-import type { MatchDTO, StageSource } from "../../../shared/types";
+import { isKnockoutKind, type MatchDTO, type StageSource } from "../../../shared/types";
 import {
   defaultCrossTemplate,
   drawGroups,
@@ -63,7 +63,7 @@ app.use("*", requirePermission("tour.match.manage"));
 type StageRow = {
   id: number;
   tournament_id: number;
-  kind: "elim" | "round_robin" | "group";
+  kind: "elim" | "round_robin" | "group" | "qualifier";
   config_json: string | null;
   sort_order: number;
 };
@@ -563,9 +563,9 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
   if (started > 0) {
     return fail(c, 409, "该阶段已有开打或完赛的场次，不能重新生成");
   }
-  // 淘汰赛不再自动生成：首轮改为赛程页点选落位（POST/PUT/DELETE …/slots）
-  if (stage.kind === "elim") {
-    return fail(c, 400, "淘汰赛改为手动落位，不再自动生成对阵");
+  // 淘汰赛/资格赛不再自动生成：首轮改为赛程页点选落位（POST/PUT/DELETE …/slots）
+  if (isKnockoutKind(stage.kind)) {
+    return fail(c, 400, `${stage.kind === "qualifier" ? "资格赛" : "淘汰赛"}改为手动落位，不再自动生成对阵`);
   }
 
   const entries = await env.DB.prepare(
@@ -1930,6 +1930,7 @@ app.get("/:id/matches", async (c) => {
     pen_home: number | null; pen_away: number | null;
     status: MatchDTO["status"]; winner_entry_id: number | null; note: string | null;
     walkover_side: string | null;
+    tree_no: number | null;
     stage_kind: MatchDTO["stageKind"];
     home_sub: number; away_sub: number;
   };
@@ -1939,7 +1940,7 @@ app.get("/:id/matches", async (c) => {
        ht.name AS home_team_name, at.name AS away_team_name,
        ht.logo_key AS home_logo_key, at.logo_key AS away_logo_key,
        m.score_home, m.score_away, m.pen_home, m.pen_away,
-       m.status, m.winner_entry_id, m.note, m.walkover_side, s.kind AS stage_kind,
+       m.status, m.winner_entry_id, m.note, m.walkover_side, m.tree_no, s.kind AS stage_kind,
        th.team_id IS NOT NULL AS home_sub, ta.team_id IS NOT NULL AS away_sub
      FROM match m
      JOIN stage s ON s.id = m.stage_id
@@ -2007,6 +2008,7 @@ app.get("/:id/matches", async (c) => {
     winnerEntryId: r.winner_entry_id,
     note: r.note,
     walkoverSide: (r.walkover_side || null) as MatchDTO["walkoverSide"],
+    treeNo: r.tree_no,
     stageKind: r.stage_kind,
     homeLineupSubmitted: r.home_sub === 1,
     awayLineupSubmitted: r.away_sub === 1,

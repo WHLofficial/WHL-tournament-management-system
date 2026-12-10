@@ -78,7 +78,7 @@ interface InjuryRow {
   from_tournament_id: number;
   from_tournament_name: string;
   from_round: number;
-  from_stage_kind: "elim" | "round_robin" | "group";
+  from_stage_kind: "elim" | "round_robin" | "group" | "qualifier";
   from_opponent_name: string | null;
 }
 
@@ -88,7 +88,7 @@ export interface MissRow {
   tournament_id: number;
   tournament_name: string;
   round: number;
-  stage_kind: "elim" | "round_robin" | "group";
+  stage_kind: "elim" | "round_robin" | "group" | "qualifier";
   status: "pending" | "live" | "finished";
   source: "manual" | "auto";
   kickoff_week: number | null;
@@ -333,7 +333,7 @@ export async function listRegistrableInjuryEvents(
       minute: number | null;
       tournament_id: number;
       tournament_name: string;
-      stage_kind: "elim" | "round_robin" | "group";
+      stage_kind: "elim" | "round_robin" | "group" | "qualifier";
       round: number;
       match_status: "pending" | "live" | "finished";
       finished_at: string | null;
@@ -709,7 +709,7 @@ export async function listTeamMissCandidates(
       tournament_id: number;
       tournament_name: string;
       round: number;
-      stage_kind: "elim" | "round_robin" | "group";
+      stage_kind: "elim" | "round_robin" | "group" | "qualifier";
       status: "pending" | "live" | "finished";
       home_team_id: number;
       home_team_name: string;

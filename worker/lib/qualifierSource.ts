@@ -8,7 +8,7 @@ import type { QualifierRow } from "./qualifiers";
 
 export type SourceStageInfo = {
   id: number;
-  kind: "elim" | "round_robin" | "group";
+  kind: "elim" | "round_robin" | "group" | "qualifier";
   name: string | null;
 };
 

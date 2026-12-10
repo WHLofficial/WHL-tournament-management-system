@@ -54,6 +54,7 @@ const stageTitle: Record<StageDTO["kind"], string> = {
   elim: "淘汰赛",
   round_robin: "循环赛",
   group: "小组赛",
+  qualifier: "资格赛",
 };
 
 // 阶段名册（P1 Task 4/5）：管理详情已带 entries/rosterState（含 withdrawn），面板首屏直接用；
@@ -709,6 +710,7 @@ function StageBlock({
         />
       )}
 
+      {/* 资格赛没有淘汰赛对阵图：T1 先复用普通场次表，T6 的 QualifierStageCard 再按 treeNo 分树展示 */}
       {stage.kind === "elim" ? (
         <KnockoutStageView
           detail={detail}
@@ -721,7 +723,11 @@ function StageBlock({
       ) : matches.length === 0 ? (
         <p className="muted">
           还没有场次。
-          {stage.kind === "group" ? "先随机抽签或在下方点队名旁的组别字母手动分组，再生成小组赛程。" : "点右上角自动生成赛程。"}
+          {stage.kind === "group"
+            ? "先随机抽签或在下方点队名旁的组别字母手动分组，再生成小组赛程。"
+            : stage.kind === "qualifier"
+              ? "资格赛对阵由「落位」生成，不能自动生成。"
+              : "点右上角自动生成赛程。"}
         </p>
       ) : (
         roundBuckets.map(({ round, third, list }) => (
@@ -1660,7 +1666,7 @@ function AddStageForm({
   onAdded: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<"elim" | "round_robin" | "group">("elim");
+  const [kind, setKind] = useState<"elim" | "round_robin" | "group" | "qualifier">("elim");
   const [legs, setLegs] = useState("1");
   const [thirdPlace, setThirdPlace] = useState(false);
   const [loops, setLoops] = useState("1");
@@ -1830,7 +1836,7 @@ function AddStageForm({
           <select
             value={kind}
             onChange={(e) =>
-              setKind(e.target.value as "elim" | "round_robin" | "group")
+              setKind(e.target.value as "elim" | "round_robin" | "group" | "qualifier")
             }
           >
             <option value="elim">淘汰赛</option>

@@ -19,7 +19,14 @@ export type {
 export type Role = "coach" | "admin" | "superadmin";
 export type TournamentStatus = "draft" | "registering" | "running" | "archived";
 export type TournamentFormat = "single_elim" | "round_robin" | "group_knockout" | "custom";
-export type StageKind = "elim" | "round_robin" | "group";
+export type StageKind = "elim" | "round_robin" | "group" | "qualifier" | "qualifier";
+/**
+ * 淘汰赛型阶段：有对阵树、没有积分榜。资格赛按树形淘汰推进，和 elim 同属一类；
+ * 但「季军赛」「双方弃权判定」这类规则只对 elim 成立，不要用这个函数代替判断。
+ */
+export function isKnockoutKind(kind: StageKind): kind is "elim" | "qualifier" {
+  return kind === "elim" || kind === "qualifier";
+}
 export type MatchStatus = "pending" | "live" | "finished";
 export type EventType = "goal" | "yellow" | "red";
 
@@ -188,7 +195,7 @@ export interface InjuryMissDTO {
   tournamentId: number;
   tournamentName: string;
   round: number;
-  stageKind: "elim" | "round_robin" | "group";
+  stageKind: StageKind;
   status: "pending" | "live" | "finished";
 }
 
@@ -650,7 +657,7 @@ export interface InjuryEventCandidateDTO {
   tournamentId: number;
   tournamentName: string;
   round: number;
-  stageKind: "elim" | "round_robin" | "group";
+  stageKind: StageKind;
   matchStatus: "pending" | "live" | "finished";
   teamId: number;
   teamName: string;
@@ -917,6 +924,8 @@ export interface MatchDTO {
   stageId: number;
   round: number;
   slot: number;
+  /** 资格赛「第几棵树」（1..qualifyCount）：同一棵树是一张完整对阵图；非资格赛场次为 null */
+  treeNo: number | null;
   leg: number | null;
   homeEntryId: number | null;
   awayEntryId: number | null;
@@ -944,7 +953,7 @@ export interface MatchDTO {
   homePlaceholder?: string | null;
   awayPlaceholder?: string | null;
   events?: PublicMatchEventDTO[];
-  stageKind?: "elim" | "round_robin" | "group";
+  stageKind?: StageKind;
   /** 所属阶段显示名，单轮查询时前端直接用作阶段头 */
   stageName?: string | null;
   homeLogoUrl?: string | null;
@@ -1089,7 +1098,7 @@ export interface ProxySessionDTO {
   tournamentId: number;
   tournamentName: string;
   stageName: string | null;
-  stageKind: "elim" | "round_robin" | "group";
+  stageKind: StageKind;
   round: number;
   leg: number | null;
   submitted: boolean;
@@ -1312,7 +1321,7 @@ export interface CoachPendingMatchDTO {
   tournamentId: number;
   tournamentName: string;
   stageName: string | null;
-  stageKind: "elim" | "round_robin" | "group";
+  stageKind: StageKind;
   round: number;
   leg: number | null;
   side: "home" | "away";
@@ -1391,7 +1400,7 @@ export interface CoachMeSeasonMatchDTO {
   tournamentName: string;
   stageId: number;
   stageName: string | null;
-  stageKind: "elim" | "round_robin" | "group";
+  stageKind: StageKind;
   round: number;
   leg: number | null;
   kickoffWeek: number | null;
@@ -1427,7 +1436,7 @@ export interface CoachMeSeasonResp {
     entryId: number;
     stageId: number | null;
     stageName: string | null;
-    stageKind: "elim" | "round_robin" | "group" | null;
+    stageKind: StageKind | null;
     stageLabel: string;
     team: { id: number; name: string; logoUrl: string | null };
     summary: {
@@ -1467,7 +1476,7 @@ export interface RoundMetaDTO {
 export interface StageRoundsDTO {
   stageId: number;
   name: string | null;
-  kind: "elim" | "round_robin" | "group";
+  kind: StageKind;
   sortOrder: number;
   rounds: RoundMetaDTO[];
 }
@@ -1502,7 +1511,7 @@ export interface UpcomingDTO {
   tournamentId: number;
   tournamentName: string;
   matchId: number;
-  stageKind: "elim" | "round_robin" | "group";
+  stageKind: StageKind;
   stageOrder: number;
   round: number;
   homeTeamName: string;
@@ -1513,7 +1522,7 @@ export interface RecentDTO {
   tournamentId: number;
   tournamentName: string;
   matchId: number;
-  stageKind: "elim" | "round_robin" | "group";
+  stageKind: StageKind;
   round: number;
   homeTeamName: string;
   awayTeamName: string;
@@ -1527,7 +1536,7 @@ export interface LiveDTO {
   tournamentId: number;
   tournamentName: string;
   matchId: number;
-  stageKind: "elim" | "round_robin" | "group";
+  stageKind: StageKind;
   round: number;
   homeTeamName: string;
   awayTeamName: string;
