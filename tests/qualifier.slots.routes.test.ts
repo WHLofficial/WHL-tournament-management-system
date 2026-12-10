@@ -154,6 +154,13 @@ describe("PUT /:id/stages/:stageId/qualifier", () => {
     expect(res.status).toBe(400);
     expect(((await res.json()) as { message: string }).message).toContain("必须落位");
 
+    const extraBye = SLOTS_6_2.map((s) =>
+      s.tree === 2 && s.slot === 1 ? { ...s, awayEntryId: null } : s
+    );
+    res = await put(env, QUALIFIER, { slots: extraBye });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { message: string }).message).toContain("轮空");
+
     res = await put(env, QUALIFIER, { slots: SLOTS_6_2.slice(0, 3) });
     expect(res.status).toBe(400);
     expect(((await res.json()) as { message: string }).message).toContain("首轮场次");

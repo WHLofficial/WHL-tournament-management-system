@@ -96,6 +96,17 @@ function validateDesired(
         `第 ${tree.tree} 棵树需要 ${tree.slotsRound1} 个首轮场次，当前只有 ${seenSlots.size} 个`
       );
     }
+    const byes = slots.filter((slot) => slot.away == null).length;
+    if (byes !== tree.byes) {
+      throw new QualifierError(
+        `第 ${tree.tree} 棵树应有 ${tree.byes} 个轮空，当前有 ${byes} 个`
+      );
+    }
+    if (seenTeams.size !== tree.size) {
+      throw new QualifierError(
+        `第 ${tree.tree} 棵树应有 ${tree.size} 支队伍，当前只有 ${seenTeams.size} 支`
+      );
+    }
   }
   // 全局查重：同一支队伍只能出现在一棵树里（进场后各树独立晋级，跨树重复会双晋级）。
   const globalTeams = new Map<number, string>();
