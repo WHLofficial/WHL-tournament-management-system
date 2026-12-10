@@ -1681,7 +1681,9 @@ function AddStageForm({
   const [legs, setLegs] = useState("1");
   const [thirdPlace, setThirdPlace] = useState(false);
   const [loops, setLoops] = useState("1");
-  const [qualifyCount, setQualifyCount] = useState("2");
+  const [qualifyCount, setQualifyCount] = useState(() =>
+    String(Math.min(2, Math.max(1, Math.floor(detail.entries.length / 2))))
+  );
   const [qualifierLegs, setQualifierLegs] = useState("2");
   const [groupCount, setGroupCount] = useState("4");
   const [groupSize, setGroupSize] = useState("4");
@@ -1703,10 +1705,14 @@ function AddStageForm({
   // 资格赛：N 取第一阶段报名队数；Q 上限 floor(N/2)；预览直接用 worker 的纯函数推导，
   // 保证管理端看到的树大小/场次/轮空与落位端点完全一致。
   const rosterN = detail.entries.length;
+  const rosterInRange = rosterN >= 2 && rosterN <= 32;
   const maxQualify = Math.floor(rosterN / 2);
   const qualifyNum = Number(qualifyCount);
   const qualifyValid =
-    Number.isInteger(qualifyNum) && qualifyNum >= 1 && qualifyNum <= maxQualify;
+    rosterInRange &&
+    Number.isInteger(qualifyNum) &&
+    qualifyNum >= 1 &&
+    qualifyNum <= maxQualify;
   let qualifierPreview: string | null = null;
   if (qualifyValid) {
     try {
@@ -1769,8 +1775,8 @@ function AddStageForm({
     setErr(null);
     const body: Record<string, unknown> = { kind };
     if (kind === "qualifier") {
-      if (rosterN < 2) {
-        setErr("至少需要 2 支参赛队才能建资格赛");
+      if (rosterN < 2 || rosterN > 32) {
+        setErr("资格赛参赛队数需在 2 到 32 之间");
         return;
       }
       if (!qualifyValid) {
@@ -2041,8 +2047,10 @@ function AddStageForm({
       </div>
       {kind === "qualifier" && (
         <p className="muted add-stage-hint" aria-live="polite">
-          {rosterN < 2
-            ? "报名不足 2 支，先去「报名」页添加参赛球队，才能建资格赛。"
+          {!rosterInRange
+            ? rosterN < 2
+              ? "报名不足 2 支，先去「报名」页添加参赛球队，才能建资格赛。"
+              : "资格赛最多 32 支参赛队。"
             : qualifyValid
               ? qualifierPreview
               : `晋级名额需在 1 到 ${maxQualify} 之间`}

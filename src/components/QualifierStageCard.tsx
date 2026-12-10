@@ -188,11 +188,19 @@ export default function QualifierStageCard({
     setPromoteErr(null);
     setPromoteMsg(null);
     try {
-      await api(
-        `/api/admin/tournaments/${detail.tournament.id}/stages/${nextId}/entries`,
-        { method: "POST", body: { entryIds: selected } }
+      const res = await api<{
+        added: number[];
+        skipped: Array<{ entryId: number; reason: string }>;
+      }>(`/api/admin/tournaments/${detail.tournament.id}/stages/${nextId}/entries`, {
+        method: "POST",
+        body: { entryIds: selected },
+      });
+      const skipped = res.skipped?.length ?? 0;
+      setPromoteMsg(
+        skipped > 0
+          ? `已加入 ${res.added.length} 支队伍，${skipped} 支已在下一阶段名册`
+          : `已加入 ${res.added.length} 支队伍`
       );
-      setPromoteMsg("已加入下一阶段名册");
       onRefresh();
     } catch (e) {
       setPromoteErr(e instanceof Error ? e.message : "加入下一阶段失败");
@@ -345,9 +353,10 @@ export default function QualifierStageCard({
                   value={nextId}
                   onChange={(e) => setNextStageId(e.target.value)}
                 >
-                  {nextStages.map((s, idx) => (
+                  {nextStages.map((s) => (
                     <option key={s.id} value={String(s.id)}>
-                      第 {detail.stages.indexOf(s) + 1} 阶段 · {s.name || `赛制 ${idx + 2}`}
+                      第 {detail.stages.indexOf(s) + 1} 阶段 ·{" "}
+                      {s.name || `赛制 ${detail.stages.indexOf(s) + 1}`}
                     </option>
                   ))}
                 </select>

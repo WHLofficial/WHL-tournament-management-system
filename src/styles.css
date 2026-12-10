@@ -783,6 +783,18 @@ button.btn.ghost:hover:not(:disabled) {
 .round-title { margin: 8px 0 4px; font-size: 13px; color: var(--muted); font-weight: 600; }
 .schedule-tab table td { padding: 6px 8px; }
 .schedule-tab td.score { font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: center; min-width: 64px; }
+.qualifier-trees { display: grid; gap: 10px; }
+.qualifier-tree { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: #fff; }
+.qualifier-tree-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.qualifier-tree-head h5 { margin: 0; }
+.qualifier-tree-table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+.qualifier-tree-table td { padding: 5px 6px; border-bottom: 1px solid #edf1ed; font-size: 13px; }
+.qualifier-tree-table td.score { font-family: var(--mono); text-align: center; min-width: 56px; }
+.qualifier-actions, .qualifier-promotion, .qualifier-winners { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.qualifier-slot { display: flex; align-items: center; gap: 6px; }
+.qualifier-slot-label { min-width: 64px; color: var(--muted); font-size: 13px; }
+.qualifier-dialog { max-width: 720px; max-height: 80vh; overflow: auto; }
+.qualifier-dialog-tree { margin-top: 10px; }
 .group-overview { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 .group-chip { border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-size: 13px; display: flex; flex-direction: column; background: #fff; }
 .gteam { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -873,6 +885,7 @@ button.btn.ghost:hover:not(:disabled) {
   .m-badge.ms-live::before { animation: none; }
 }
 .m-badge.ms-finished { background: #eef1ee; color: var(--muted); }
+.m-badge.ms-advanced { background: #ecfdf3; border-color: #86efac; color: #166534; }
 .mr-actions { display: flex; gap: 6px; }
 .match-panel { border-top: 1px dashed var(--border); padding: 10px 12px; display: grid; gap: 8px; background: #f7faf7; }
 .event-quick { display: flex; gap: 8px; flex-wrap: wrap; }

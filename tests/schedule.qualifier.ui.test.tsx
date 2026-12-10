@@ -393,6 +393,26 @@ describe("资格赛建阶段", () => {
     await click(button("创建阶段"));
     expect(calls("POST", "/stages")).toHaveLength(0);
   });
+
+  it("超过 32 队时不允许建资格赛", async () => {
+    const many: EntryDTO[] = Array.from({ length: 33 }, (_, i) => ({
+      id: 11 + i,
+      teamId: 101 + i,
+      teamName: `队${i + 1}`,
+      seed: i + 1,
+      groupId: null,
+      playerCount: 5,
+      pointsDeducted: 0,
+      teamLogoUrl: null,
+    }));
+    await renderTab({ entries: many });
+    await click(button("＋ 添加阶段"));
+    selectByLabel("赛制", "qualifier");
+    await flush();
+    expect(text()).toContain("资格赛最多 32 支参赛队");
+    await click(button("创建阶段"));
+    expect(calls("POST", "/stages")).toHaveLength(0);
+  });
 });
 
 describe("资格赛阶段卡", () => {
