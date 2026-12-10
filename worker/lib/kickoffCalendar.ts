@@ -25,7 +25,8 @@ export const STAGE_KIND_BY_STREAM: Record<Stream, "round_robin" | "group" | "eli
   playoff: "round_robin",
   group: "group",
   elim: "elim",
-  // 资格赛不在导赛历的 CSV 里（T4 起由排期单独建窗口），这里只为类型完整性留位
+  // 资格赛窗口不来自导赛历 CSV；当前只映射预先存在的 qualifier stream 窗口，
+  // 自动创建入口尚未实现。这里为类型完整性留位。
   qualifier: "qualifier",
 };
 
@@ -470,7 +471,7 @@ SELECT st.id, ${stageRound}, ${leg0}, rw.id, ${displayRound}
  *     S9 = league 14 → 15..20，与 0039 回填、buildCalendarSql 的标签口径一致）；
  *   group → group 窗口；elim → playoff round=0 两窗（附加赛，stage_round=1、不显示数字）
  *   + elim 窗口（杯淘汰，stage_round/leg/display 用窗口自身口径）；
- *   qualifier → qualifier 窗口（资格赛，stage_round/leg/display 用窗口自身口径）。
+ *   qualifier → 已存在的 qualifier 窗口（轮次即 stage_round；当前无自动创建入口）。
  * 赛事还没导赛历（无窗口）或窗口不匹配时自然 0 行；INSERT OR IGNORE 与导赛历同步、
  * 0039 回填互不冲突也不覆盖。
  */
@@ -517,8 +518,8 @@ SELECT ${sid}, rw.round, COALESCE(rw.leg, 0), rw.id, rw.round
     ];
   }
   if (kind === "qualifier") {
-    // 资格赛窗口由建阶段时按 qualifier stream 直接映射：轮次即 stage_round，
-    // 单/双回合用窗口自身 leg（NULL 归一为 0），不做 league 的轮次偏移。
+    // 当前没有生产路径创建 qualifier 窗口；这里只把预置的 qualifier stream 窗口
+    // 映射进来。轮次即 stage_round，单/双回合用窗口自身 leg，不做 league 的轮次偏移。
     return [
       `INSERT OR IGNORE INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
 SELECT ${sid}, rw.round, COALESCE(rw.leg, 0), rw.id, rw.round

@@ -271,4 +271,34 @@ describe("资格赛与淘汰赛落位端点互斥", () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ message: "资格赛请在赛程页增删场次" });
   });
+
+  it("资格赛拒绝通用场次写入：单场/批量/整批都 400，且不落库", async () => {
+    const { env, sqlite } = envWithQualifier(6, 2, 1);
+    const before = (sqlite.prepare("SELECT COUNT(*) AS n FROM match WHERE stage_id = 10").get() as { n: number }).n;
+    const bases = "/api/admin/tournaments/1/stages/10/matches";
+
+    const single = await post(env, bases, { round: 1, homeEntryId: 101, awayEntryId: 102 });
+    expect(single.status).toBe(400);
+    expect(((await single.json()) as { message: string }).message).toContain("资格赛");
+
+    const bulk = await post(env, `${bases}/bulk`, {
+      round: 1,
+      pairs: [
+        { homeEntryId: 101, awayEntryId: 102 },
+        { homeEntryId: 103, awayEntryId: 104 },
+      ],
+    });
+    expect(bulk.status).toBe(400);
+    expect(((await bulk.json()) as { message: string }).message).toContain("资格赛");
+
+    const batch = await put(env, `${bases}/batch`, {
+      adds: [{ round: 1, homeEntryId: 101, awayEntryId: 102, index: 1 }],
+      deleteIds: [],
+    });
+    expect(batch.status).toBe(400);
+    expect(((await batch.json()) as { message: string }).message).toContain("资格赛");
+
+    const after = (sqlite.prepare("SELECT COUNT(*) AS n FROM match WHERE stage_id = 10").get() as { n: number }).n;
+    expect(after).toBe(before);
+  });
 });

@@ -1878,8 +1878,14 @@ async function guardMatches(
   pairs: Array<{ home: number; away: number }>,
   opts?: { extraPairs?: Map<string, number>; excludeIds?: Set<number> }
 ): Promise<{ index: number; why: string } | null> {
-  if (stage.kind === "elim") {
-    return { index: 0, why: "淘汰赛请在赛程页逐场点选落位" };
+  if (isKnockoutKind(stage.kind)) {
+    return {
+      index: 0,
+      why:
+        stage.kind === "qualifier"
+          ? "资格赛请在赛程页用落位/清空"
+          : "淘汰赛请在赛程页逐场点选落位",
+    };
   }
   const cfg = (JSON.parse(stage.config_json || "{}") ?? {}) as { loops?: number };
   const loops = cfg.loops === 2 ? 2 : 1;
@@ -2099,7 +2105,15 @@ app.put("/:id/stages/:stageId/matches/batch", async (c) => {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
     throw e;
   }
-  if (stage.kind === "elim") return fail(c, 400, "淘汰赛请在赛程页增删场次");
+  if (isKnockoutKind(stage.kind)) {
+    return fail(
+      c,
+      400,
+      stage.kind === "qualifier"
+        ? "资格赛请在赛程页用落位/清空"
+        : "淘汰赛请在赛程页增删场次"
+    );
+  }
 
   // 待删行先验明正身：必须在本阶段且未开打（删了才允许同批重排/释放占用）
   const excludeIds = new Set(deleteIds);

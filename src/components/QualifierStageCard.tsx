@@ -19,7 +19,7 @@ type QualifierPayload = {
   slots: QualifierSlotRow[];
 };
 
-type TreeFinal = { tree: number; entryId: number; matchId: number } | null;
+type TreeFinal = { tree: number; entryId: number; matchId: number };
 
 // 树决赛胜者：单场直接看 winner；两回合必须两 leg 都 finished，再按总比分/点球算，
 // 不能把 leg2 的当场 winner 当成树冠军（两回合各赢一场时会是错的）。
@@ -141,20 +141,23 @@ export default function QualifierStageCard({
     return map;
   }, [matches]);
 
-  const treeFinals: TreeFinal[] = useMemo(() => {
-    if (!shape) return [];
-    return shape.trees.map((tree) => {
+  const treeFinals = useMemo(() => {
+    const map = new Map<number, TreeFinal>();
+    if (!shape) return map;
+    for (const tree of shape.trees) {
       const rows = matches.filter(
         (m) => m.treeNo === tree.tree && m.round === tree.rounds
       );
       const entryId = treeFinalWinner(rows);
-      if (entryId == null) return null;
+      if (entryId == null) continue;
       const row = rows.find((m) => m.leg === 2) ?? rows[0];
-      return { tree: tree.tree, entryId, matchId: row.id };
-    });
+      map.set(tree.tree, { tree: tree.tree, entryId, matchId: row.id });
+    }
+    return map;
   }, [matches, shape]);
 
-  const allFinished = shape != null && treeFinals.length > 0 && treeFinals.every(Boolean);  const winners = treeFinals.flatMap((f) => (f ? [f.entryId] : []));
+  const allFinished = shape != null && treeFinals.size === shape.trees.length;
+  const winners = [...treeFinals.values()].map((f) => f.entryId);
   // 刷新后晋级队可能变（比如改判），勾选集合只保留仍是胜者的队，避免把旧队带进下一阶段
   const selected = (picked ?? winners).filter((id) => winners.includes(id));
   const nextStages = detail.stages.filter((s) => s.sortOrder > stage.sortOrder);
@@ -259,7 +262,7 @@ export default function QualifierStageCard({
       {shape!.trees.map((tree) => {
         const rows = rowsByTree.get(tree.tree) ?? [];
         const collapsed = collapsible && !expanded.has(tree.tree);
-        const final = treeFinals[tree.tree - 1];
+        const final = treeFinals.get(tree.tree);
         return (
           <section className="qualifier-tree" key={tree.tree}>
             <div className="qualifier-tree-head">
