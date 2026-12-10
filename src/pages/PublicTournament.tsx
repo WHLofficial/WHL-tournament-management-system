@@ -101,6 +101,13 @@ export function emptyElimStages(stages: StageDTO[], meta: StageRoundsDTO[]): Sta
 /** 资格赛一个阶段一次拉全（树内要跨轮展示），缓存键不带轮次号 */
 const stageAllKey = (stageId: number) => `${stageId}:all`;
 
+/** 轮次数据缓存键：资格赛整阶段一次拉全，其余阶段按轮；与 loadPlan 的取数口径共用 */
+const cacheKeyFor = (
+  stageId: number,
+  round: number,
+  kind: StageRoundsDTO["kind"] | undefined,
+) => (kind === "qualifier" ? stageAllKey(stageId) : roundKey({ stageId, round }));
+
 export type QualifierTreeLayout = {
   tree: number;
   rounds: { round: number; rows: MatchDTO[] }[];
@@ -133,14 +140,18 @@ export function groupQualifierTrees(rows: MatchDTO[]): QualifierTreeLayout[] {
           rows: [...rs].sort((a, b) => a.slot - b.slot || (a.leg ?? 0) - (b.leg ?? 0)),
         }));
       const finalRows = rounds.length > 0 ? rounds[rounds.length - 1].rows : [];
+      const finalFinished = finalRows.length > 0 && finalRows.every((m) => m.status === "finished");
       const layout = groupElimRound(finalRows);
-      const winnerId = layout.twoLeg
-        ? layout.pairs.length > 0
-          ? matchupWinnerId(layout.pairs[0].leg1, layout.pairs[0].leg2)
-          : null
-        : finalRows.length === 1
-          ? finalRows[0].winnerEntryId
-          : null;
+      // 只有树内末轮全部完赛才判定晋级方：双回合次回合 live 时总比分领先不算「已晋级」
+      const winnerId = !finalFinished
+        ? null
+        : layout.twoLeg
+          ? layout.pairs.length > 0
+            ? matchupWinnerId(layout.pairs[0].leg1, layout.pairs[0].leg2)
+            : null
+          : finalRows.length === 1
+            ? finalRows[0].winnerEntryId
+            : null;
       return { tree, rounds, winnerId };
     });
 }
@@ -200,10 +211,11 @@ export default function PublicTournament() {
   };
   useLayoutEffect(() => {
     if (lockScrollY.current == null || !sel) return;
-    if (!roundCache.has(roundKey(sel))) return;
+    const kind = detail?.stages.find((st) => st.id === sel.stageId)?.kind;
+    if (!roundCache.has(cacheKeyFor(sel.stageId, sel.round, kind))) return;
     window.scrollTo({ top: lockScrollY.current });
     lockScrollY.current = null;
-  }, [sel, roundCache]);
+  }, [sel, roundCache, detail]);
 
   const refresh = useCallback(async () => {
     try {
@@ -231,11 +243,11 @@ export default function PublicTournament() {
       const kind = detail?.stages.find((st) => st.id === stageId)?.kind;
       if (kind === "qualifier")
         return {
-          key: stageAllKey(stageId),
+          key: cacheKeyFor(stageId, round, kind),
           path: `/api/public/tournaments/${tid}/matches?stageId=${stageId}`,
         };
       return {
-        key: roundKey({ stageId, round }),
+        key: cacheKeyFor(stageId, round, kind),
         path: `/api/public/tournaments/${tid}/matches?stageId=${stageId}&round=${round}`,
       };
     },
@@ -471,8 +483,8 @@ export default function PublicTournament() {
                 进行中 <span className="live-dot" aria-hidden />
               </h3>
               {liveElsewhere.map((c) =>
-                (roundCache.get(roundKey(c)) ?? [])
-                  .filter((m) => m.status === "live")
+                (roundCache.get(cacheKeyFor(c.stageId, c.round, c.stage.kind)) ?? [])
+                  .filter((m) => m.round === c.round && m.status === "live")
                   .map((m) => (
                     <PublicMatchRow key={m.id} tid={tid} match={m} agg={null} />
                   )),

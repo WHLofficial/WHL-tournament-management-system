@@ -9,6 +9,7 @@ import PublicTournament, { groupQualifierTrees } from "../src/pages/PublicTourna
 import { STREAM_LABEL, roundDisplayOf } from "../src/pages/season/data";
 import type {
   MatchDTO,
+  RoundMetaDTO,
   StageConfig,
   StageDTO,
   StageEntryDTO,
@@ -153,7 +154,14 @@ const QUALIFIER_MATCHES: MatchDTO[] = [
   match({ id: 106, treeNo: 2, round: 2, slot: 1, homeEntryId: 5, awayEntryId: 6, homeTeamName: "天津", awayTeamName: "沈阳", scoreHome: 2, scoreAway: 1, status: "finished", winnerEntryId: 5 }),
 ];
 
-function mockApi(stage: StageDTO = STAGE) {
+function mockApi(
+  stage: StageDTO = STAGE,
+  matches: MatchDTO[] = QUALIFIER_MATCHES,
+  rounds: RoundMetaDTO[] = [
+    { round: 1, count: 4, live: 0, finished: 3, pending: 0 },
+    { round: 2, count: 2, live: 0, finished: 2, pending: 0 },
+  ],
+) {
   apiMock.mockImplementation(async (path: string) => {
     if (path === "/api/public/announcement") return { announcement: null };
     if (path === "/api/public/tournaments/1") return { ...DETAIL, stages: [stage] };
@@ -166,16 +174,13 @@ function mockApi(stage: StageDTO = STAGE) {
             name: stage.name,
             kind: stage.kind,
             sortOrder: stage.sortOrder,
-            rounds: [
-              { round: 1, count: 4, live: 0, finished: 3, pending: 0 },
-              { round: 2, count: 2, live: 0, finished: 2, pending: 0 },
-            ],
+            rounds,
           },
         ],
       };
     // 资格赛整阶段一次拉全（树内要跨轮展示）
     if (path === `/api/public/tournaments/1/matches?stageId=${stage.id}`)
-      return { matches: QUALIFIER_MATCHES };
+      return { matches };
     throw new Error(`unexpected api path: ${path}`);
   });
 }
@@ -242,6 +247,73 @@ describe("公开端资格赛页", () => {
     expect(host!.textContent).toContain("资格赛 · 6 队 → 3 名额");
     expect(host!.querySelectorAll(".qualifier-tree")).toHaveLength(2);
     expect(host!.textContent).not.toContain("第 3 棵树");
+  });
+});
+
+// 两棵树进度不同：第 1 轮（树 2）与第 2 轮（树 1）各有一场 live。
+const LIVE_QUALIFIER_MATCHES: MatchDTO[] = [
+  match({ id: 301, treeNo: 1, round: 1, slot: 1, homeEntryId: 1, awayEntryId: 2, homeTeamName: "北京", awayTeamName: "上海", scoreHome: 2, scoreAway: 0, status: "finished", winnerEntryId: 1 }),
+  match({ id: 302, treeNo: 1, round: 1, slot: 2, homeEntryId: 3, homeTeamName: "广州", note: "轮空" }),
+  match({ id: 303, treeNo: 1, round: 2, slot: 1, homeEntryId: 1, awayEntryId: 3, homeTeamName: "北京", awayTeamName: "广州", scoreHome: 1, scoreAway: 0, status: "live" }),
+  match({ id: 304, treeNo: 2, round: 1, slot: 1, homeEntryId: 4, awayEntryId: 5, homeTeamName: "深圳", awayTeamName: "天津", scoreHome: 0, scoreAway: 0, status: "live" }),
+  match({ id: 305, treeNo: 2, round: 1, slot: 2, homeEntryId: 6, homeTeamName: "沈阳", note: "轮空" }),
+  match({ id: 306, treeNo: 2, round: 2, slot: 1 }),
+];
+const LIVE_QUALIFIER_ROUNDS: RoundMetaDTO[] = [
+  { round: 1, count: 4, live: 1, finished: 2, pending: 0 },
+  { round: 2, count: 2, live: 1, finished: 0, pending: 1 },
+];
+
+describe("资格赛 live 缓存与双回合晋级标记", () => {
+  it("「进行中」区块从整阶段缓存读取资格赛其他轮次的 live 场次", async () => {
+    mockApi(STAGE, LIVE_QUALIFIER_MATCHES, LIVE_QUALIFIER_ROUNDS);
+    mountPage();
+    await flush();
+
+    const liveSection = host!.querySelector(".stage-head-live")?.closest("section");
+    expect(liveSection).not.toBeNull();
+    const liveRows = [...liveSection!.querySelectorAll(".match-row")];
+    expect(liveRows).toHaveLength(1);
+    expect(liveRows[0].textContent).toContain("北京");
+    expect(liveRows[0].textContent).toContain("广州");
+  });
+
+  // 双回合树决赛：首回合 2:0，次回合主客互换、进行中 1:0（总比分北京 2:1 领先）。
+  const TWO_LEG_STAGE: StageDTO = {
+    ...STAGE,
+    config: { legs: 2, qualifyCount: 1 } as StageConfig,
+    entries: ROSTER.slice(0, 2),
+  };
+  const TWO_LEG_LIVE: MatchDTO[] = [
+    match({ id: 401, treeNo: 1, round: 1, slot: 1, leg: 1, homeEntryId: 1, awayEntryId: 2, homeTeamName: "北京", awayTeamName: "上海", scoreHome: 2, scoreAway: 0, status: "finished", winnerEntryId: 1 }),
+    match({ id: 402, treeNo: 1, round: 1, slot: 1, leg: 2, homeEntryId: 2, awayEntryId: 1, homeTeamName: "上海", awayTeamName: "北京", scoreHome: 1, scoreAway: 0, status: "live" }),
+  ];
+  const TWO_LEG_FINISHED: MatchDTO[] = TWO_LEG_LIVE.map((m) =>
+    m.id === 402 ? { ...m, status: "finished" as const } : m,
+  );
+  const TWO_LEG_LIVE_ROUNDS: RoundMetaDTO[] = [
+    { round: 1, count: 2, live: 1, finished: 1, pending: 0 },
+  ];
+  const TWO_LEG_FINISHED_ROUNDS: RoundMetaDTO[] = [
+    { round: 1, count: 2, live: 0, finished: 2, pending: 0 },
+  ];
+
+  it("双回合决赛次回合 live 时不提前标记已晋级，两回合完赛后才标记", async () => {
+    mockApi(TWO_LEG_STAGE, TWO_LEG_LIVE, TWO_LEG_LIVE_ROUNDS);
+    mountPage();
+    await flush();
+
+    expect(host!.querySelectorAll(".ms-advanced")).toHaveLength(0);
+    expect(host!.querySelectorAll(".ms-live").length).toBeGreaterThan(0);
+
+    mockApi(TWO_LEG_STAGE, TWO_LEG_FINISHED, TWO_LEG_FINISHED_ROUNDS);
+    mountPage();
+    await flush();
+
+    const advanced = [...host!.querySelectorAll(".ms-advanced")];
+    expect(advanced).toHaveLength(1);
+    expect(advanced[0].textContent).toBe("已晋级");
+    expect(advanced[0].closest(".match-row")?.textContent).toContain("上海");
   });
 });
 
