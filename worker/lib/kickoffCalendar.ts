@@ -469,7 +469,8 @@ SELECT st.id, ${stageRound}, ${leg0}, rw.id, ${displayRound}
  *   round_robin 带 source → playoff round>0 窗口（决赛阶段，display 接在预赛最大轮次之后，
  *     S9 = league 14 → 15..20，与 0039 回填、buildCalendarSql 的标签口径一致）；
  *   group → group 窗口；elim → playoff round=0 两窗（附加赛，stage_round=1、不显示数字）
- *   + elim 窗口（杯淘汰，stage_round/leg/display 用窗口自身口径）。
+ *   + elim 窗口（杯淘汰，stage_round/leg/display 用窗口自身口径）；
+ *   qualifier → qualifier 窗口（资格赛，stage_round/leg/display 用窗口自身口径）。
  * 赛事还没导赛历（无窗口）或窗口不匹配时自然 0 行；INSERT OR IGNORE 与导赛历同步、
  * 0039 回填互不冲突也不覆盖。
  */
@@ -513,6 +514,16 @@ SELECT ${sid}, 1, COALESCE(rw.leg, 0), rw.id, NULL
 SELECT ${sid}, rw.round, COALESCE(rw.leg, 0), rw.id, rw.round
   FROM round_window rw
  WHERE rw.tournament_id = ${t} AND rw.stream = 'elim'`,
+    ];
+  }
+  if (kind === "qualifier") {
+    // 资格赛窗口由建阶段时按 qualifier stream 直接映射：轮次即 stage_round，
+    // 单/双回合用窗口自身 leg（NULL 归一为 0），不做 league 的轮次偏移。
+    return [
+      `INSERT OR IGNORE INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round)
+SELECT ${sid}, rw.round, COALESCE(rw.leg, 0), rw.id, rw.round
+  FROM round_window rw
+ WHERE rw.tournament_id = ${t} AND rw.stream = 'qualifier'`,
     ];
   }
   return [];

@@ -15,8 +15,8 @@ import {
   listStageRoundWindows,
   stageRoundKey,
 } from "../worker/lib/kickoffSeason";
-import { poolRows } from "../worker/lib/kickoffCalendar";
-import { createTestD1, sqlAll, sqlGet } from "./d1";
+import { poolRows, stageWindowMappingSql } from "../worker/lib/kickoffCalendar";
+import { applyMigrations, createTestD1, sqlAll, sqlGet } from "./d1";
 import { call, post, routeEnvOf } from "./kickoff-season.fixtures";
 import { S9_MATCHES, seedS9 } from "./s9Schedule.fixtures";
 
@@ -321,5 +321,52 @@ describe("0039 迁移未就绪（库停在 0038）", () => {
     const windows = await call(env, "/api/admin/tournaments/1/windows");
     expect(windows.status).toBe(503);
     expect(((await windows.json()) as { error: string }).error).toBe("migration_pending");
+  });
+});
+
+// 0046：资格赛窗口由阶段创建时映射（不在 CSV 赛历里），按 round/leg 直出，
+// 与 league 的 round 偏移、elim 的 stage_round=1 都不同。
+describe("stageWindowMappingSql · qualifier", () => {
+  it("只取 qualifier stream，保留两回合 leg，display_round 等于 round", () => {
+    const sqlite = new DatabaseSync(":memory:");
+    applyMigrations(sqlite);
+    sqlite
+      .prepare(
+        "INSERT INTO user (id, name, email, password_hash, role, locked, must_change_pw) VALUES (1, 'A', '', 'x', 'admin', 0, 0)"
+      )
+      .run();
+    sqlite.prepare("INSERT INTO season (id, name, weeks) VALUES (1, 'S', 10)").run();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (1, 1, 'Cup', 'custom', 'draft', 1)"
+      )
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO stage (id, tournament_id, kind, sort_order, config_json) VALUES (9, 1, 'qualifier', 1, '{\"legs\":2,\"qualifyCount\":2}')"
+      )
+      .run();
+    const win = sqlite.prepare(
+      "INSERT INTO round_window (id, season_id, tournament_id, stream, round, leg, week, day_start, day_end) VALUES (?, 1, 1, ?, ?, ?, ?, 6, 7)"
+    );
+    win.run(30, "qualifier", 1, 1, 1);
+    win.run(31, "qualifier", 1, 2, 2);
+    win.run(32, "qualifier", 2, null, 3);
+    win.run(33, "league", 1, null, 1);
+
+    const stmts = stageWindowMappingSql(9, 1, "qualifier", false);
+    expect(stmts).toHaveLength(1);
+    for (const sql of stmts) sqlite.exec(sql);
+
+    expect(
+      sqlAll(
+        sqlite,
+        "SELECT stage_round, leg, window_id, display_round FROM stage_round_window WHERE stage_id = 9 ORDER BY stage_round, leg"
+      )
+    ).toEqual([
+      { stage_round: 1, leg: 1, window_id: 30, display_round: 1 },
+      { stage_round: 1, leg: 2, window_id: 31, display_round: 1 },
+      { stage_round: 2, leg: 0, window_id: 32, display_round: 2 },
+    ]);
   });
 });

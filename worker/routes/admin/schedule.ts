@@ -41,6 +41,7 @@ import {
   sortSourceStandings,
 } from "../../lib/qualifierSource";
 import { resolveQualifiers } from "../../lib/qualifiers";
+import { qualifierShape, QualifierError } from "../../lib/qualifier";
 import { stageWindowMappingSql } from "../../lib/kickoffCalendar";
 import {
   recalcInjuriesForMatches,
@@ -108,7 +109,7 @@ const fail = (c: { json: Function }, status: number, message: string) =>
 
 // ---------- 阶段结构管理（灵活多阶段：仅 draft/registering 可增删） ----------
 
-const KINDS = ["elim", "round_robin", "group"] as const;
+const KINDS = ["elim", "round_robin", "group", "qualifier"] as const;
 
 // 阶段结构调整只在未开赛时允许；running/archived 一律拒绝
 async function structEditable(db: D1Database, tid: number) {
@@ -132,6 +133,7 @@ type AddStageBody = {
   groupCount?: number;
   groupSize?: number;
   qualifyPerGroup?: number;
+  qualifyCount?: number;
   source?: { take?: number; from?: number; to?: number; fromStage?: number; cross?: string[] };
 };
 
@@ -235,6 +237,29 @@ app.post("/:id/stages", async (c) => {
   if (body.kind === "group" && !isFirst) {
     return fail(c, 400, "分组赛只能作为第一阶段");
   }
+  // 资格赛（spec §4）：首阶段 + N/Q 合法 + 不配取人规则；N 取当前报名队数，Q 缺省 2。
+  // shape 只做校验与回显，落位仍由管理员逐场点选（Task 5）。
+  let qualifier: ReturnType<typeof qualifierShape> | undefined;
+  if (body.kind === "qualifier") {
+    if (!isFirst) return fail(c, 400, "资格赛只能作为第一阶段");
+    if (body.legs !== undefined && body.legs !== null && body.legs !== 1 && body.legs !== 2) {
+      return fail(c, 400, "资格赛回合制只能为 1 或 2");
+    }
+    if (body.source && Object.keys(body.source).length > 0) {
+      return fail(c, 400, "资格赛第一阶段不需要取人规则");
+    }
+    const roster = await c.env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM entry WHERE tournament_id = ?"
+    )
+      .bind(tid)
+      .first<{ n: number }>();
+    try {
+      qualifier = qualifierShape(roster?.n ?? 0, Math.floor(Number(body.qualifyCount ?? 2)));
+    } catch (e) {
+      if (e instanceof QualifierError) return fail(c, 400, e.message);
+      throw e;
+    }
+  }
   const take = typeof body.source?.take === "number" ? Math.floor(body.source.take) : null;
   const rangeFrom =
     typeof body.source?.from === "number" ? Math.floor(body.source.from) : null;
@@ -305,6 +330,9 @@ app.post("/:id/stages", async (c) => {
     };
   } else if (body.kind === "round_robin") {
     config = { loops: body.loops === 2 ? 2 : 1, ...(source ? { source } : {}) };
+  } else if (body.kind === "qualifier") {
+    // spec §4.2 口径：legs 1|2（缺省 2），qualifyCount 即晋级名额 Q
+    config = { legs: body.legs === 1 ? 1 : 2, qualifyCount: qualifier!.q };
   } else {
     const groupCount = Math.min(Math.max(Math.floor(Number(body.groupCount) || 4), 2), 8);
     // 每组队数：容量参考（抽签不能超过 组数 × 每组队数），不强制每组满员
@@ -386,6 +414,7 @@ app.post("/:id/stages", async (c) => {
             sortOrder,
             mappingWarning: "stage_round_window 未迁移，映射待补",
             warnings,
+            ...(qualifier ? { shape: qualifier } : {}),
           },
           201
         );
@@ -401,7 +430,10 @@ app.post("/:id/stages", async (c) => {
       return c.json({ message: "阶段窗口映射写入失败，已回滚新建阶段，请重试" }, 500);
     }
   }
-  return c.json({ ok: true, stageId, sortOrder, warnings }, 201);
+  return c.json(
+    { ok: true, stageId, sortOrder, warnings, ...(qualifier ? { shape: qualifier } : {}) },
+    201
+  );
 });
 
 app.delete("/:id/stages/:stageId", async (c) => {
@@ -560,12 +592,16 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
     throw e;
   }
+  // 资格赛有自己的落位接口（Task 5），自动生成/重生成路径必须在进入淘汰赛手动落位逻辑前拒绝
+  if (stage.kind === "qualifier") {
+    return fail(c, 400, "资格赛阶段请使用资格赛落位接口");
+  }
   if (started > 0) {
     return fail(c, 409, "该阶段已有开打或完赛的场次，不能重新生成");
   }
-  // 淘汰赛/资格赛不再自动生成：首轮改为赛程页点选落位（POST/PUT/DELETE …/slots）
+  // 淘汰赛不再自动生成：首轮改为赛程页点选落位（POST/PUT/DELETE …/slots）
   if (isKnockoutKind(stage.kind)) {
-    return fail(c, 400, `${stage.kind === "qualifier" ? "资格赛" : "淘汰赛"}改为手动落位，不再自动生成对阵`);
+    return fail(c, 400, "淘汰赛改为手动落位，不再自动生成对阵");
   }
 
   const entries = await env.DB.prepare(
