@@ -321,4 +321,32 @@ describe("qualifier bracket", () => {
     }
     expect(firstRoundSizeError(rows)).not.toBeNull();
   });
+
+  it("旧树残留：shape 外的 pending 行被删，非 pending 行保留", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    applyMigrations(sqlite);
+    setupStage(sqlite, 6);
+    const db = createTestD1(sqlite);
+    const shape = qualifierShape(6, 2);
+
+    const insert = (treeNo: number, round: number, status: "pending" | "finished") =>
+      sqlite
+        .prepare(
+          `INSERT INTO match (stage_id, round, slot, home_entry_id, away_entry_id, winner_entry_id, status, tree_no)
+           VALUES (?, ?, 1, 5, 6, ?, ?, ?)`
+        )
+        .run(STAGE, round, status === "finished" ? 5 : null, status, treeNo);
+    insert(3, 1, "pending"); // 旧树残留
+    insert(3, 2, "finished"); // 已完赛的旧树行：不许删
+    insert(4, 1, "pending");
+
+    await applyStmts(rebuildQualifierStmts(db, STAGE, shape, 1, desiredFor(6, 2), readRows(sqlite)));
+
+    const rows = readRows(sqlite);
+    expect(rows.some((r) => r.tree_no === 4)).toBe(false);
+    const stale = rows.filter((r) => r.tree_no === 3);
+    expect(stale).toHaveLength(1);
+    expect(stale[0].status).toBe("finished");
+    expect(rows.filter((r) => r.round === 1 && (r.tree_no === 1 || r.tree_no === 2))).toHaveLength(4);
+  });
 });

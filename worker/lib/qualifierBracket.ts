@@ -42,8 +42,8 @@ export function layoutQualifierShells(shape: QualifierShape, legs: 1 | 2): Quali
   return shells;
 }
 
-// 首轮落位校验：每棵树的槽位必须一次落满（1..slotsRound1）、每队每树最多一次、
-// 轮空位只能占主队位（away 非空而 home 为空没有意义）。
+// 首轮落位校验：每棵树的槽位必须一次落满（1..slotsRound1）、每队全阶段最多一次、
+// 轮空位只能占主队位（away 非空而 home 为空没有意义）、不允许空槽（资格赛必须落满）。
 // 返回按树分组、按 slot 升序的落位，供重建按树对齐。
 function validateDesired(
   shape: QualifierShape,
@@ -61,6 +61,11 @@ function validateDesired(
     }
     if (slot.home == null && slot.away != null) {
       throw new QualifierError(`第 ${slot.tree} 棵树第 ${slot.slot} 场：轮空位只能填主队`);
+    }
+    if (slot.home == null && slot.away == null) {
+      throw new QualifierError(
+        `第 ${slot.tree} 棵树第 ${slot.slot} 场必须落位（轮空请留空客队）`
+      );
     }
     if (slot.home != null && slot.home === slot.away) {
       throw new QualifierError(`第 ${slot.tree} 棵树第 ${slot.slot} 场：同一支队伍不能和自己对阵`);
@@ -92,13 +97,29 @@ function validateDesired(
       );
     }
   }
+  // 全局查重：同一支队伍只能出现在一棵树里（进场后各树独立晋级，跨树重复会双晋级）。
+  const globalTeams = new Map<number, string>();
+  for (const tree of shape.trees) {
+    for (const slot of byTree.get(tree.tree) ?? []) {
+      for (const team of [slot.home, slot.away]) {
+        if (team == null) continue;
+        const prev = globalTeams.get(team);
+        if (prev) {
+          throw new QualifierError(
+            `队伍 #${team} 已在${prev}出场，同一支队伍不能同时出现在多棵树`
+          );
+        }
+        globalTeams.set(team, `第 ${tree.tree} 棵树第 ${slot.slot} 场`);
+      }
+    }
+  }
   for (const slots of byTree.values()) slots.sort((a, b) => a.slot - b.slot);
   return byTree;
 }
 
 // 结构变化后的统一收口：后续轮空壳 + 首轮落位对齐。
 // 调用方随后必须补跑一次幂等晋级器（buildQualifierAdvanceStmts）。
-// 只动 shape 里有的树：其余树的行原样保留（缩树/换树的清理由上层端点负责）。
+// shape 里已没有的树（换树/缩树，或 tree_no 为空的残留行）只删 pending 行；
 // 已开打/完赛的行一律不删不重置（端点已在结构变化前挡住这种状态）。
 export function rebuildQualifierStmts(
   db: D1Database,
@@ -111,6 +132,14 @@ export function rebuildQualifierStmts(
   const desiredByTree = validateDesired(shape, desired);
   const treeIds = new Set(shape.trees.map((tree) => tree.tree));
   const stmts: D1PreparedStatement[] = [];
+
+  // 0) 旧树残留：N/Q 变化后 shape 里已没有对应项的行（含 tree_no 为空的残留）直接删掉，
+  //    否则旧树会作为幽灵场次留在阶段里。只删 pending，非 pending 的留给端点状态闸门挡住。
+  for (const row of rows) {
+    if (row.status !== "pending") continue;
+    if (row.tree_no != null && treeIds.has(row.tree_no)) continue;
+    stmts.push(db.prepare("DELETE FROM match WHERE id = ?").bind(row.id));
+  }
 
   const tlRows = rows.filter((row) => treeIds.has(row.tree_no));
   const insertSlot = (tree: number, slot: number, home: number | null, away: number | null) => {

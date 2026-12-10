@@ -56,6 +56,13 @@ import {
   type ManualRow,
   type Round1Slot,
 } from "../../lib/manualBracket";
+import {
+  buildQualifierAdvanceStmts,
+  rebuildQualifierStmts,
+  type QualifierRow,
+  type QualifierSlot,
+} from "../../lib/qualifierBracket";
+import type { QualifierShape } from "../../lib/qualifier";
 
 const app = new Hono<AppEnv>();
 // 赛程编排 ≡ 旧 requireAdmin（tour.match.manage，行为等价）
@@ -1203,6 +1210,17 @@ function manualCfgOf(configJson: string | null): ManualCfg {
   };
 }
 
+// 资格赛槽位由分树形状固定，不支持逐场增删/改配对；先于 loadManualStage 判断，
+// 保持 loadManualStage 只接受 elim 的文案不变。
+async function guardQualifierSlots(db: D1Database, tid: number, stageId: number): Promise<void> {
+  const stage = await db
+    .prepare("SELECT kind FROM stage WHERE id = ? AND tournament_id = ?")
+    .bind(stageId, tid)
+    .first<{ kind: StageRow["kind"] }>();
+  if (!stage) throw new HttpError(404, "阶段不存在");
+  if (stage.kind === "qualifier") throw new HttpError(400, "资格赛槽位固定，请用资格赛落位接口");
+}
+
 // 载入淘汰赛阶段与全部场次；落位只对淘汰赛阶段开放
 async function loadManualStage(db: D1Database, tid: number, stageId: number) {
   const { stage, started } = await loadStage(db, tid, stageId);
@@ -1262,6 +1280,7 @@ app.post("/:id/stages/:stageId/slots", async (c) => {
   const tid = Number(c.req.param("id"));
   const stageId = Number(c.req.param("stageId"));
   try {
+    await guardQualifierSlots(c.env.DB, tid, stageId);
     const { stage, started, rows, cfg } = await loadManualStage(c.env.DB, tid, stageId);
     if (started > 0) return fail(c, 409, "该阶段已有开打或完赛的场次，不能增删场次");
     const placements = round1Placements(rows);
@@ -1299,6 +1318,7 @@ app.put("/:id/stages/:stageId/slots/:slot", async (c) => {
   if (home === null && away !== null) return fail(c, 400, "主队留空时不能指定客队");
   if (home !== null && away !== null && home === away) return fail(c, 400, "主客队不能是同一支队伍");
   try {
+    await guardQualifierSlots(c.env.DB, tid, stageId);
     const { stage, rows, cfg } = await loadManualStage(c.env.DB, tid, stageId);
     const placements = round1Placements(rows);
     if (!placements.some((p) => p.slot === slot)) return fail(c, 404, `首轮第 ${slot} 场不存在`);
@@ -1343,6 +1363,7 @@ app.delete("/:id/stages/:stageId/slots/:slot", async (c) => {
   const slot = Number(c.req.param("slot"));
   if (!Number.isInteger(slot) || slot < 1) return fail(c, 400, "场次序号必须是正整数");
   try {
+    await guardQualifierSlots(c.env.DB, tid, stageId);
     const { stage, started, rows, cfg } = await loadManualStage(c.env.DB, tid, stageId);
     if (started > 0) return fail(c, 409, "该阶段已有开打或完赛的场次，不能增删场次");
     const placements = round1Placements(rows);
@@ -1402,6 +1423,7 @@ app.put("/:id/stages/:stageId/slots", async (c) => {
     slots.push({ slot: i + 1, home: home as number | null, away: away as number | null });
   }
   try {
+    await guardQualifierSlots(c.env.DB, tid, stageId);
     const { stage, started, rows, cfg } = await loadManualStage(c.env.DB, tid, stageId);
     const placements = round1Placements(rows);
     const bySlot = new Map(slots.map((s) => [s.slot, s]));
@@ -1456,6 +1478,213 @@ app.put("/:id/stages/:stageId/slots", async (c) => {
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
     if (e instanceof AdvancerError) return fail(c, 409, e.message);
+    throw e;
+  }
+});
+
+// ---------- 资格赛落位（多棵树的首轮点选；树内后续轮由晋级器填充） ----------
+//
+// 资格赛一个阶段有多棵树，首轮落位按 (tree, slot) 定位，整批保存（不像淘汰赛那样
+// 逐场追加/删除：树的大小由 N/Q 决定，场次数不归管理员调）。结构变化后：
+// 重建（对齐轮空壳 + 首轮行、清掉旧树残留）→ 幂等晋级器（轮空队进下一轮）→ 伤停重算。
+
+type QualifierCfg = { legs: 1 | 2; qualifyCount: number };
+
+// 资格赛配置：legs 缺省 2（与创建端点一致），qualifyCount 缺省 2。
+function qualifierCfgOf(configJson: string | null): QualifierCfg {
+  const cfg = (JSON.parse(configJson || "{}") ?? {}) as { legs?: unknown; qualifyCount?: unknown };
+  const q = Math.floor(Number(cfg.qualifyCount));
+  return { legs: cfg.legs === 1 ? 1 : 2, qualifyCount: Number.isFinite(q) && q >= 1 ? q : 2 };
+}
+
+function assertQualifierStage(stage: StageRow): void {
+  if (stage.kind !== "qualifier") throw new HttpError(400, "该阶段不是资格赛阶段");
+}
+
+// 载入资格赛阶段：配置、当前分树形状、全部场次。N 取 stage_entry 的 active 数，
+// 与创建/报名名册同口径；N/Q 越界（名册变动后）由 qualifierShape 抛错，路由层转 400。
+async function loadQualifierStage(db: D1Database, tid: number, stageId: number) {
+  const { stage, started } = await loadStage(db, tid, stageId);
+  assertQualifierStage(stage);
+  const cfg = qualifierCfgOf(stage.config_json);
+  const roster =
+    (
+      await db
+        .prepare("SELECT COUNT(*) AS n FROM stage_entry WHERE stage_id = ? AND status = 'active'")
+        .bind(stageId)
+        .first<{ n: number }>()
+    )?.n ?? 0;
+  const shape = qualifierShape(roster, cfg.qualifyCount);
+  const rows =
+    (
+      await db
+        .prepare(
+          `SELECT id, round, slot, leg, home_entry_id, away_entry_id, winner_entry_id, status, note, tree_no
+           FROM match WHERE stage_id = ? ORDER BY tree_no, round, slot, leg`
+        )
+        .bind(stageId)
+        .all<QualifierRow>()
+    ).results ?? [];
+  return { stage, started, rows, cfg, shape };
+}
+
+// GET 只回当前 shape 的首轮落位（两回合取 leg1；轮空/单场 leg 为 null），按树、场次排序。
+function qualifierPlacements(shape: QualifierShape, rows: QualifierRow[]) {
+  const treeIds = new Set(shape.trees.map((tree) => tree.tree));
+  const first = new Map<string, QualifierRow>();
+  for (const row of rows) {
+    if (row.round !== 1) continue;
+    if (row.tree_no == null || !treeIds.has(row.tree_no)) continue;
+    const key = `${row.tree_no}:${row.slot}`;
+    const prev = first.get(key);
+    if (!prev || (prev.leg === 2 && row.leg !== 2)) first.set(key, row);
+  }
+  return [...first.values()]
+    .sort((a, b) => a.tree_no - b.tree_no || a.slot - b.slot)
+    .map((row) => ({
+      tree: row.tree_no,
+      slot: row.slot,
+      homeEntryId: row.home_entry_id,
+      awayEntryId: row.away_entry_id,
+    }));
+}
+
+// 整批落位收口：状态闸门 → 场次数/队伍归属 → 结构 + 晋级两批 → 伤停重算。
+// 每树槽位全覆盖、树内/全局不重复、空槽拒绝由 rebuildQualifierStmts 的校验统一兜（QualifierError）。
+async function applyQualifierChange(
+  db: D1Database,
+  stage: StageRow,
+  started: number,
+  rows: QualifierRow[],
+  cfg: QualifierCfg,
+  shape: QualifierShape,
+  desired: QualifierSlot[],
+  actorUserId: number | null
+) {
+  if (started > 0) throw new HttpError(409, "该阶段已有开打或完赛的场次，不能调整落位");
+  const expected = shape.trees.reduce((sum, tree) => sum + tree.slotsRound1, 0);
+  if (desired.length !== expected) {
+    throw new HttpError(400, `资格赛共需 ${expected} 个首轮场次，当前收到 ${desired.length} 个`);
+  }
+  const ids = [
+    ...new Set(
+      desired.flatMap((slot) => [slot.home, slot.away]).filter((id): id is number => id != null)
+    ),
+  ];
+  if (ids.length > 0) {
+    const erows = await db
+      .prepare(
+        `SELECT id FROM entry WHERE tournament_id = ? AND id IN (${ids.map(() => "?").join(",")})`
+      )
+      .bind(stage.tournament_id, ...ids)
+      .all<{ id: number }>();
+    const found = new Set((erows.results ?? []).map((row) => row.id));
+    if (ids.some((id) => !found.has(id))) throw new HttpError(400, "参赛队伍不存在");
+  }
+  // 两个 batch 分开：晋级器必须读「结构变动后」的场次（D1 batch 内语句互相看不到写入）。
+  const injurySnapshot = await snapshotStageEntities(db, stage.id);
+  const stmts = rebuildQualifierStmts(db, stage.id, shape, cfg.legs, desired, rows);
+  if (stmts.length > 0) await db.batch(stmts);
+  const adv = await buildQualifierAdvanceStmts(db, stage.id, shape);
+  if (adv.length > 0) await db.batch(adv);
+  await recalcInjuriesForStage(db, stage.id, "bracket_change", injurySnapshot, { actorUserId });
+}
+
+app.get("/:id/stages/:stageId/qualifier", async (c) => {
+  const tid = Number(c.req.param("id"));
+  const stageId = Number(c.req.param("stageId"));
+  try {
+    const { cfg, shape, rows } = await loadQualifierStage(c.env.DB, tid, stageId);
+    return c.json({ config: cfg, shape, slots: qualifierPlacements(shape, rows) });
+  } catch (e) {
+    if (e instanceof HttpError) return fail(c, e.status, e.message);
+    if (e instanceof QualifierError) return fail(c, 400, e.message);
+    throw e;
+  }
+});
+
+app.put("/:id/stages/:stageId/qualifier", async (c) => {
+  const tid = Number(c.req.param("id"));
+  const stageId = Number(c.req.param("stageId"));
+  const body = await c.req.json().catch(() => null as null);
+  const raw = Array.isArray(body?.slots) ? (body.slots as unknown[]) : null;
+  if (!raw) return fail(c, 400, "slots 需为资格赛全部首轮落位的数组");
+  const okId = (v: unknown) => v === null || (Number.isInteger(v) && (v as number) > 0);
+  const slots: QualifierSlot[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const s = (raw[i] ?? {}) as {
+      tree?: unknown;
+      slot?: unknown;
+      homeEntryId?: unknown;
+      awayEntryId?: unknown;
+    };
+    if (!Number.isInteger(s.tree) || (s.tree as number) < 1) {
+      return fail(c, 400, `第 ${i + 1} 个落位：tree 必须是正整数`);
+    }
+    if (!Number.isInteger(s.slot) || (s.slot as number) < 1) {
+      return fail(c, 400, `第 ${i + 1} 个落位：slot 必须是正整数`);
+    }
+    if (!okId(s.homeEntryId) || !okId(s.awayEntryId)) {
+      return fail(c, 400, `第 ${i + 1} 个落位：请提供 homeEntryId 与 awayEntryId（可为 null）`);
+    }
+    slots.push({
+      tree: s.tree as number,
+      slot: s.slot as number,
+      home: (s.homeEntryId ?? null) as number | null,
+      away: (s.awayEntryId ?? null) as number | null,
+    });
+  }
+  try {
+    const { stage, started, rows, cfg, shape } = await loadQualifierStage(c.env.DB, tid, stageId);
+    await applyQualifierChange(
+      c.env.DB,
+      stage,
+      started,
+      rows,
+      cfg,
+      shape,
+      slots,
+      c.get("user")!.id
+    );
+    // 落位会改伤停表 → toplists 的 injured 需重建（helper 内已重算）
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
+    return c.json({ ok: true, count: slots.length });
+  } catch (e) {
+    if (e instanceof HttpError) return fail(c, e.status, e.message);
+    if (e instanceof QualifierError) return fail(c, 400, e.message);
+    if (e instanceof AdvancerError) return fail(c, 409, e.message);
+    throw e;
+  }
+});
+
+// 清空资格赛落位：只允许未开打/未完赛时整阶段删除（与 DELETE /matches 同口径）。
+app.delete("/:id/stages/:stageId/qualifier", async (c) => {
+  const tid = Number(c.req.param("id"));
+  const stageId = Number(c.req.param("stageId"));
+  try {
+    const { stage, started } = await loadStage(c.env.DB, tid, stageId);
+    assertQualifierStage(stage);
+    if (started > 0) return fail(c, 409, "该阶段已有开打或完赛的场次，不能清空落位");
+    const n =
+      (
+        await c.env.DB.prepare("SELECT COUNT(*) AS n FROM match WHERE stage_id = ?")
+          .bind(stage.id)
+          .first<{ n: number }>()
+      )?.n ?? 0;
+    if (n === 0) return c.json({ ok: true, deleted: 0 });
+    // 伤停触发（§9.1 #8）：清空阶段前快照实体，提交后同请求重算
+    const injurySnapshot = await snapshotStageEntities(c.env.DB, stage.id);
+    await writeAndRebuild(c.env.DB, tid, stage.id, "delete_stage", [
+      c.env.DB.prepare("DELETE FROM match WHERE stage_id = ?").bind(stage.id),
+    ]);
+    await recalcInjuriesForStage(c.env.DB, stage.id, "schedule_clear", injurySnapshot, {
+      actorUserId: c.get("user")!.id,
+    });
+    // 清空阶段会改伤停表 → toplists 的 injured 需重建
+    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
+    return c.json({ ok: true, deleted: n });
+  } catch (e) {
+    if (e instanceof HttpError) return fail(c, e.status, e.message);
     throw e;
   }
 });
