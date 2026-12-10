@@ -18,6 +18,7 @@ import { ShareButton } from "../components/ShareButton";
 import { RoundShareButton } from "../components/RoundShareButton";
 import { drawTournamentCard, drawRoundCard, matchToShare } from "../lib/share";
 import { kickoffText } from "../lib/kickoff";
+import { isKnockoutKind } from "../../shared/types";
 import type { AnnouncementDTO } from "../../shared/news";
 import type {
   EntryDTO,
@@ -95,6 +96,71 @@ export function emptyElimStages(stages: StageDTO[], meta: StageRoundsDTO[]): Sta
   return emptyStages(stages, meta).filter((s) => s.kind === "elim");
 }
 
+// ---------- 资格赛公开赛程：整阶段按小树分块（树内跨轮、末轮胜者晋级） ----------
+
+/** 资格赛一个阶段一次拉全（树内要跨轮展示），缓存键不带轮次号 */
+const stageAllKey = (stageId: number) => `${stageId}:all`;
+
+export type QualifierTreeLayout = {
+  tree: number;
+  rounds: { round: number; rows: MatchDTO[] }[];
+  /** 树内末轮（决赛）的晋级方；两回合制取总比分/点球判定，轮空单行取本行 winner */
+  winnerId: number | null;
+};
+
+/** 资格赛 match 按 treeNo 分树：树升序、树内轮次升序；没有 treeNo 的行不参与 */
+export function groupQualifierTrees(rows: MatchDTO[]): QualifierTreeLayout[] {
+  const byTree = new Map<number, MatchDTO[]>();
+  for (const m of rows) {
+    if (m.treeNo == null) continue;
+    const list = byTree.get(m.treeNo);
+    if (list) list.push(m);
+    else byTree.set(m.treeNo, [m]);
+  }
+  return [...byTree.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([tree, ms]) => {
+      const byRound = new Map<number, MatchDTO[]>();
+      for (const m of ms) {
+        const list = byRound.get(m.round);
+        if (list) list.push(m);
+        else byRound.set(m.round, [m]);
+      }
+      const rounds = [...byRound.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([round, rs]) => ({
+          round,
+          rows: [...rs].sort((a, b) => a.slot - b.slot || (a.leg ?? 0) - (b.leg ?? 0)),
+        }));
+      const finalRows = rounds.length > 0 ? rounds[rounds.length - 1].rows : [];
+      const layout = groupElimRound(finalRows);
+      const winnerId = layout.twoLeg
+        ? layout.pairs.length > 0
+          ? matchupWinnerId(layout.pairs[0].leg1, layout.pairs[0].leg2)
+          : null
+        : finalRows.length === 1
+          ? finalRows[0].winnerEntryId
+          : null;
+      return { tree, rounds, winnerId };
+    });
+}
+
+/** 阶段标题：`资格赛 · N 队 → Q 名额`；缺队数时回退阶段名，名额缺省按树数（每树恰好一个名额） */
+export function qualifierStageTitle(stage: StageDTO, rows: MatchDTO[]): string {
+  const active = (stage.entries ?? []).filter((e) => e.status === "active").length;
+  const ids = new Set<number>();
+  for (const m of rows) {
+    if (m.homeEntryId != null) ids.add(m.homeEntryId);
+    if (m.awayEntryId != null) ids.add(m.awayEntryId);
+  }
+  const trees = new Set(rows.map((m) => m.treeNo).filter((t): t is number => t != null)).size;
+  const n = active > 0 ? active : ids.size;
+  // StageConfig 联合类型不含资格赛口径，名额落在 config.qualifyCount 上
+  const q = (stage.config as { qualifyCount?: number }).qualifyCount ?? trees;
+  if (!n) return stage.name || stageTitle[stage.kind];
+  return `资格赛 · ${n} 队 → ${q} 名额`;
+}
+
 export default function PublicTournament() {
   const { id } = useParams();
   const tid = Number(id);
@@ -159,6 +225,23 @@ export default function PublicTournament() {
     void refresh();
   }, [refresh]);
 
+  // 拉取计划：资格赛阶段要一次拉全（同一棵树跨轮、末轮才知道谁晋级），其余阶段维持按轮拉取
+  const loadPlan = useCallback(
+    (stageId: number, round: number) => {
+      const kind = detail?.stages.find((st) => st.id === stageId)?.kind;
+      if (kind === "qualifier")
+        return {
+          key: stageAllKey(stageId),
+          path: `/api/public/tournaments/${tid}/matches?stageId=${stageId}`,
+        };
+      return {
+        key: roundKey({ stageId, round }),
+        path: `/api/public/tournaments/${tid}/matches?stageId=${stageId}&round=${round}`,
+      };
+    },
+    [detail, tid],
+  );
+
   // meta 到位后定默认轮：live 轮 > 最早有未开打场次的轮 > 最后一轮（只定一次，之后尊重用户选择）。
   // 规则实现在 shared/defaultRound.ts，与管理页「比赛」tab 同口径。
   useEffect(() => {
@@ -169,23 +252,23 @@ export default function PublicTournament() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meta]);
 
-  // 按需拉取：当前选中的轮 + 有 live 的轮，进缓存
+  // 按需拉取：当前选中的轮 + 有 live 的轮，进缓存（资格赛按整阶段缓存）
   useEffect(() => {
     if (!meta) return;
-    const need: { stageId: number; round: number }[] = [];
-    if (sel && !roundCache.has(roundKey(sel))) need.push(sel);
-    for (const c of flatRounds(meta))
-      if (c.live > 0 && !roundCache.has(roundKey(c)))
-        need.push({ stageId: c.stageId, round: c.round });
+    const need: { key: string; path: string }[] = [];
+    const addNeed = (stageId: number, round: number) => {
+      const plan = loadPlan(stageId, round);
+      if (!roundCache.has(plan.key) && !need.some((n) => n.key === plan.key)) need.push(plan);
+    };
+    if (sel) addNeed(sel.stageId, sel.round);
+    for (const c of flatRounds(meta)) if (c.live > 0) addNeed(c.stageId, c.round);
     if (need.length === 0) return;
     let alive = true;
     void (async () => {
       const fetched = await Promise.all(
-        need.map(async ({ stageId, round }) => {
-          const b = await api<{ matches: MatchDTO[] }>(
-            `/api/public/tournaments/${tid}/matches?stageId=${stageId}&round=${round}`,
-          );
-          return [roundKey({ stageId, round }), b.matches] as const;
+        need.map(async ({ key, path }) => {
+          const b = await api<{ matches: MatchDTO[] }>(path);
+          return [key, b.matches] as const;
         }),
       );
       if (!alive) return;
@@ -198,7 +281,7 @@ export default function PublicTournament() {
     return () => {
       alive = false;
     };
-  }, [meta, sel, roundCache, tid]);
+  }, [meta, sel, roundCache, loadPlan]);
 
   const hasLive = !!meta?.some((st) => st.rounds.some((r) => r.live > 0));
 
@@ -209,17 +292,18 @@ export default function PublicTournament() {
       if (document.visibilityState !== "visible") return;
       try {
         await refresh();
-        const targets = new Set<string>();
-        if (sel) targets.add(roundKey(sel));
-        for (const c of flatRounds(meta ?? [])) if (c.live > 0) targets.add(roundKey(c));
+        const targets = new Map<string, string>();
+        const addTarget = (stageId: number, round: number) => {
+          const plan = loadPlan(stageId, round);
+          targets.set(plan.key, plan.path);
+        };
+        if (sel) addTarget(sel.stageId, sel.round);
+        for (const c of flatRounds(meta ?? [])) if (c.live > 0) addTarget(c.stageId, c.round);
         // 各目标轮并行拉取，原先逐轮串行等往返
         await Promise.all(
-          [...targets].map(async (t) => {
-            const [sid, rd] = t.split(":").map(Number);
-            const b = await api<{ matches: MatchDTO[] }>(
-              `/api/public/tournaments/${tid}/matches?stageId=${sid}&round=${rd}`,
-            );
-            setRoundCache((prev) => new Map(prev).set(t, b.matches));
+          [...targets].map(async ([key, path]) => {
+            const b = await api<{ matches: MatchDTO[] }>(path);
+            setRoundCache((prev) => new Map(prev).set(key, b.matches));
           }),
         );
       } catch {
@@ -235,7 +319,7 @@ export default function PublicTournament() {
       clearInterval(iv);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [hasLive, refresh, sel, meta, tid]);
+  }, [hasLive, refresh, sel, meta, loadPlan]);
 
   if (err)
     return (
@@ -287,6 +371,10 @@ export default function PublicTournament() {
   const empty = emptyStages(detail.stages, meta);
   const stageById = new Map(detail.stages.map((s) => [s.id, s]));
   const selectedStage = selChip ? stageById.get(selChip.stageId) : undefined;
+  const qualifierView = selectedStage?.kind === "qualifier";
+  // 资格赛展示整阶段（树内跨轮），不走选中轮缓存
+  const qualifierRows =
+    qualifierView && sel ? (roundCache.get(stageAllKey(sel.stageId)) ?? []) : [];
 
   return (
     <>
@@ -393,38 +481,50 @@ export default function PublicTournament() {
           )}
           {selChip && (
             <section className="stage-block">
-              <h3 className="stage-head">{stageDisplayName(selChip.stage)}</h3>
+              <h3 className="stage-head">
+                {qualifierView && selectedStage
+                  ? qualifierStageTitle(selectedStage, qualifierRows)
+                  : stageDisplayName(selChip.stage)}
+              </h3>
               {selectedStage && <PublicStageRoster stage={selectedStage} />}
-              <div className="round-block">
-                <h4 className="round-head">
-                  <span>{roundLabel(selChip)}</span>
-                  <RoundShareButton
-                    title={`分享「${roundLabel(selChip)}」`}
-                    url={`${origin}/t/${tid}?tab=schedule`}
-                    twoLeg={
-                      selRows.some((m) => m.leg === 1) && selRows.some((m) => m.leg === 2)
-                    }
-                    draw={(c, mode) =>
-                      drawRoundCard(c, {
-                        tournamentName: t.name,
-                        title: roundLabel(selChip),
-                        coverUrl: t.coverUrl ?? null,
-                        matches: selRows.map(matchToShare),
-                        url: `${origin}/t/${tid}?tab=schedule`,
-                        mode,
-                      })
-                    }
-                  />
-                </h4>
-                <RoundMatches tid={tid} stageKind={selChip.stage.kind} rows={selRows} />
-              </div>
+              {qualifierView ? (
+                <QualifierTrees tid={tid} rows={qualifierRows} />
+              ) : (
+                <div className="round-block">
+                  <h4 className="round-head">
+                    <span>{roundLabel(selChip)}</span>
+                    <RoundShareButton
+                      title={`分享「${roundLabel(selChip)}」`}
+                      url={`${origin}/t/${tid}?tab=schedule`}
+                      twoLeg={
+                        selRows.some((m) => m.leg === 1) && selRows.some((m) => m.leg === 2)
+                      }
+                      draw={(c, mode) =>
+                        drawRoundCard(c, {
+                          tournamentName: t.name,
+                          title: roundLabel(selChip),
+                          coverUrl: t.coverUrl ?? null,
+                          matches: selRows.map(matchToShare),
+                          url: `${origin}/t/${tid}?tab=schedule`,
+                          mode,
+                        })
+                      }
+                    />
+                  </h4>
+                  <RoundMatches tid={tid} stageKind={selChip.stage.kind} rows={selRows} />
+                </div>
+              )}
             </section>
           )}
           {empty.map((st) => (
             <section className="stage-block" key={st.id}>
-              <h3 className="stage-head">{st.name || stageTitle[st.kind]}</h3>
+              <h3 className="stage-head">
+                {st.kind === "qualifier"
+                  ? qualifierStageTitle(st, [])
+                  : st.name || stageTitle[st.kind]}
+              </h3>
               <PublicStageRoster stage={st} />
-              {st.kind === "elim" && (
+              {(st.kind === "elim" || st.kind === "qualifier") && (
                 <div className="round-block">
                   <p className="muted">赛程待编排</p>
                 </div>
@@ -501,12 +601,15 @@ export function PublicMatchRow({
   match: m,
   agg,
   winnerId,
+  advanced,
 }: {
   tid: number;
   match: MatchDTO;
   agg: [number, number] | null;
   /** 高亮方覆盖：两回合对局传总比分晋级方；缺省用本行 winnerEntryId；显式 null 不高亮 */
   winnerId?: number | null;
+  /** 资格赛树内末轮胜者：加「已晋级」徽标 */
+  advanced?: boolean;
 }) {
   const win = winnerId === undefined ? m.winnerEntryId : winnerId;
   const isWin = (entryId: number | null) => entryId != null && entryId === win;
@@ -526,6 +629,7 @@ export function PublicMatchRow({
           </span>
           {m.status === "live" && <span className="m-badge ms-live">进行中</span>}
           {m.walkoverSide && <span className="m-badge ms-wo">弃权</span>}
+          {advanced && <span className="m-badge ms-advanced">已晋级</span>}
         </div>
       </Link>
       {kickoff && <p className="mr-kickoff">{kickoff}</p>}
@@ -534,23 +638,33 @@ export function PublicMatchRow({
   );
 }
 
-// 选中轮的对阵区：淘汰赛两回合制轮次按「首回合」「次回合」分块（区块内一行 = 一场对阵，
-// 次回合行带总比分与晋级方高亮）；单场轮次与非淘汰阶段保持整轮平铺的现状。
+// 选中轮的对阵区：淘汰赛（含资格赛树内轮次）两回合制轮次按「首回合」「次回合」分块（区块内一行 = 一场对阵，
+// 次回合行带总比分与晋级方高亮）；单场轮次与循环赛阶段保持整轮平铺的现状。
 export function RoundMatches({
   tid,
   stageKind,
   rows,
+  advancedWinnerId,
 }: {
   tid: number;
   stageKind: StageRoundsDTO["kind"];
   rows: MatchDTO[];
+  /** 资格赛：本轮即树内末轮时传晋级方，胜者行带「已晋级」徽标 */
+  advancedWinnerId?: number | null;
 }) {
-  const layout = stageKind === "elim" ? groupElimRound(rows) : null;
+  const adv = advancedWinnerId ?? null;
+  const layout = isKnockoutKind(stageKind) ? groupElimRound(rows) : null;
   if (!layout || !layout.twoLeg) {
     return (
       <>
         {rows.map((m) => (
-          <PublicMatchRow key={m.id} tid={tid} match={m} agg={computeAgg(m, rows)} />
+          <PublicMatchRow
+            key={m.id}
+            tid={tid}
+            match={m}
+            agg={computeAgg(m, rows)}
+            advanced={adv != null && m.winnerEntryId === adv}
+          />
         ))}
       </>
     );
@@ -568,6 +682,7 @@ export function RoundMatches({
           agg={null}
           // 两回合对局的晋级方只在次回合行高亮；轮空单行仍按本行 winner 高亮
           winnerId={p.leg2 ? null : undefined}
+          advanced={adv != null && !p.leg2 && p.leg1!.winnerEntryId === adv}
         />
       ))}
       {leg2.length > 0 && <h5 className="round-title">次回合</h5>}
@@ -578,9 +693,38 @@ export function RoundMatches({
           match={p.leg2!}
           agg={computeAgg(p.leg2!, rows)}
           winnerId={matchupWinnerId(p.leg1, p.leg2)}
+          advanced={adv != null && matchupWinnerId(p.leg1, p.leg2) === adv}
         />
       ))}
     </>
+  );
+}
+
+/** 资格赛阶段整块：每棵树一个 section，树内按轮次升序，末轮胜者标「已晋级」 */
+export function QualifierTrees({ tid, rows }: { tid: number; rows: MatchDTO[] }) {
+  const trees = groupQualifierTrees(rows);
+  return (
+    <div className="qualifier-trees">
+      {trees.map(({ tree, rounds, winnerId }) => {
+        const finalRound = rounds.length > 0 ? rounds[rounds.length - 1].round : null;
+        return (
+          <section className="qualifier-tree" key={tree}>
+            <h4 className="tree-head">第 {tree} 棵树</h4>
+            {rounds.map(({ round, rows: roundRows }) => (
+              <div className="round-block" key={round}>
+                <h5 className="round-title">资格赛 第 {round} 轮</h5>
+                <RoundMatches
+                  tid={tid}
+                  stageKind="qualifier"
+                  rows={roundRows}
+                  advancedWinnerId={round === finalRound ? winnerId : null}
+                />
+              </div>
+            ))}
+          </section>
+        );
+      })}
+    </div>
   );
 }
 

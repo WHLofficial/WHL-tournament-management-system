@@ -302,6 +302,7 @@ export const STREAM_LABEL: Record<string, string> = {
   playoff: "季后赛",
   group: "小组赛",
   elim: "淘汰赛",
+  qualifier: "资格赛",
 };
 
 /** 赛事归类（与 worker/lib/kickoffSeason.ts competitionOf 同口径）：冠军杯→cup、次级→sub、其余 top */
