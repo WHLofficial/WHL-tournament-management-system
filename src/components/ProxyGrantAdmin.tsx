@@ -28,6 +28,15 @@ function grantLabel(g: AdminProxyGrantDTO): string {
   }`;
 }
 
+function grantStatus(g: AdminProxyGrantDTO): string {
+  return g.active ? "生效中" : g.revokedAt ? "已撤销" : "已失效（已开打）";
+}
+
+function formatTime(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("zh-CN", { hour12: false });
+}
+
 // 管理员把「替某队交某一场阵容」的权限临时授给另一个账号。
 // 精确到单场：比赛一开打授权自然失效，所以不需要设有效期；撤销即恢复本队教练提交。
 export function ProxyGrantAdmin({ tournaments }: { tournaments: TournamentDTO[] }) {
@@ -37,6 +46,10 @@ export function ProxyGrantAdmin({ tournaments }: { tournaments: TournamentDTO[] 
   const [sides, setSides] = useState<ProxyMatchSidesDTO | null>(null);
   const [accounts, setAccounts] = useState<ProxyGrantCandidateDTO[] | null>(null);
   const [grants, setGrants] = useState<AdminProxyGrantDTO[]>([]);
+  const [listTid, setListTid] = useState<number | null>(null);
+  const [status, setStatus] = useState<"all" | "active" | "revoked" | "expired">("all");
+  const [matchQuery, setMatchQuery] = useState("");
+  const [acctQuery, setAcctQuery] = useState("");
   const [teamSel, setTeamSel] = useState<number | null>(null);
   const [acctSel, setAcctSel] = useState<number | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -68,10 +81,26 @@ export function ProxyGrantAdmin({ tournaments }: { tournaments: TournamentDTO[] 
         setAccounts([]);
         setAcctErr(e instanceof Error ? e.message : "加载失败");
       });
-    reloadGrants().catch((e: unknown) => {
-      setGrants([]);
-      setGrantsErr(e instanceof Error ? e.message : "加载失败");
-    });
+  }, []);
+
+  // 列表一次取全量（后端最多回 200 条），赛事/状态/搜索都在前端过滤；
+  // 表单里「已授权」提示也要看全量，所以不能按赛事在服务端裁掉。
+  useEffect(() => {
+    let dead = false;
+    setGrantsErr(null);
+    api<{ grants: AdminProxyGrantDTO[] }>("/api/admin/proxy-grants")
+      .then((b) => {
+        if (dead) return;
+        setGrants(b.grants ?? []);
+      })
+      .catch((e: unknown) => {
+        if (dead) return;
+        setGrants([]);
+        setGrantsErr(e instanceof Error ? e.message : "加载失败");
+      });
+    return () => {
+      dead = true;
+    };
   }, []);
 
   // 只有未开打、且不是轮空的场次才谈得上代打
@@ -169,9 +198,40 @@ export function ProxyGrantAdmin({ tournaments }: { tournaments: TournamentDTO[] 
     { id: sides?.awayTeamId ?? null, name: sides?.awayTeamName ?? null, tag: "客队" },
   ].filter((s) => s.id != null);
 
+  const activeCount = grants.filter((g) => g.active).length;
+  const filteredGrants = grants
+    .filter((g) => listTid == null || g.tournamentId === listTid)
+    .filter((g) =>
+      status === "all"
+        ? true
+        : status === "active"
+          ? g.active
+          : status === "revoked"
+            ? g.revokedAt != null
+            : !g.active && g.revokedAt == null
+    )
+    .filter((g) => {
+      const q = matchQuery.trim().toLowerCase();
+      return q === "" || `${grantLabel(g)} ${g.matchId}`.toLowerCase().includes(q);
+    })
+    .filter((g) => {
+      const q = acctQuery.trim().toLowerCase();
+      return (
+        q === "" ||
+        `${g.granteeName ?? ""} ${g.granteeTeamName ?? ""} ${g.granteeUserId}`.toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => Number(b.active) - Number(a.active) || b.createdAt.localeCompare(a.createdAt));
+
   return (
-    <div className="card">
-      <h3>阵容代打授权</h3>
+    <details className="card proxy-grant-card">
+      <summary className="proxy-grant-summary">
+        <strong>阵容代打授权</strong>
+        <span className="muted">
+          {activeCount} 条生效 · {grants.length} 条记录
+        </span>
+      </summary>
+      <div className="proxy-grant-inner">
       <p className="muted">
         授权后，被选中的账号可在战术板上临时替该队递交本场阵容；被代打那队的教练在这段时间内不能提交。
         比赛一开打授权自动失效，也可以随时撤销。
@@ -251,54 +311,109 @@ export function ProxyGrantAdmin({ tournaments }: { tournaments: TournamentDTO[] 
       {error && <p className="error-msg">{error}</p>}
       {done && <p className="ok-msg">{done}</p>}
 
-      {grants.length === 0 ? (
-        grantsErr ? null : <p className="muted">还没有代打授权。</p>
-      ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>比赛</th>
-              <th>被代打球队</th>
-              <th>代打账号</th>
-              <th>授权人</th>
-              <th>状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {grants.map((g) => (
-              <tr key={g.id}>
-                <td>{grantLabel(g)}</td>
-                <td>
-                  {g.teamName}
-                  <span className="muted">{g.side === "home" ? "（主）" : "（客）"}</span>
-                  {g.submitted && <span className="muted"> · 已有阵容</span>}
-                </td>
-                <td>
-                  {g.granteeName ?? `#${g.granteeUserId}`}
-                  {g.granteeTeamName && <span className="muted">（{g.granteeTeamName}）</span>}
-                </td>
-                <td>{g.grantedByName ?? `#${g.grantedBy}`}</td>
-                <td>
-                  {g.active ? (
-                    <span className="status-badge st-running">生效中</span>
-                  ) : (
-                    <span className="status-badge">{g.revokedAt ? "已撤销" : "已失效（已开打）"}</span>
-                  )}
-                </td>
-                <td>
-                  {g.active && (
-                    <button className="btn btn-sm" disabled={busy} onClick={() => revoke(g)}>
-                      撤销
-                    </button>
-                  )}
-                </td>
-              </tr>
+      <div className="proxy-grant-filters">
+        <label className="field">
+          赛事
+          <select
+            aria-label="筛选赛事"
+            value={listTid ?? ""}
+            onChange={(e) => setListTid(e.target.value ? Number(e.target.value) : null)}
+          >
+            <option value="">全部赛事</option>
+            {tournaments.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
             ))}
-          </tbody>
-        </table>
+          </select>
+        </label>
+        <label className="field">
+          状态
+          <select
+            aria-label="筛选状态"
+            value={status}
+            onChange={(e) => setStatus(e.target.value as "all" | "active" | "revoked" | "expired")}
+          >
+            <option value="all">全部</option>
+            <option value="active">生效中</option>
+            <option value="revoked">已撤销</option>
+            <option value="expired">已失效</option>
+          </select>
+        </label>
+        <label className="field">
+          比赛
+          <input
+            aria-label="搜索比赛"
+            value={matchQuery}
+            onChange={(e) => setMatchQuery(e.target.value)}
+            placeholder="球队 / 赛事 / 阶段"
+          />
+        </label>
+        <label className="field">
+          代打账号
+          <input
+            aria-label="搜索代打账号"
+            value={acctQuery}
+            onChange={(e) => setAcctQuery(e.target.value)}
+            placeholder="姓名 / 球队 / 账号 ID"
+          />
+        </label>
+      </div>
+
+      {grantsErr ? null : grants.length === 0 ? (
+        <p className="muted">还没有代打授权。</p>
+      ) : filteredGrants.length === 0 ? (
+        <p className="muted">没有符合筛选条件的授权。</p>
+      ) : (
+        <div className="proxy-grant-list">
+          {filteredGrants.map((g) => (
+            <details className="proxy-grant-item" key={g.id}>
+              <summary>
+                <span className={`status-badge${g.active ? " st-running" : ""}`}>{grantStatus(g)}</span>
+                <span className="proxy-grant-title">{grantLabel(g)}</span>
+                {g.submitted && <span className="proxy-grant-submitted">已有阵容</span>}
+              </summary>
+              <div className="proxy-grant-body">
+                <dl>
+                  <div>
+                    <dt>被代打球队</dt>
+                    <dd>
+                      {g.teamName}
+                      <span className="muted">{g.side === "home" ? "（主）" : "（客）"}</span>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>代打账号</dt>
+                    <dd>
+                      {g.granteeName ?? `#${g.granteeUserId}`}
+                      {g.granteeTeamName ? `（${g.granteeTeamName}）` : "（未绑队）"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>授权人</dt>
+                    <dd>{g.grantedByName ?? `#${g.grantedBy}`}</dd>
+                  </div>
+                  <div>
+                    <dt>授权时间</dt>
+                    <dd>{formatTime(g.createdAt)}</dd>
+                  </div>
+                  <div>
+                    <dt>阵容状态</dt>
+                    <dd>{g.submitted ? "已有阵容" : "尚未提交"}</dd>
+                  </div>
+                </dl>
+                {g.active && (
+                  <button className="btn btn-sm" disabled={busy} onClick={() => revoke(g)}>
+                    撤销
+                  </button>
+                )}
+              </div>
+            </details>
+          ))}
+        </div>
       )}
-    </div>
+      </div>
+    </details>
   );
 }
 

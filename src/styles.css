@@ -3334,6 +3334,81 @@ button.add-stage {
   width: 100%;
 }
 
+/* 代打授权卡：整卡默认收起，列表每条也默认收起；筛选行四列自适应 */
+.proxy-grant-card > summary.proxy-grant-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+}
+.proxy-grant-inner {
+  margin-top: 4px;
+}
+.proxy-grant-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  align-items: end;
+  margin: 12px 0;
+}
+.proxy-grant-filters .field {
+  margin: 0;
+}
+.proxy-grant-filters input,
+.proxy-grant-filters select {
+  width: 100%;
+}
+.proxy-grant-list {
+  display: grid;
+  gap: 8px;
+}
+.proxy-grant-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fff;
+}
+.proxy-grant-item > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.proxy-grant-title {
+  flex: 1 1 260px;
+}
+.proxy-grant-submitted {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #fde8d0;
+  color: #9a4b06;
+  font-size: 12px;
+}
+.proxy-grant-body {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.proxy-grant-body dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 16px;
+  margin: 0 0 10px;
+}
+.proxy-grant-body dl > div {
+  display: grid;
+  gap: 2px;
+}
+.proxy-grant-body dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.proxy-grant-body dd {
+  margin: 0;
+}
+
 .md-lineups {
   margin-top: 14px;
   border-top: 1px dashed var(--border);
