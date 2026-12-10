@@ -262,4 +262,13 @@ describe("资格赛与淘汰赛落位端点互斥", () => {
     expect(res.status).toBe(409);
     expect(((await res.json()) as { message: string }).message).toContain("名册");
   });
+
+  it("资格赛单场删除 400：双回合少一条 leg 会让总比分失真", async () => {
+    const { env, sqlite } = envWithQualifier(6, 2, 2);
+    await put(env, QUALIFIER, { slots: SLOTS_6_2 });
+    const mid = (sqlite.prepare("SELECT id FROM match WHERE stage_id = 10 LIMIT 1").get() as { id: number }).id;
+    const res = await del(env, `/api/admin/tournaments/1/matches/${mid}`);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ message: "资格赛请在赛程页增删场次" });
+  });
 });

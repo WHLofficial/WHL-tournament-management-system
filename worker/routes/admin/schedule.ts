@@ -2316,6 +2316,7 @@ app.delete("/:id/matches/:matchId", async (c) => {
   if (!m) return fail(c, 404, "比赛不存在");
   // 淘汰赛的场次行只能整段在赛程页增删：单删两回合中的一条 leg 行会让总比分算不出、对手席位永不填充
   if (m.stage_kind === "elim") return fail(c, 400, "淘汰赛请在赛程页增删场次");
+  if (m.stage_kind === "qualifier") return fail(c, 400, "资格赛请在赛程页增删场次");
   if (m.status !== "pending") {
     return fail(c, 409, "只有未开打的比赛可以删除");
   }

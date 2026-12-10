@@ -12,7 +12,7 @@ import {
 } from "./standings";
 import { recalcInjuriesForStage, snapshotStageEntities } from "./injuryTriggers";
 import type { EntityKey } from "./injuryTriggers";
-import { qualifierShape } from "./qualifier";
+import { QualifierError, qualifierShape } from "./qualifier";
 import { buildQualifierAdvanceStmts } from "./qualifierBracket";
 
 // 触发点：六个写入点（五类链）。存进 rebuild_pending.source 只为排查时能追源头。
@@ -122,7 +122,17 @@ export function stageFollowUpSteps(
       // 资格赛没有积分榜；报分/改判后按 tree_no 把胜者推进下一轮。
       if (mark.source !== "scoring") return buildStandingsChainStmts(db, mark.stageId);
       const cfg = JSON.parse(st.config_json ?? "{}") as { qualifyCount?: number };
-      const shape = qualifierShape(Number(st.n ?? 0), cfg.qualifyCount ?? 2);
+      const rawQ = Number(cfg.qualifyCount ?? 2);
+      const q = Number.isFinite(rawQ) ? Math.max(1, Math.floor(rawQ)) : 2;
+      let shape;
+      try {
+        shape = qualifierShape(Number(st.n ?? 0), q);
+      } catch (e) {
+        // 脏配置/名册异常属于永久错误：不能让 rebuild_pending 永远补跑失败。
+        // 清掉欠账，留给管理端修正配置后重算。
+        if (e instanceof QualifierError) return [];
+        throw e;
+      }
       return buildQualifierAdvanceStmts(db, mark.stageId, shape);
     }
     if (st.kind === "elim") {

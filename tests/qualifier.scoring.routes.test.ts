@@ -2,6 +2,7 @@
 // 这里只钉「scoring → buildQualifierAdvanceStmts」这一段；布局/落位本身由
 // qualifier.bracket.test.ts 与 qualifier.slots.routes.test.ts 覆盖。
 import { describe, it, expect } from "vitest";
+import { stageFollowUpSteps } from "../worker/lib/rebuild-guard";
 import { envWithQualifier, post, put } from "./qualifier.helpers";
 
 const QUALIFIER = "/api/admin/tournaments/1/stages/10/qualifier";
@@ -36,5 +37,16 @@ describe("qualifier scoring advancement", () => {
       )
       .get() as { home_entry_id: number | null; away_entry_id: number | null };
     expect(r2).toEqual({ home_entry_id: 101, away_entry_id: 103 });
+  });
+
+  it("脏 qualifyCount 不抛永久错误：返回空批清掉欠账，而不是卡住 rebuild_pending", async () => {
+    const { env, sqlite } = envWithQualifier(6, 2, 1);
+    sqlite.prepare(`UPDATE stage SET config_json = '{"qualifyCount":0}' WHERE id = 10`).run();
+    const step = stageFollowUpSteps((env as unknown as { DB: D1Database }).DB, {
+      stageId: 10,
+      tournamentId: 1,
+      source: "scoring",
+    })[0];
+    await expect(step()).resolves.toEqual([]);
   });
 });

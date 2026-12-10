@@ -496,6 +496,8 @@ describe("资格赛阶段卡", () => {
 
     expect(text()).toContain("已晋级 · 甲队");
     expect(text()).not.toContain("已晋级 · 丙队");
+    // 每棵树只在聚合后的决赛行挂一个徽标（两回合共 4 行，不能出现 4 个或 2 个同队徽标）
+    expect(text().match(/已晋级/g)).toHaveLength(2);
     const boxes = [...(host?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]') ?? [])];
     expect(boxes).toHaveLength(2);
     expect(boxes.every((b) => b.checked)).toBe(true);
