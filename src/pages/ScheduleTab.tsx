@@ -12,7 +12,9 @@ import type {
 } from "../../shared/types";
 import KnockoutStageView from "../components/KnockoutStageView";
 import DraftSaveBar from "../components/DraftSaveBar";
+import QualifierStageCard from "../components/QualifierStageCard";
 import { BYE_NOTE } from "../../shared/matchNotes";
+import { qualifierShape, QualifierError } from "../../worker/lib/qualifier";
 
 const MATCH_STATUS: Record<MatchDTO["status"], string> = {
   pending: "未开打",
@@ -637,18 +639,20 @@ function StageBlock({
           >
             改名
           </button>
-          <StageConfigEditor
-            detail={detail}
-            stage={stage}
-            onSaved={onRefresh}
-            locked={stage.kind === "elim" && matches.length > 0}
-          />
+          {stage.kind !== "qualifier" && (
+            <StageConfigEditor
+              detail={detail}
+              stage={stage}
+              onSaved={onRefresh}
+              locked={stage.kind === "elim" && matches.length > 0}
+            />
+          )}
           {stage.kind === "group" && (
             <button className="btn" onClick={onDraw} disabled={busy}>
               随机抽签
             </button>
           )}
-          {stage.kind !== "elim" && (
+          {stage.kind !== "elim" && stage.kind !== "qualifier" && (
             <button className="btn" onClick={onGenerate} disabled={busy}>
               自动生成赛程
             </button>
@@ -665,7 +669,7 @@ function StageBlock({
           )}
           {editable && (
             <>
-              {matches.length > 0 && (
+              {stage.kind !== "qualifier" && matches.length > 0 && (
                 <button
                   className="btn"
                   onClick={onClear}
@@ -710,8 +714,17 @@ function StageBlock({
         />
       )}
 
-      {/* 资格赛没有淘汰赛对阵图：T1 先复用普通场次表，T6 的 QualifierStageCard 再按 treeNo 分树展示 */}
-      {stage.kind === "elim" ? (
+      {/* 资格赛按 treeNo 分成 Q 棵小树，由 QualifierStageCard 单独渲染（落位/清空/晋级都在卡内） */}
+      {stage.kind === "qualifier" ? (
+        <QualifierStageCard
+          detail={detail}
+          stage={stage}
+          matches={matches}
+          busy={busy}
+          editable={editable}
+          onRefresh={onRefresh}
+        />
+      ) : stage.kind === "elim" ? (
         <KnockoutStageView
           detail={detail}
           stage={stage}
@@ -725,9 +738,7 @@ function StageBlock({
           还没有场次。
           {stage.kind === "group"
             ? "先随机抽签或在下方点队名旁的组别字母手动分组，再生成小组赛程。"
-            : stage.kind === "qualifier"
-              ? "资格赛对阵由「落位」生成，不能自动生成。"
-              : "点右上角自动生成赛程。"}
+            : "点右上角自动生成赛程。"}
         </p>
       ) : (
         roundBuckets.map(({ round, third, list }) => (
@@ -1670,6 +1681,8 @@ function AddStageForm({
   const [legs, setLegs] = useState("1");
   const [thirdPlace, setThirdPlace] = useState(false);
   const [loops, setLoops] = useState("1");
+  const [qualifyCount, setQualifyCount] = useState("2");
+  const [qualifierLegs, setQualifierLegs] = useState("2");
   const [groupCount, setGroupCount] = useState("4");
   const [groupSize, setGroupSize] = useState("4");
   const [rangeFrom, setRangeFrom] = useState("");
@@ -1686,6 +1699,33 @@ function AddStageForm({
   const isFirst = detail.stages.length === 0;
   const lastKind = detail.stages[detail.stages.length - 1]?.kind;
   const sourceMode = cross ? "cross" : rangeFrom || rangeTo ? "range" : "";
+
+  // 资格赛：N 取第一阶段报名队数；Q 上限 floor(N/2)；预览直接用 worker 的纯函数推导，
+  // 保证管理端看到的树大小/场次/轮空与落位端点完全一致。
+  const rosterN = detail.entries.length;
+  const maxQualify = Math.floor(rosterN / 2);
+  const qualifyNum = Number(qualifyCount);
+  const qualifyValid =
+    Number.isInteger(qualifyNum) && qualifyNum >= 1 && qualifyNum <= maxQualify;
+  let qualifierPreview: string | null = null;
+  if (qualifyValid) {
+    try {
+      const shape = qualifierShape(rosterN, qualifyNum);
+      const bandLabel =
+        shape.band === "quarter"
+          ? "每树 4 队"
+          : shape.band === "high"
+            ? "均衡分树"
+            : "少轮空分树";
+      const sizes = shape.trees.map((t) => t.size).join("+");
+      const byes = shape.trees.reduce((sum, t) => sum + t.byes, 0);
+      qualifierPreview = `${shape.n} 队 → ${shape.q} 个名额 · ${bandLabel}（${sizes}）· ${shape.totalMatches} 场 · ${byes} 个轮空`;
+    } catch (e) {
+      // 纯函数与本地校验同口径；真抛错说明 N/Q 组合越界，预览留空并让提交再报一次
+      if (!(e instanceof QualifierError)) throw e;
+      qualifierPreview = null;
+    }
+  }
 
   // 可作取人来源的更早阶段（淘汰赛没有名次，排除）
   const sourceStageOptions = detail.stages
@@ -1728,7 +1768,18 @@ function AddStageForm({
   const submit = async () => {
     setErr(null);
     const body: Record<string, unknown> = { kind };
-    if (kind === "elim") {
+    if (kind === "qualifier") {
+      if (rosterN < 2) {
+        setErr("至少需要 2 支参赛队才能建资格赛");
+        return;
+      }
+      if (!qualifyValid) {
+        setErr(`晋级名额需在 1 到 ${maxQualify} 之间`);
+        return;
+      }
+      body.qualifyCount = qualifyNum;
+      body.legs = Number(qualifierLegs) === 1 ? 1 : 2;
+    } else if (kind === "elim") {
       body.legs = Number(legs) === 2 ? 2 : 1;
       body.thirdPlace = thirdPlace;
     } else if (kind === "group") {
@@ -1750,9 +1801,10 @@ function AddStageForm({
       .split(/[,，\n]/)
       .map((x) => x.trim())
       .filter(Boolean);
-    if (crossList.length > 0) {
+    // 资格赛不接受取人规则（服务端也会拒），切换赛制后表单里残留的区间/跨组不能带出去
+    if (kind !== "qualifier" && crossList.length > 0) {
       body.source = { cross: crossList };
-    } else if (rangeFrom || rangeTo) {
+    } else if (kind !== "qualifier" && (rangeFrom || rangeTo)) {
       const f = Number(rangeFrom);
       const t = Number(rangeTo);
       if (!Number.isInteger(f) || !Number.isInteger(t) || f < 1 || t < f) {
@@ -1834,6 +1886,7 @@ function AddStageForm({
         <label>
           赛制
           <select
+            aria-label="赛制"
             value={kind}
             onChange={(e) =>
               setKind(e.target.value as "elim" | "round_robin" | "group" | "qualifier")
@@ -1842,9 +1895,46 @@ function AddStageForm({
             <option value="elim">淘汰赛</option>
             <option value="round_robin">循环赛</option>
             {isFirst && <option value="group">小组赛</option>}
+            {isFirst && <option value="qualifier">资格赛</option>}
           </select>
         </label>
-        {kind === "elim" ? (
+        {kind === "qualifier" ? (
+          <>
+            <label>
+              参赛队数
+              <input
+                type="number"
+                aria-label="参赛队数"
+                value={rosterN}
+                readOnly
+                style={{ width: 64 }}
+              />
+            </label>
+            <label>
+              晋级名额
+              <input
+                type="number"
+                aria-label="晋级名额"
+                min={1}
+                max={maxQualify}
+                value={qualifyCount}
+                onChange={(e) => setQualifyCount(e.target.value)}
+                style={{ width: 64 }}
+              />
+            </label>
+            <label>
+              回合数
+              <select
+                aria-label="回合数"
+                value={qualifierLegs}
+                onChange={(e) => setQualifierLegs(e.target.value)}
+              >
+                <option value="1">单场</option>
+                <option value="2">两回合</option>
+              </select>
+            </label>
+          </>
+        ) : kind === "elim" ? (
           <label>
             回合
             <select value={legs} onChange={(e) => setLegs(e.target.value)}>
@@ -1949,7 +2039,16 @@ function AddStageForm({
           </label>
         )}
       </div>
-      {!isFirst && (
+      {kind === "qualifier" && (
+        <p className="muted add-stage-hint" aria-live="polite">
+          {rosterN < 2
+            ? "报名不足 2 支，先去「报名」页添加参赛球队，才能建资格赛。"
+            : qualifyValid
+              ? qualifierPreview
+              : `晋级名额需在 1 到 ${maxQualify} 之间`}
+        </p>
+      )}
+      {!isFirst && kind !== "qualifier" && (
         <div className="add-stage-row">
           <label>
             取人规则
@@ -2028,7 +2127,9 @@ function AddStageForm({
         </div>
       )}
       <p className="muted add-stage-hint">
-        {kind === "group" ? (
+        {kind === "qualifier" ? (
+          "资格赛只能作为第一阶段；落位后每棵树胜者晋级，晋级名单在阶段卡里手动加入下一阶段，不自动生成下一阶段对阵。"
+        ) : kind === "group" ? (
           `共 ${groupCount || "?"} 组、每组 ${groupSize || "?"} 队；报名队数超出容量时无法抽签。开赛后就不能再增删阶段了。`
         ) : (
           <>
@@ -2045,7 +2146,7 @@ function AddStageForm({
       {err && <p className="error">{err}</p>}
       <div className="add-stage-row">
         <button className="btn" type="submit" disabled={busy}>
-          添加
+          {kind === "qualifier" ? "创建阶段" : "添加"}
         </button>
         <button className="btn" type="button" onClick={() => setOpen(false)}>
           取消
