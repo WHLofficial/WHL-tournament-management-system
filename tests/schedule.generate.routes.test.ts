@@ -14,6 +14,7 @@ import { processBackgroundJobs } from "../worker/lib/background-jobs";
 import { createJobHandlers } from "../worker/lib/job-handlers";
 import type { Bindings } from "../worker/env";
 import { applyMigrations, createTestDb, createTestD1, createTestKV, sqlAll, sqlGet } from "./d1";
+import { drainFinish } from "./finishDrain";
 
 const ISO = "2026-01-01T00:00:00Z";
 const AUTH = { Cookie: "whl_session=tok-admin", "Content-Type": "application/json" };
@@ -1106,7 +1107,8 @@ describe("名次取人（takeRangePool）", () => {
     const target = skipLast > 0 ? ids.slice(0, ids.length - skipLast) : ids;
     for (const m of target) {
       const res = await finish(env, m.id, { scoreHome: 1, scoreAway: 0 });
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(202);
+      await drainFinish(env, m.id);
     }
   };
 
@@ -1619,5 +1621,34 @@ describe("recoverScheduleJobs（cron 判死，spec §6.5/§9.2）", () => {
     const { jobId } = (await res.json()) as { jobId: number };
     expect(jobId).not.toBe(9001); // 活跃索引不再拦：判死后可立即建新任务
     expect(jobId).toBeGreaterThan(9001);
+  });
+});
+
+// T4b：赛事级结算闸门。finish_job 还停在 pending/running 时，generate 先被
+// 409 stage_settling 挡在路由之前（不再撞 schedule_job 的 409），结算停稳后放行到正常流程。
+describe("赛程生成：赛事级结算闸门", () => {
+  const seedFinishJob = (sqlite: DatabaseSync, tid: number, stageId: number, status = "pending") =>
+    sqlite
+      .prepare(
+        "INSERT INTO finish_job (stage_id, tournament_id, generation, status, phase, created_at, updated_at) VALUES (?, ?, 1, ?, 'standings', ?, ?)"
+      )
+      .run(stageId, tid, status, ISO, ISO);
+
+  it("finish_job pending → generate 409 stage_settling；done 后回到 200 同步生成", async () => {
+    const { env, sqlite } = freshEnv();
+    mkTournament(sqlite, 49);
+    mkStage(sqlite, 490, 49, "round_robin", 1, { loops: 1 });
+    mkEntries(sqlite, 49, [4900, 4901, 4902, 4903]);
+    seedFinishJob(sqlite, 49, 490);
+
+    const blocked = await generate(env, 49, 490);
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toEqual({ error: "stage_settling" });
+    expect(countOf(sqlite, 490)).toBe(0);
+
+    sqlite.prepare("UPDATE finish_job SET status = 'done' WHERE stage_id = 490").run();
+    const ok = await generate(env, 49, 490);
+    expect(ok.status).toBe(200);
+    expect(countOf(sqlite, 490)).toBe(6); // 4 队单循环
   });
 });

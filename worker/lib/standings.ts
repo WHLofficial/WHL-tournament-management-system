@@ -448,6 +448,35 @@ export async function buildStandingsForStagesStmts(
   return out;
 }
 
+// 单阶段重算（finish design §7.1）：finish 的 standings/restat phase 一个 alarm 只算一个 stage，
+// 不能复用 buildStandingsForStagesStmts（它会顺着 sort_order 把下游全部展开）。
+// 跳过条件按 design §7.1：既没有报名、也没有现成榜行的空阶段才跳过 —— 有报名但还没排赛程的
+// 阶段仍要重算（不能以「无场次」为唯一条件）。淘汰阶段没有积分榜，返回 []。
+export async function buildStandingsForOneStageStmts(
+  db: D1Database,
+  stageId: number
+): Promise<D1PreparedStatement[]> {
+  const stage = await db
+    .prepare(
+      `SELECT s.kind,
+              (SELECT COUNT(*) FROM standing x WHERE x.stage_id = s.id) AS has_rows,
+              CASE s.kind
+                WHEN 'group' THEN (SELECT COUNT(*) FROM entry e
+                                     JOIN "group" g ON g.id = e.group_id
+                                    WHERE g.stage_id = s.id)
+                WHEN 'round_robin' THEN (SELECT COUNT(*) FROM entry e WHERE e.tournament_id = s.tournament_id)
+                ELSE 0
+              END AS entry_count
+       FROM stage s WHERE s.id = ?`
+    )
+    .bind(stageId)
+    .first<{ kind: string; has_rows: number; entry_count: number }>();
+  if (!stage || stage.kind === "elim") return [];
+  if (stage.has_rows === 0 && stage.entry_count === 0) return [];
+  const done = await computeStageStandings(db, stageId);
+  return done?.stmts ?? [];
+}
+
 export async function buildStandingsChainStmts(
   db: D1Database,
   stageId: number

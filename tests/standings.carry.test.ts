@@ -13,6 +13,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import app from "../worker/index";
 import { applyMigrations, createTestD1, createTestKV, sqlAll, sqlGet } from "./d1";
+import { drainFinish } from "./finishDrain";
 
 type Env = Record<string, unknown>;
 
@@ -129,7 +130,8 @@ async function shoot(env: Env, matchId: number, home: number, away: number) {
     { method: "POST", headers: AUTH, body: JSON.stringify({ scoreHome: home, scoreAway: away }) },
     env
   );
-  expect(res.status).toBe(200);
+  expect(res.status).toBe(202);
+  await drainFinish(env, matchId);
 }
 
 async function boards(env: Env, tid = 8): Promise<StageBoard[]> {
@@ -552,5 +554,25 @@ describe("迁移 0028：百分数倍率换算成倍数", () => {
     expect(JSON.parse(cfg(82))).toEqual({ loops: 1 });
     expect(JSON.parse(cfg(83))).toEqual({ carry: { mode: "points", multiplier: "abc" } });
     expect(cfg(84)).toBe("{oops");
+  });
+});
+
+// T4b：带入配置写被赛事级闸门挡住；结算停稳后照常校验与落库。
+describe("带入积分：赛事级结算闸门", () => {
+  it("finish_job pending → PUT carry 409 stage_settling；done 后 200", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "INSERT INTO finish_job (stage_id, tournament_id, generation, status, phase, created_at, updated_at) VALUES (80, 8, 1, 'pending', 'standings', ?, ?)"
+      )
+      .run("2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z");
+
+    const blocked = await putCarry(env, 83, { mode: "points", multiplier: 1, fromStage: 80 });
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toEqual({ error: "stage_settling" });
+
+    sqlite.prepare("UPDATE finish_job SET status = 'done' WHERE stage_id = 80").run();
+    const ok = await putCarry(env, 83, { mode: "points", multiplier: 1, fromStage: 80 });
+    expect(ok.status).toBe(200);
   });
 });

@@ -1,17 +1,9 @@
 import { Hono } from "hono";
 import type { AppEnv, Bindings } from "../../env";
 import { requirePermission } from "../../middleware/auth";
-import { AdvancerError } from "../../lib/standings";
-import {
-  pendingClearStmt,
-  runStageRebuildGuard,
-  type PendingRebuildMark,
-  type RebuildGuardResult,
-} from "../../lib/rebuild-guard";
 import { firstRoundSizeError, type ManualRow } from "../../lib/manualBracket";
 import { publicTournamentUrls, purgePublicUrls } from "../../lib/public-cache";
 import { enqueueReadModelRebuild } from "../../lib/read-model";
-import { buildAutoFillPlan } from "./schedule";
 import { getSuspensionConfig } from "../../lib/suspension";
 import { fetchMatchLineup, LineupError } from "../../lib/lineup";
 import { loadLineupDiff } from "../../lib/lineupDiff";
@@ -192,6 +184,8 @@ app.post("/:id/start", async (c) => {
 // POST /finish：终场确认（唯一的比分收敛点）。
 // pending 可快速报分；live 确认终场（比分取事件累计或传入覆盖）；finished 重报即改判；
 // 传 walkoverSide 即弃权判负（单方 0:3 / 双方 0:0，可带备注；改判回普通比分自动清弃权）。
+// 终场写入与 finish_job（generation+1 + standings trigger）同一批提交后立即 202：
+// 积分/晋级/伤停/读模型都由 JobRunnerDO 的 phase 继续，请求路径不再同步重算。
 app.post("/:id/finish", async (c) => {
   const id = Number(c.req.param("id"));
   const body = (await c.req.json().catch(() => ({}))) as {
@@ -323,117 +317,90 @@ app.post("/:id/finish", async (c) => {
       },
     };
 
-    const stmts: D1PreparedStatement[] = [
+    const user = c.get("user")!;
+    const now = new Date().toISOString();
+    const origin = new URL(c.req.url).origin;
+
+    // 终场写入 + 该阶段新一轮结算排队，一次 batch 提交：
+    // 不会出现「比赛已完赛但没人结算」，也不会出现「任务已排但比分没落」。
+    // 旧 generation 的 phase 由 finish_job_guard 整批回滚，旧 pending trigger 在此作废。
+    const statements: D1PreparedStatement[] = [
       c.env.DB.prepare(
         `UPDATE match SET score_home = ?, score_away = ?, pen_home = ?, pen_away = ?,
-         status = 'finished', winner_entry_id = ?, walkover_side = ?, note = ?,
-         finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`
-        ).bind(scoreHome, scoreAway, penHome, penAway, winner, walkoverSide ?? "", nextNote, id),
+         winner_entry_id = ?, walkover_side = ?, note = ?,
+         status = 'finished', finished_at = ?, updated_at = ?
+         WHERE id = ?`
+      ).bind(scoreHome, scoreAway, penHome, penAway, winner, walkoverSide ?? "", nextNote, now, now, id),
+      c.env.DB.prepare(
+        `INSERT INTO finish_job
+           (stage_id,tournament_id,generation,status,phase,cursor_json,
+            last_match_id,last_round,last_actor_user_id,last_origin,injury_ids_json,last_error,
+            injuries_deferred,read_model_pending,injury_recover_attempts,cron_enqueued_at,created_at,updated_at)
+         VALUES(?,?,1,'pending','standings',NULL,?,?,?,?,NULL,NULL,0,1,0,NULL,?,?)
+         ON CONFLICT(stage_id) DO UPDATE SET
+           generation = finish_job.generation + 1,
+           status='pending', phase='standings', cursor_json=NULL,
+           last_match_id=excluded.last_match_id,
+           last_round=excluded.last_round,
+           last_actor_user_id=excluded.last_actor_user_id,
+           last_origin=excluded.last_origin,
+           injury_ids_json=NULL, attempts=0, last_error=NULL,
+           injuries_deferred=0, read_model_pending=1, injury_recover_attempts=0,
+           cron_enqueued_at=NULL, updated_at=excluded.updated_at`
+      ).bind(m.stage_id, ctx.tournamentId, id, m.round, user.id, origin, now, now),
+      // 本阶段触发终场的场次清单（reports/cron phase 按它逐个出报、purge）；
+      // generation 变更时旧行由组合外键 ON UPDATE CASCADE 带过来。
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO finish_job_match(stage_id,generation,match_id,created_at)
+         SELECT stage_id,generation,?,? FROM finish_job WHERE stage_id=?`
+      ).bind(id, now, m.stage_id),
+      // 同一阶段只保留最新 generation 的 pending trigger：先作废旧 trigger，再插新的。
+      c.env.DB.prepare(
+        `UPDATE background_job SET status = 'done', finished_at = ?
+          WHERE kind = 'finish' AND status = 'pending' AND payload LIKE ? || ':%'`
+      ).bind(now, String(m.stage_id)),
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO background_job(kind,payload,status,attempts,created_at)
+         SELECT 'finish', CAST(stage_id AS TEXT)||':'||CAST(generation AS TEXT)||':standings',
+                'pending',0,?
+          FROM finish_job WHERE stage_id=?`
+      ).bind(now, m.stage_id),
+      auditStmt(c.env.DB, user.id, action, id, auditDetail),
     ];
-    // 写入与 409 回滚两处 UPDATE 的列必须一一对应（finished_at 用 now vs 原值），
-    // 新增列时两处同步改，漏一边就会留下半回滚的脏行（BUG-002 教训）。
+    await c.env.DB.batch(statements);
 
-    let regenerated = false;
+    // 提交后才读最终 generation（并发的另一次终场可能已经把它顶高）
+    const job = await c.env.DB.prepare(
+      "SELECT generation FROM finish_job WHERE stage_id = ?"
+    )
+      .bind(m.stage_id)
+      .first<{ generation: number }>();
+    if (!job) throw new Error("finish_job 未写入");
 
-    // v5.8.0 自愈守卫：终场写入 + 重算/晋级后续处理一次走完
-    //  - 写入与「该阶段欠一次后续处理」的标记同批提交：第二段失败不再留下
-    //    「比赛已完赛、榜没跟上」的静默半截状态（2026-10-15 match 193 事故）
-    //  - 后续处理先就地重试一次（网络抖动多为瞬时），仍失败则降级：标记留库由 cron 补跑，
-    //    响应回 standingsPending —— 比 500 让管理员重报（会重复计分）安全
-    //  - 晋级冲突（AdvancerError）语义不变：回滚终场写入，409
-    const mark: PendingRebuildMark = {
-      stageId: m.stage_id,
-      tournamentId: ctx.tournamentId,
-      source: "scoring",
-    };
-    let guard: RebuildGuardResult;
+    // 公开缓存 purge 仍是 best-effort：不阻塞受理，未配 token/zone 时 purgePublicUrls no-op
+    const urls = publicTournamentUrls(origin, ctx.tournamentId, id, m.stage_id, m.round);
+    const purge = purgePublicUrls(c.env, urls).catch(() => {});
     try {
-      guard = await runStageRebuildGuard(c.env.DB, mark, stmts, {
-        // 审计随重算/晋级批次提交（batch 恒非空）；晋级冲突 409 回滚时审计一并落空
-        firstBatchExtra: [auditStmt(c.env.DB, c.get("user")!.id, action, id, auditDetail)],
-        onAutoGenerated: () => {
-          regenerated = true;
+      c.executionCtx.waitUntil(purge);
+    } catch {
+      // app.request 测试环境没有 executionCtx；purge 是 best-effort，不影响受理
+    }
+
+    return c.json(
+      {
+        ok: true,
+        accepted: true,
+        finish: {
+          stageId: m.stage_id,
+          generation: job.generation,
+          status: "pending",
+          phase: "standings",
+          winner,
         },
-        // 重建（目标阶段已有 pending 未排期场次，按新名册清空重写）与自动生成同一批提交，
-        // 审计跟着 DELETE + INSERT 走：要么都落库，要么一起回滚
-        autoBatchExtra: ({ replacedStageIds }) =>
-          replacedStageIds.length === 0
-            ? []
-            : [
-                auditStmt(c.env.DB, c.get("user")!.id, "stage_autofill_rebuild", id, {
-                  stageIds: replacedStageIds,
-                }),
-              ],
-        // 小组/循环阶段全部完赛：按下一阶段的取人规则（名次区间 / topN）自动生成首轮赛程；
-        // 淘汰赛阶段不在本路径。这一批必须在上面的榜批次提交后构建——回填取人读的是
-        // 重算后的快照，否则末轮改变的名次会被旧快照覆盖
-        autoFill: buildAutoFillPlan,
-        // 重建后的伤停重算沿用报分操作者身份（审计 actor）
-        actorUserId: c.get("user")?.id ?? null,
-      });
-    } catch (e) {
-      if (e instanceof AdvancerError) {
-        // 回滚终场写入，保持一致性（含 finished_at：退回 pending 不得残留终场时间戳）；
-        // 终场没落库 ⇒ 后续处理不欠账，把标记同批删掉（否则管理端黄条会常亮）
-        await c.env.DB.batch([
-          c.env.DB.prepare(
-            `UPDATE match SET score_home = ?, score_away = ?, pen_home = ?, pen_away = ?,
-             status = ?, winner_entry_id = ?, walkover_side = ?, note = ?, finished_at = ? WHERE id = ?`
-          ).bind(
-            m.score_home,
-            m.score_away,
-            m.pen_home,
-            m.pen_away,
-            m.status,
-            m.winner_entry_id,
-            m.walkover_side ?? "",
-            m.note,
-            m.finished_at ?? null,
-            id
-          ),
-          pendingClearStmt(c.env.DB, m.stage_id),
-        ]);
-        return fail(c, 409, e.message);
-      }
-      throw e;
-    }
-    // 终场写库 + 榜/晋级后续处理都成功后，主动清公开 API 的规范 URL；
-    // 只在 followUpOk 时做，避免把「榜还没重算完」的半更新响应继续缓存 300s。
-    // best-effort：不阻塞报分，未配 token/zone 时 purgePublicUrls 直接 no-op。
-    if (guard.followUpOk) {
-      const urls = publicTournamentUrls(
-        new URL(c.req.url).origin,
-        ctx.tournamentId,
-        id,
-        m.stage_id,
-        m.round,
-      );
-      const p = purgePublicUrls(c.env, urls).catch(() => {});
-      try {
-        c.executionCtx.waitUntil(p);
-      } catch {
-        // app.request 测试环境没有 executionCtx；purge 是 best-effort，不影响报分
-      }
-      // 读模型重建：只写一行 pending job，由 JobRunnerDO 消费——请求路径不调用 DO，
-      // 也不为读模型挂 waitUntil（Free 的请求 CPU 预算很小）。失败不影响报分：
-      // 读模型是派生数据，公开读会回退现算 / 503 让客户端重试。
-      try {
-        await enqueueReadModelRebuild(c.env, `rebuild=all&tid=${ctx.tournamentId}&mid=${id}`);
-      } catch (e) {
-        console.error("read-model enqueue failed:", e instanceof Error ? e.message : e);
-      }
-    }
-    const rebuiltStageIds = guard.replacedStageIds ?? [];
-    // 只有真正重建过下游才带字段：首次生成不带，现有精确 body 断言保持不变
-    const resBody = {
-      ok: true,
-      winner,
-      regenerated,
-      ...(rebuiltStageIds.length > 0 ? { rebuiltStageIds } : {}),
-    };
-    return c.json(guard.followUpOk ? resBody : { ...resBody, standingsPending: true });
+      },
+      202
+    );
   } catch (e) {
-    if (e instanceof AdvancerError) return fail(c, 409, e.message);
     if (e instanceof HttpError) return fail(c, e.status, e.message);
     throw e;
   }

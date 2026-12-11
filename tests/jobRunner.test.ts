@@ -9,9 +9,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import type { Bindings } from "../worker/env";
-import { ensureJobRunner, processBackgroundJobs } from "../worker/lib/background-jobs";
+import {
+  ensureJobRunner,
+  processBackgroundJobs,
+  runJobRunnerRound,
+} from "../worker/lib/background-jobs";
 import { createJobHandlers } from "../worker/lib/job-handlers";
 import { runHourlyCron } from "../worker/lib/cron-jobs";
+import { reapStaleFinishJobs } from "../worker/lib/finish-jobs";
+import {
+  recoverFinishInjuryDeferred,
+  recoverInjuryScopes,
+  runInjuryRecalcJob,
+} from "../worker/lib/injury-recalc";
 import { runReadModelJob } from "../worker/lib/read-model-job";
 import { JobRunnerDO } from "../worker/durable/job-runner";
 import { applyMigrations, createTestD1, sqlAll, sqlGet } from "./d1";
@@ -20,6 +30,25 @@ import { applyMigrations, createTestD1, sqlAll, sqlGet } from "./d1";
 // tests/cronJobs.test.ts 里单独钉。read-model 保留真实实现（包一层 spy），
 // 既有的 runReadModelJob 用例继续断言真实行为。
 vi.mock("../worker/lib/cron-jobs", () => ({ runHourlyCron: vi.fn(async () => {}) }));
+vi.mock("../worker/lib/injury-recalc", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../worker/lib/injury-recalc")>();
+  return {
+    ...actual,
+    runInjuryRecalcJob: vi.fn(async () => {}),
+    // 恢复扫描保持真实实现（空库也要计入固定查询数），只包一层 spy 供布线与隔离用例断言。
+    recoverInjuryScopes: vi.fn(actual.recoverInjuryScopes),
+    recoverFinishInjuryDeferred: vi.fn(actual.recoverFinishInjuryDeferred),
+  };
+});
+vi.mock("../worker/lib/finish-jobs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../worker/lib/finish-jobs")>();
+  return { ...actual, reapStaleFinishJobs: vi.fn(actual.reapStaleFinishJobs) };
+});
+vi.mock("../worker/lib/background-jobs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../worker/lib/background-jobs")>();
+  // 调度实现保持真实：纯函数细节在 tests/backgroundJobs.test.ts，这里只 spy DO 的入口。
+  return { ...actual, runJobRunnerRound: vi.fn(actual.runJobRunnerRound) };
+});
 vi.mock("../worker/lib/read-model-job", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../worker/lib/read-model-job")>();
   return { ...actual, runReadModelJob: vi.fn(actual.runReadModelJob) };
@@ -50,11 +79,14 @@ describe("createJobHandlers", () => {
   beforeEach(() => {
     vi.mocked(runHourlyCron).mockClear();
     vi.mocked(runReadModelJob).mockClear();
+    vi.mocked(runInjuryRecalcJob).mockClear();
   });
 
-  it("注册 read-model、cron-hourly 与 schedule 三种 kind", () => {
+  it("注册 read-model、cron-hourly、schedule、injury-recalc 与 finish 五种 kind", () => {
     expect(Object.keys(createJobHandlers({} as Bindings)).sort()).toEqual([
       "cron-hourly",
+      "finish",
+      "injury-recalc",
       "read-model",
       "schedule",
     ]);
@@ -94,6 +126,15 @@ describe("createJobHandlers", () => {
       "id:standings:global",
       "url:https://compute.internal/rebuild?rebuild=stats",
     ]);
+  });
+
+  it('"injury-recalc" 把载荷原样交给 runInjuryRecalcJob', async () => {
+    const env = {} as Bindings;
+
+    await createJobHandlers(env)["injury-recalc"]('{"phase":"chunk","scopeId":7}');
+
+    expect(runInjuryRecalcJob).toHaveBeenCalledTimes(1);
+    expect(runInjuryRecalcJob).toHaveBeenCalledWith(env, '{"phase":"chunk","scopeId":7}');
   });
 
   it('"schedule" 把载荷转成 jobId：跑完真实赛程任务并置 done', async () => {
@@ -353,5 +394,51 @@ describe("JobRunnerDO.alarm 布线", () => {
     expect(alarms).toHaveLength(2);
     expect(bgStatus("9003")).toBe("done");
     expect(jobStatus()).toBe("failed"); // 阶段不存在 → 预检快速失败；重点是在 runner 里真的跑了
+  });
+});
+
+// T7 恢复期隔离：alarm 尾部四步（后台 reaper → 调度 → finish reaper → 两项恢复）
+// 任一步抛错不能拖垮其余步骤；finally 必须在抛错后照样续挂下一次 alarm。
+describe("JobRunnerDO 恢复期隔离", () => {
+  it("四项恢复各执行一次；中途两个恢复抛错也不影响后续与续挂", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    applyMigrations(sqlite);
+    const alarms: number[] = [];
+    const ctx = {
+      storage: {
+        getAlarm: async () => null,
+        setAlarm: async (t: number) => {
+          alarms.push(t);
+        },
+      },
+    };
+    const runner = new JobRunnerDO(ctx as never, { DB: createTestD1(sqlite) } as unknown as Bindings);
+
+    const roundSpy = vi.mocked(runJobRunnerRound).mockClear();
+    const finishReapSpy = vi.mocked(reapStaleFinishJobs).mockClear();
+    const scopesSpy = vi.mocked(recoverInjuryScopes).mockClear();
+    const deferredSpy = vi.mocked(recoverFinishInjuryDeferred).mockClear();
+    scopesSpy.mockRejectedValueOnce(new Error("scope recovery exploded"));
+    deferredSpy.mockRejectedValueOnce(new Error("finish deferred recovery exploded"));
+    const before = Date.now();
+
+    await runner.alarm();
+
+    expect(roundSpy).toHaveBeenCalledTimes(1);
+    expect(finishReapSpy).toHaveBeenCalledTimes(1);
+    expect(scopesSpy).toHaveBeenCalledTimes(1);
+    expect(deferredSpy).toHaveBeenCalledTimes(1);
+    // 顺序固定：调度先于 finish reaper，两项恢复都在 reaper 之后依次执行。
+    const order = [roundSpy, finishReapSpy, scopesSpy, deferredSpy].map(
+      (spy) => spy.mock.invocationCallOrder[0]
+    );
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    // finish reaper 只清 120s 前卡在 running 的行。
+    const cutoff = finishReapSpy.mock.calls[0][1];
+    expect(Date.parse(cutoff)).toBeGreaterThanOrEqual(before - 120_000 - 1_000);
+    expect(Date.parse(cutoff)).toBeLessThanOrEqual(Date.now() - 120_000 + 1_000);
+    // scopes 抛错后 deferred 照样执行，且 alarm 仍然续挂。
+    expect(alarms).toHaveLength(1);
+    expect(alarms[0]).toBeGreaterThan(Date.now());
   });
 });

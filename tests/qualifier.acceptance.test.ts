@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import app from "../worker/index";
 import { BYE_NOTE } from "../shared/matchNotes";
 import { AUTH, envWithQualifier, post, put } from "./qualifier.helpers";
+import { drainFinish } from "./finishDrain";
 
 // 公开端查询走 pubCache；测试里恒 miss，断言的是真实 SQL 结果。
 (globalThis as unknown as { caches: unknown }).caches = {
@@ -109,7 +110,8 @@ async function playAllRounds(env: Env, sqlite: ReturnType<typeof envWithQualifie
         scoreHome: 1,
         scoreAway: 0,
       });
-      expect(finish.status, `finish match ${row.id} (tree ${row.tree_no} round ${row.round})`).toBe(200);
+      expect(finish.status, `finish match ${row.id} (tree ${row.tree_no} round ${row.round})`).toBe(202);
+      await drainFinish(env, row.id);
     }
   }
   throw new Error("playAllRounds 20 轮仍未收敛");
@@ -193,7 +195,8 @@ describe("qualifier acceptance", () => {
       const start = await post(env, `/api/admin/matches/${row.id}/start`, {});
       expect(start.status).toBe(200);
       const finish = await post(env, `/api/admin/matches/${row.id}/finish`, score);
-      expect(finish.status).toBe(200);
+      expect(finish.status).toBe(202);
+      await drainFinish(env, row.id);
     }
 
     const final = readMatches(sqlite).find((r) => r.tree_no === 1 && r.round === 2)!;
@@ -245,7 +248,8 @@ describe("qualifier acceptance", () => {
       scoreHome: 1,
       scoreAway: 0,
     });
-    expect(finish.status).toBe(200);
+    expect(finish.status).toBe(202);
+    await drainFinish(env, row.id);
 
     // 树 1 的另一路是轮空 103：决赛应立刻变成 101 vs 103。
     const final = readMatches(sqlite).find((r) => r.tree_no === 1 && r.round === 2)!;

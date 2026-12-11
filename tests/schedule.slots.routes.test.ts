@@ -9,6 +9,7 @@ import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import { applyMigrations, createTestD1, createTestKV, sqlAll, sqlGet } from "./d1";
+import { drainFinish } from "./finishDrain";
 
 const ISO = "2026-01-01T00:00:00Z";
 const AUTH = { Cookie: "whl_session=tok-admin", "Content-Type": "application/json" };
@@ -78,8 +79,12 @@ const place = (env: Env, stageId: number, slot: number, home: number | null, awa
   put(env, `${slotsPath(stageId)}/${slot}`, { homeEntryId: home, awayEntryId: away });
 const dropSlot = (env: Env, stageId: number, slot: number) => del(env, `${slotsPath(stageId)}/${slot}`);
 const start = (env: Env, matchId: number) => post(env, `/api/admin/matches/${matchId}/start`, {});
-const finish = (env: Env, matchId: number, scoreHome: number, scoreAway: number) =>
-  post(env, `/api/admin/matches/${matchId}/finish`, { scoreHome, scoreAway });
+// 终场 202 受理后把后台阶段跑完：本文件的断言都在「晋级器已落位」之后
+const finish = async (env: Env, matchId: number, scoreHome: number, scoreAway: number) => {
+  const res = await post(env, `/api/admin/matches/${matchId}/finish`, { scoreHome, scoreAway });
+  if (res.status === 202) await drainFinish(env, matchId);
+  return res;
+};
 
 const rowsOf = (sqlite: DatabaseSync, stageId: number) =>
   sqlAll<Row>(
@@ -386,7 +391,7 @@ describe("淘汰赛落位：与晋级器联动", () => {
 
     for (let slot = 1; slot <= 4; slot++) {
       const res = await finish(env, idAt(sqlite, 600, 1, slot), 1, 0); // 主队晋级
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(202);
     }
     expect(rowsOf(sqlite, 600).filter((r) => r.round === 2).map(shape)).toEqual([
       [2, 1, null, 600, 602, null, "pending", null],
@@ -432,7 +437,7 @@ describe("淘汰赛落位：与晋级器联动", () => {
     await place(env, 600, 1, 600, null);
     await place(env, 600, 2, 601, 602);
 
-    expect((await finish(env, idAt(sqlite, 600, 1, 2), 0, 1)).status).toBe(200); // 602 胜
+    expect((await finish(env, idAt(sqlite, 600, 1, 2), 0, 1)).status).toBe(202); // 602 胜
     expect(rowsOf(sqlite, 600).filter((r) => r.round === 2).map(shape)).toEqual([
       [2, 1, null, 600, 602, null, "pending", null],
     ]);

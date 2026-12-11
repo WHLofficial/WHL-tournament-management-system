@@ -5,8 +5,10 @@ import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import { hashPassword } from "../worker/lib/crypto";
 import { applyMigrations, createTestD1, createTestKV, insertPlayer } from "./d1";
+import { processBackgroundJobs } from "../worker/lib/background-jobs";
+import { createJobHandlers } from "../worker/lib/job-handlers";
+import type { Bindings } from "../worker/env";
 import * as injuryTriggers from "../worker/lib/injuryTriggers";
-import * as injuryLifecycle from "../worker/lib/injuryLifecycle";
 
 let userHash = "";
 
@@ -89,6 +91,36 @@ const put = (env: Record<string, unknown>, path: string, body: unknown) =>
 const missIds = (sqlite: DatabaseSync, injuryId = 1) =>
   (sqlite.prepare("SELECT match_id FROM injury_miss WHERE injury_id = ? ORDER BY match_id").all(injuryId) as unknown as { match_id: number }[]).map((r) => r.match_id);
 
+const runQueue = (env: Record<string, unknown>) =>
+  processBackgroundJobs(env.DB as unknown as D1Database, createJobHandlers(env as unknown as Bindings), {
+    onlyKinds: ["injury-recalc"],
+  });
+
+const queuedJobs = (sqlite: DatabaseSync) =>
+  sqlite
+    .prepare("SELECT kind, payload, status FROM background_job ORDER BY id")
+    .all() as unknown as Array<{ kind: string; payload: string; status: string }>;
+
+// scan 只负责建 scope 并排第一个 chunk；后续 chunk 是独立任务，按 alarm 轮次消费。
+async function drainInjuryJobs(env: Record<string, unknown>, sqlite: DatabaseSync) {
+  for (let i = 0; i < 20; i += 1) {
+    const pending = sqlite
+      .prepare("SELECT COUNT(*) AS n FROM background_job WHERE kind = 'injury-recalc' AND status = 'pending'")
+      .get() as { n: number };
+    if (pending.n === 0) return;
+    await runQueue(env);
+  }
+}
+
+// 2101 是第 2 轮；夹具只为第 1 轮铺了窗口，matches scan 解析赛季需要它。
+function addRoundTwoWindow(sqlite: DatabaseSync) {
+  sqlite
+    .prepare(
+      "INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round) VALUES (210, 2, 0, 300, 2)",
+    )
+    .run();
+}
+
 beforeAll(async () => {
   userHash = await hashPassword("TestPass123");
 });
@@ -98,8 +130,9 @@ afterEach(() => {
 });
 
 describe("伤停触发路由接线（§14.4 #8-#12、§14.7 #8）", () => {
-  it("PATCH 单场改期：同一请求返回前缺阵行已按新窗口增删（kickoff_patch）", async () => {
+  it("PATCH 单场改期：请求内只入队 kickoff_patch scan，消费后缺阵行收敛", async () => {
     const { env, sqlite } = freshEnv();
+    addRoundTwoWindow(sqlite);
     sqlite.prepare("INSERT INTO injury_miss (injury_id, match_id, source) VALUES (1, 2101, 'auto')").run();
 
     const res = await patch(env, "/api/admin/tournaments/21/matches/2101/kickoff", {
@@ -109,30 +142,46 @@ describe("伤停触发路由接线（§14.4 #8-#12、§14.7 #8）", () => {
       reason: "测试改期",
     });
     expect(res.status).toBe(200);
+    // T6b2：请求路径不再内联重算，返回时缺阵行仍是旧值
+    expect(missIds(sqlite)).toEqual([2101]);
+    const queued = queuedJobs(sqlite);
+    expect(queued).toHaveLength(1);
+    expect(queued[0].kind).toBe("injury-recalc");
+    expect(JSON.parse(queued[0].payload)).toMatchObject({
+      scope: "matches",
+      trigger: "kickoff_patch",
+      matchIds: [2101],
+    });
+
+    await drainInjuryJobs(env, sqlite);
     expect(missIds(sqlite)).toEqual([]);
   });
 
-  it("PATCH 清空开球时刻：同一请求返回前按 kickoff_clear 移除缺阵行", async () => {
+  it("PATCH 清空开球时刻：请求内只入队 kickoff_clear scan，消费后缺阵行收敛", async () => {
     const { env, sqlite } = freshEnv();
+    addRoundTwoWindow(sqlite);
     sqlite.prepare("INSERT INTO injury_miss (injury_id, match_id, source) VALUES (1, 2101, 'auto')").run();
 
     const res = await patch(env, "/api/admin/tournaments/21/matches/2101/kickoff", {});
     expect(res.status).toBe(200);
+    expect(missIds(sqlite)).toEqual([2101]);
+    const queued = queuedJobs(sqlite);
+    expect(queued).toHaveLength(1);
+    expect(JSON.parse(queued[0].payload)).toMatchObject({
+      scope: "matches",
+      trigger: "kickoff_clear",
+      matchIds: [2101],
+    });
+
+    await drainInjuryJobs(env, sqlite);
     expect(missIds(sqlite)).toEqual([]);
   });
 
-  it("PUT /slots 整批保存必须走 applyBracketChange 内部重算（bracket_change）", async () => {
+  it("PUT /slots 整批保存后入队 stage 扫描（bracket_change），不再请求内重算", async () => {
     const { env, sqlite } = freshEnv();
     // 首轮只留两场且对位合法（伤停夹具里 team21 重复出场的 2102/2103 只用于窗口测试）。
     sqlite.prepare("DELETE FROM match WHERE id IN (2102, 2103)").run();
     sqlite.prepare("UPDATE match SET away_entry_id = 2023 WHERE id = 2101").run();
-    const spy = vi.spyOn(injuryTriggers, "recalcInjuriesForStage").mockResolvedValue({
-      injuries: 0,
-      processed: 0,
-      failed: 0,
-      deferred: 0,
-      unresolved: 0,
-    });
 
     const res = await put(env, "/api/admin/tournaments/21/stages/210/slots", {
       slots: [
@@ -141,14 +190,28 @@ describe("伤停触发路由接线（§14.4 #8-#12、§14.7 #8）", () => {
       ],
     });
     expect(res.status).toBe(200);
-    expect(spy).toHaveBeenCalledWith(expect.anything(), 210, "bracket_change", expect.anything(), expect.anything());
+    const jobs = sqlite
+      .prepare("SELECT kind, payload FROM background_job ORDER BY id")
+      .all() as unknown as { kind: string; payload: string }[];
+    expect(jobs.map((j) => j.kind)).toEqual(["injury-recalc"]);
+    expect(JSON.parse(jobs[0].payload)).toMatchObject({
+      phase: "scan",
+      scope: "stage",
+      scopeKey: "210",
+      generation: 0,
+      trigger: "bracket_change",
+      actorUserId: 1,
+      stageId: 210,
+      readModelQueries: ["rebuild=toplists,stats&tid=21"],
+    });
   });
 
-  it("重算抛错不挡赛程写入：返回 200 且缺阵行保持不变（§9.4）", async () => {
+  it("scan 消费失败不挡已返回的赛程写入（§9.4）", async () => {
     const { env, sqlite } = freshEnv();
+    addRoundTwoWindow(sqlite);
     sqlite.prepare("INSERT INTO injury_miss (injury_id, match_id, source) VALUES (1, 2101, 'auto')").run();
-    // 内层单条重算抛错，外层触发器负责吞掉并记日志（§9.4：赛程照常 200）。
-    vi.spyOn(injuryLifecycle, "recalcInjuryLifecycle").mockRejectedValue(new Error("boom"));
+    const lifecycle = await import("../worker/lib/injuryLifecycle");
+    vi.spyOn(lifecycle, "recalcInjuryLifecycle").mockRejectedValue(new Error("boom"));
 
     const res = await patch(env, "/api/admin/tournaments/21/matches/2101/kickoff", {
       week: 2,
@@ -157,10 +220,17 @@ describe("伤停触发路由接线（§14.4 #8-#12、§14.7 #8）", () => {
       reason: "测试改期",
     });
     expect(res.status).toBe(200);
+    await drainInjuryJobs(env, sqlite);
+    // 单条重算异常被 chunk 吞掉并计入 failed 统计：缺阵行保持旧值，后台任务照常收尾
     expect(missIds(sqlite)).toEqual([2101]);
+    expect(
+      queuedJobs(sqlite)
+        .filter((job) => job.kind === "injury-recalc")
+        .every((job) => job.status === "done"),
+    ).toBe(true);
   });
 
-  it("单请求最多 50 条自动登记，其余记 deferred 交给 cron（§14.4 #11）", async () => {
+  it("50 条自动登记不再在请求内重算：只入队一条 scan（§14.4 #11）", async () => {
     const { env, sqlite } = freshEnv();
     const ev = sqlite.prepare(
       "INSERT INTO match_event (id, match_id, entry_id, player_id, type, minute, created_by) VALUES (?, 2100, 2021, 2101, 'injury_minor', ?, 1)",
@@ -174,7 +244,6 @@ describe("伤停触发路由接线（§14.4 #8-#12、§14.7 #8）", () => {
       ev.run(eventId, 40 + i);
       ins.run(eventId);
     }
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
     const res = await patch(env, "/api/admin/tournaments/21/matches/2101/kickoff", {
       week: 1,
@@ -183,24 +252,30 @@ describe("伤停触发路由接线（§14.4 #8-#12、§14.7 #8）", () => {
       reason: "预算测试",
     });
     expect(res.status).toBe(200);
-    expect(warn.mock.calls.some((c) => String(c[0]).includes("deferred 1"))).toBe(true);
-    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM injury WHERE last_recalc_at IS NOT NULL").get()).toEqual({ n: 50 });
+    // 请求路径零重算：51 条伤停都还没算过，只留下一条 matches scan
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM injury WHERE last_recalc_at IS NOT NULL").get()).toEqual({ n: 0 });
+    const queued = queuedJobs(sqlite);
+    expect(queued).toHaveLength(1);
+    expect(queued[0].kind).toBe("injury-recalc");
+    expect(JSON.parse(queued[0].payload)).toMatchObject({ scope: "matches", trigger: "kickoff_patch" });
   });
 
-  it("赛事归档触发 tournament_archive（§14.7 #8）", async () => {
-    const { env } = freshEnv();
-    const spy = vi.spyOn(injuryTriggers, "recalcInjuriesForTournament").mockResolvedValue({
-      injuries: 0,
-      processed: 0,
-      failed: 0,
-      deferred: 0,
-      unresolved: 0,
-    });
+  it("赛事归档只入队 tournament_archive scan（含删除前快照 ids）", async () => {
+    const { env, sqlite } = freshEnv();
 
     const res = await post(env, "/api/admin/tournaments/21/transition", { to: "archived" });
     if (res.status !== 200) throw new Error(`archive ${res.status}: ${await res.text()}`);
     expect(res.status).toBe(200);
-    expect(spy).toHaveBeenCalledWith(expect.anything(), 21, "tournament_archive", expect.anything());
+    const queued = queuedJobs(sqlite);
+    expect(queued).toHaveLength(1);
+    expect(queued[0].kind).toBe("injury-recalc");
+    expect(JSON.parse(queued[0].payload)).toMatchObject({
+      scope: "tournament",
+      trigger: "tournament_archive",
+      tournamentId: 21,
+      injuryIds: [1],
+      readModelQueries: ["rebuild=all&tid=21"],
+    });
   });
 
   it("赛季排期 archive / publish 不触发伤停重算（§14.7 #8）", async () => {

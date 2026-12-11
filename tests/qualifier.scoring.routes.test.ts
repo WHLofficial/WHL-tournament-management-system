@@ -4,6 +4,7 @@
 import { describe, it, expect } from "vitest";
 import { stageFollowUpSteps } from "../worker/lib/rebuild-guard";
 import { envWithQualifier, post, put } from "./qualifier.helpers";
+import { drainFinish } from "./finishDrain";
 
 const QUALIFIER = "/api/admin/tournaments/1/stages/10/qualifier";
 
@@ -29,7 +30,8 @@ describe("qualifier scoring advancement", () => {
       scoreHome: 2,
       scoreAway: 0,
     });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(202);
+    await drainFinish(env, r1.id);
 
     const r2 = sqlite
       .prepare(

@@ -12,9 +12,8 @@ import type { AppEnv } from "../../env";
 import { accountAuditStmt } from "../../lib/audit";
 import { metaSyncLog, syncPlayerMeta } from "../../lib/clubMeta";
 import { fetchClubSquads, syncRosters } from "../../lib/clubRoster";
-import { afterRosterSync } from "../../lib/injuryTriggers";
+import { afterRosterSyncScan } from "../../lib/injury-scan-triggers";
 import { rebuildPlayerHistory, runHistoryBackfill } from "../../lib/playerHistory";
-import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
 
 const app = new Hono<AppEnv>();
 
@@ -88,9 +87,9 @@ app.post("/sync-rosters", async (c) => {
         );
       }
     }
-    // 履历重建后开放窗口已是最终值：先同步伤停归属并按球员重算缺阵行，
+    // 履历重建后开放窗口已是最终值：先同步伤停归属并入队 players 分片扫描，
     // 再跑历史回填（回填会跳过这批刚重建的人）。钩子内部吞异常，不影响同步响应。
-    await afterRosterSync(c.env.DB, touchedPlayerIds, { actorUserId: c.get("user")!.id });
+    await afterRosterSyncScan(c.env, touchedPlayerIds, { actorUserId: c.get("user")!.id });
     try {
       const r = await runHistoryBackfill(c.env, { skip: new Set(touchedPlayerIds) });
       console.log(
@@ -112,9 +111,8 @@ app.post("/sync-rosters", async (c) => {
       );
     }
 
-    // 名册是 toplists/stats 的输入（球员归属/姓名/号码）：同步落库后入队一次重建。
-    // best-effort：入队失败只记日志，同步响应照常 200。
-    await enqueueReadModelRebuildSafe(c.env, "rebuild=active&kinds=toplists,stats");
+    // 名册是 toplists/stats 的输入：读模型由 players 扫描的 terminal state 统一入队，
+    // 这里不再直接重建（否则内联重算尚未落库时会把旧归属写进读模型）。
   }
   return c.json({ ok: true, ...summary });
 });

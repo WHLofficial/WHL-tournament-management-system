@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { Link } from "react-router";
 import { MatchScore, computeAgg } from "../components/MatchScore";
 import { TeamLogo } from "../components/TeamLogo";
@@ -56,6 +56,317 @@ export const stageTitle: Record<StageDTO["kind"], string> = {
   group: "小组赛",
   qualifier: "资格赛",
 };
+
+// 终场已改为 202 后台结算：受理 ≠ 结算完成，积分榜/晋级/下一阶段可能还在跑。
+// 这里轮询阶段状态，页面只展示真实进度，不再谎报「积分榜已重算」。
+export type FinishJobDTO = {
+  stageId: number;
+  generation: number;
+  status: "pending" | "running" | "done" | "failed" | "conflict";
+  phase: string;
+  attempts?: number;
+  conflict?: string | null;
+  injuriesDeferred?: boolean;
+  readModelPending?: boolean;
+  lastError?: string | null;
+  updatedAt?: string;
+};
+
+export type FinishWatchState = {
+  matchId: number | null;
+  stageId: number;
+  job: FinishJobDTO | null;
+  timedOut: boolean;
+};
+
+const FINISH_POLL_MS = 2000;
+const FINISH_TIMEOUT_MS = 30 * 60 * 1000;
+// 完成后保留横幅 5s，让操作者看到结果再收起
+const FINISH_DONE_HOLD_MS = 5000;
+
+const FINISH_PHASE_LABEL: Record<string, string> = {
+  standings: "重算积分榜",
+  advance: "晋级/淘汰",
+  autofill: "自动填充下一阶段",
+  restat: "重算下游积分榜",
+  reports: "重建战报",
+  cron: "排入伤停/读模型后台任务",
+};
+
+export function phaseLabel(phase: string | null | undefined): string {
+  return (phase && FINISH_PHASE_LABEL[phase]) || "后台处理中";
+}
+
+// 409 结算写闸门：后端只给了错误码时也要给操作者一句人话
+export function finishErrorMessage(e: unknown): string {
+  if (e instanceof ApiError) {
+    const generic = `请求失败（${e.status}）`;
+    if (e.status === 409 && (e.code === "stage_settling" || e.message === generic)) {
+      return e.message && e.message !== generic
+        ? e.message
+        : "结算进行中，暂时不能修改赛程/报名";
+    }
+    return e.message;
+  }
+  return e instanceof Error ? e.message : "操作失败";
+}
+
+type FinishStatusResp = FinishJobDTO | { ok?: boolean; stageId: number; status: "none" };
+type FinishJobsResp = { ok: boolean; jobs: FinishJobDTO[] };
+type RetryResp = {
+  ok: boolean;
+  finish?: Pick<FinishJobDTO, "stageId" | "generation" | "status" | "phase">;
+  generation?: number;
+  status?: FinishJobDTO["status"];
+  phase?: string;
+};
+
+// 赛事级终场结算跟踪：202 受理后 start 立即轮询单场状态；刷新页面后从 finish-jobs
+// 恢复第一笔未完成任务（列表没有 matchId，此时按赛事级列表轮询，任务消失即完成）。
+export function useFinishWatch(tid: number, onDone: () => void) {
+  const [watch, setWatch] = useState<FinishWatchState | null>(null);
+  const [retryBusy, setRetryBusy] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const [injuriesRetried, setInjuriesRetried] = useState(false);
+  const watchRef = useRef<FinishWatchState | null>(null);
+  const seqRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
+  const doneTimerRef = useRef<number | null>(null);
+  const deadlineRef = useRef(0);
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
+  const pollRef = useRef<(token: number, matchId: number | null, stageId: number) => void>(
+    () => {},
+  );
+
+  const publish = useCallback((next: FinishWatchState | null) => {
+    watchRef.current = next;
+    setWatch(next);
+  }, []);
+  const clearTimer = useCallback(() => {
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+  const clearDoneTimer = useCallback(() => {
+    if (doneTimerRef.current) {
+      window.clearTimeout(doneTimerRef.current);
+      doneTimerRef.current = null;
+    }
+  }, []);
+
+  const finishDone = (token: number, current: FinishWatchState, job: FinishJobDTO) => {
+    publish({ ...current, job });
+    onDoneRef.current();
+    clearDoneTimer();
+    doneTimerRef.current = window.setTimeout(() => {
+      if (token === seqRef.current) publish(null);
+    }, FINISH_DONE_HOLD_MS);
+  };
+
+  const poll = async (token: number, matchId: number | null, stageId: number) => {
+    if (token !== seqRef.current) return;
+    if (Date.now() >= deadlineRef.current) {
+      const current = watchRef.current;
+      if (current) publish({ ...current, timedOut: true });
+      return;
+    }
+    let job: FinishJobDTO | null = null;
+    let vanished = false;
+    try {
+      if (matchId !== null) {
+        const b = await api<FinishStatusResp>(`/api/admin/matches/${matchId}/finish-status`);
+        if (token !== seqRef.current) return;
+        if (b.status === "none") {
+          publish(null);
+          return;
+        }
+        job = b;
+      } else {
+        const b = await api<FinishJobsResp>(`/api/admin/tournaments/${tid}/finish-jobs`);
+        if (token !== seqRef.current) return;
+        job = (b.jobs ?? []).find((j) => j.stageId === stageId) ?? null;
+        vanished = job === null;
+      }
+    } catch {
+      if (token !== seqRef.current) return;
+    }
+    const current = watchRef.current;
+    if (!current || token !== seqRef.current) return;
+    if (job) {
+      if (job.status === "done") {
+        finishDone(token, current, job);
+        return;
+      }
+      publish({ ...current, job });
+      if (job.status === "failed" || job.status === "conflict") return;
+    } else if (vanished) {
+      // 列表只含未完成任务：消失即已结束（完成或清理），按完成收尾并刷新
+      finishDone(token, current, {
+        ...(current.job ?? { stageId, generation: 0, status: "pending", phase: "done" }),
+        status: "done",
+        phase: "done",
+      });
+      return;
+    }
+    clearTimer();
+    timerRef.current = window.setTimeout(() => {
+      pollRef.current(token, matchId, stageId);
+    }, FINISH_POLL_MS);
+  };
+  pollRef.current = (token, matchId, stageId) => {
+    void poll(token, matchId, stageId);
+  };
+
+  const start = useCallback(
+    (matchId: number | null, stageId: number, seed?: FinishJobDTO) => {
+      seqRef.current += 1;
+      const token = seqRef.current;
+      clearTimer();
+      clearDoneTimer();
+      deadlineRef.current = Date.now() + FINISH_TIMEOUT_MS;
+      setRetryBusy(false);
+      setRetryError(null);
+      setInjuriesRetried(false);
+      publish({ matchId, stageId, job: seed ?? null, timedOut: false });
+      pollRef.current(token, matchId, stageId);
+    },
+    [publish, clearTimer, clearDoneTimer],
+  );
+
+  // 刷新页面后恢复未完成的结算横幅；已有跟踪（刚受理）时不被旧任务覆盖
+  useEffect(() => {
+    let alive = true;
+    // 本 tab 不随 detail 重挂：切换赛事时旧赛事的结算跟踪作废
+    if (watchRef.current) {
+      seqRef.current += 1;
+      clearTimer();
+      clearDoneTimer();
+      publish(null);
+    }
+    api<FinishJobsResp>(`/api/admin/tournaments/${tid}/finish-jobs`)
+      .then((b) => {
+        if (!alive || watchRef.current) return;
+        const job = (b.jobs ?? [])[0];
+        if (job) start(null, job.stageId, job);
+      })
+      .catch(() => {}); // 拉不到不影响报分
+    return () => {
+      alive = false;
+    };
+  }, [tid, start, publish, clearTimer, clearDoneTimer]);
+
+  useEffect(
+    () => () => {
+      seqRef.current += 1;
+      clearTimer();
+      clearDoneTimer();
+    },
+    [clearTimer, clearDoneTimer],
+  );
+
+  const retry = useCallback(async () => {
+    const current = watchRef.current;
+    if (!current) return;
+    setRetryBusy(true);
+    setRetryError(null);
+    try {
+      const b = await api<RetryResp>(`/api/admin/stages/${current.stageId}/finish-job/retry`, {
+        method: "POST",
+      });
+      const next = b.finish ?? {
+        stageId: current.stageId,
+        generation: b.generation ?? 0,
+        status: b.status ?? "pending",
+        phase: b.phase ?? "standings",
+      };
+      start(current.matchId, current.stageId, {
+        ...(current.job ?? { attempts: 0, injuriesDeferred: false }),
+        ...next,
+        status: "pending",
+      });
+    } catch (e) {
+      setRetryError(finishErrorMessage(e));
+    } finally {
+      setRetryBusy(false);
+    }
+  }, [start]);
+
+  const retryInjuries = useCallback(async () => {
+    const current = watchRef.current;
+    if (!current || injuriesRetried) return;
+    setRetryBusy(true);
+    setRetryError(null);
+    try {
+      await api(`/api/admin/stages/${current.stageId}/finish-job/retry-injuries`, {
+        method: "POST",
+      });
+      setInjuriesRetried(true);
+    } catch (e) {
+      setRetryError(finishErrorMessage(e));
+    } finally {
+      setRetryBusy(false);
+    }
+  }, [injuriesRetried]);
+
+  return { watch, start, retry, retryInjuries, retryBusy, retryError, injuriesRetried };
+}
+
+function FinishBanner({
+  watch,
+  retryBusy,
+  retryError,
+  injuriesRetried,
+  onRetry,
+  onRetryInjuries,
+}: {
+  watch: FinishWatchState;
+  retryBusy: boolean;
+  retryError: string | null;
+  injuriesRetried: boolean;
+  onRetry: () => void;
+  onRetryInjuries: () => void;
+}) {
+  const job = watch.job;
+  return (
+    <div className={`banner finish-banner fb-${job?.status ?? "pending"}`}>
+      {job?.status === "done" ? (
+        "结算完成"
+      ) : job?.status === "conflict" ? (
+        <>
+          结算冲突<span> · 需要人工处理：{job.lastError ?? "原因未知"}</span>
+        </>
+      ) : job?.status === "failed" ? (
+        <>结算失败：{job.lastError ?? "原因未知"}</>
+      ) : job ? (
+        <>
+          后台结算中：{phaseLabel(job.phase)}（第 {job.generation} 次）
+        </>
+      ) : (
+        "后台结算中：等待任务状态…"
+      )}
+      {job?.injuriesDeferred && <span> · 伤停补算已排队</span>}
+      {job?.injuriesDeferred && (
+        <button
+          className="btn btn-sm"
+          type="button"
+          disabled={retryBusy || injuriesRetried}
+          onClick={onRetryInjuries}
+        >
+          {injuriesRetried ? "伤停重算已排队" : "重算伤停"}
+        </button>
+      )}
+      {job?.status === "failed" && (
+        <button className="btn btn-sm" type="button" disabled={retryBusy} onClick={onRetry}>
+          {retryBusy ? "重试中…" : "重试"}
+        </button>
+      )}
+      {watch.timedOut && <span> · 已超过 30 分钟，仍在后台运行</span>}
+      {retryError && <span className="error-text"> · {retryError}</span>}
+    </div>
+  );
+}
 
 type RoundChipKey = { key: string; live: number; pending: number };
 
@@ -119,6 +430,12 @@ export default function MatchesTab({
   useEffect(() => {
     refetch();
   }, [refetch]);
+
+  // 终场后台结算：202 受理后跟踪阶段进度；结算完成/失败/冲突会刷新赛程与详情
+  const finishWatch = useFinishWatch(detail.tournament.id, () => {
+    void refetch();
+    void reload();
+  });
 
   // 停赛状态（纯派生）：打开事件面板才拉，事件增删后随 tick 重拉——进 tab 不再全量重放整届停赛
   const panelActive = openPanel !== null;
@@ -304,12 +621,24 @@ export default function MatchesTab({
       injuriesOf={injuriesOf}
       panelOpen={openPanel === m.id}
       togglePanel={() => setOpenPanel(openPanel === m.id ? null : m.id)}
+      finishJob={finishWatch.watch}
+      onAccepted={(finish) => finishWatch.start(m.id, finish.stageId, finish)}
     />
   );
 
   return (
     <div className="matches-tab">
       {message && <p className="banner">{message}</p>}
+      {finishWatch.watch && (
+        <FinishBanner
+          watch={finishWatch.watch}
+          retryBusy={finishWatch.retryBusy}
+          retryError={finishWatch.retryError}
+          injuriesRetried={finishWatch.injuriesRetried}
+          onRetry={() => void finishWatch.retry()}
+          onRetryInjuries={() => void finishWatch.retryInjuries()}
+        />
+      )}
       {roundChips.length === 0 && orphan.length === 0 && (
         <p className="muted card">还没有赛程。先到「编排」页生成比赛。</p>
       )}
@@ -384,6 +713,8 @@ function MatchRow({
   injuriesOf,
   panelOpen,
   togglePanel,
+  finishJob,
+  onAccepted,
 }: {
   match: MatchDTO;
   tid: number;
@@ -400,6 +731,8 @@ function MatchRow({
   injuriesOf: (entryId: number | null) => InjuryStatusDTO[];
   panelOpen: boolean;
   togglePanel: () => void;
+  finishJob: FinishWatchState | null;
+  onAccepted: (finish: FinishJobDTO) => void;
 }) {
   const bye = m.note === BYE_NOTE;
   const [lineupOpen, setLineupOpen] = useState(false);
@@ -430,6 +763,11 @@ function MatchRow({
         </span>
         <span className={`m-badge ms-${m.status}`}>{MATCH_STATUS[m.status]}</span>
         {m.walkoverSide && <span className="m-badge ms-wo">弃权</span>}
+        {finishJob?.matchId === m.id && (
+          <span className={`m-badge${finishJob.job?.status === "failed" ? " ms-wo" : ""}`}>
+            {finishJob.job?.status === "failed" ? "失败" : "结算中"}
+          </span>
+        )}
         {m.status === "pending" && (m.homeLineupSubmitted || m.awayLineupSubmitted) && (
           <span className="m-badge">
             阵容 {(m.homeLineupSubmitted ? 1 : 0) + (m.awayLineupSubmitted ? 1 : 0)}/2
@@ -461,6 +799,7 @@ function MatchRow({
           tick={tick}
           injuriesOf={injuriesOf}
           togglePanel={togglePanel}
+          onAccepted={onAccepted}
         />
       )}
       {lineupOpen && !bye && <LineupPanel matchId={m.id} />}
@@ -547,6 +886,7 @@ function MatchPanel({
   tick,
   injuriesOf,
   togglePanel,
+  onAccepted,
 }: {
   match: MatchDTO;
   tid: number;
@@ -561,6 +901,7 @@ function MatchPanel({
   tick: number;
   injuriesOf: (entryId: number | null) => InjuryStatusDTO[];
   togglePanel: () => void;
+  onAccepted: (finish: FinishJobDTO) => void;
 }) {
   const homeName = m.homeTeamName ?? "主队";
   const awayName = m.awayTeamName ?? "客队";
@@ -569,7 +910,7 @@ function MatchPanel({
 
   return (
     <div className="match-panel">
-      {m.status !== "live" && <ScoreForm match={m} busy={busy} act={act} onDone={togglePanel} />}
+      {m.status !== "live" && <ScoreForm match={m} busy={busy} act={act} onDone={togglePanel} onAccepted={onAccepted} />}
       {m.status === "live" && (
         <div className="event-quick">
           <button
@@ -641,7 +982,7 @@ function MatchPanel({
         </>
       )}
       {m.status === "live" && (
-        <ScoreForm match={m} busy={busy} act={act} onDone={togglePanel} live />
+        <ScoreForm match={m} busy={busy} act={act} onDone={togglePanel} onAccepted={onAccepted} live />
       )}
       {(m.status === "live" || m.status === "finished") && (
         <AuditPanel tid={tid} matchId={m.id} playerById={playerById} />
@@ -656,12 +997,14 @@ function ScoreForm({
   busy,
   act,
   onDone,
+  onAccepted,
   live = false,
 }: {
   match: MatchDTO;
   busy: boolean;
   act: Act;
   onDone: () => void;
+  onAccepted: (finish: FinishJobDTO) => void;
   live?: boolean;
 }) {
   const [sh, setSh] = useState(live ? "" : (m.scoreHome?.toString() ?? ""));
@@ -718,24 +1061,26 @@ function ScoreForm({
       // 淘汰赛双弃权必须指定晋级方（两回合对局晋级由总比分/点球决定，后端不收）
       const needWinner = m.stageKind === "elim" && m.leg == null && woSide === "both";
       if (needWinner && !woWinner) throw new Error("请先选择晋级方");
-      const b = await api<{ ok: boolean; regenerated?: boolean; rebuiltStageIds?: number[]; standingsPending?: boolean }>(
-        `/api/admin/matches/${m.id}/finish`,
-        {
-          method: "POST",
-          body: {
-            walkoverSide: woSide,
-            ...(woNote.trim() ? { walkoverNote: woNote.trim() } : {}),
-            ...(needWinner && woWinner
-              ? { winnerEntryId: woWinner === "home" ? m.homeEntryId : m.awayEntryId }
-              : {}),
+      try {
+        const b = await api<{ ok: boolean; accepted?: boolean; finish: FinishJobDTO }>(
+          `/api/admin/matches/${m.id}/finish`,
+          {
+            method: "POST",
+            body: {
+              walkoverSide: woSide,
+              ...(woNote.trim() ? { walkoverNote: woNote.trim() } : {}),
+              ...(needWinner && woWinner
+                ? { winnerEntryId: woWinner === "home" ? m.homeEntryId : m.awayEntryId }
+                : {}),
+            },
           },
-        },
-      );
-      onDone();
-      // 比分已落库但后续处理（榜重算/晋级/下一阶段生成）没跑完：如实说，别谎报成功
-      if (b.standingsPending) return "比分已记录，积分榜正在补算";
-      if (b.rebuiltStageIds?.length) return "下游阶段已按新名次重建";
-      return b.regenerated ? "下一阶段赛程已自动生成" : null;
+        );
+        // 202 只是受理：表单保持原值，结算进度交给页顶横幅，别关表单也别谎报完成
+        onAccepted(b.finish);
+        return null;
+      } catch (e) {
+        throw new Error(finishErrorMessage(e));
+      }
     }).then((msg) => setErr(msg));
   };
 
@@ -756,15 +1101,17 @@ function ScoreForm({
       if (sa !== "") body.scoreAway = Number(sa);
       if (ph !== "") body.penHome = Number(ph);
       if (pa !== "") body.penAway = Number(pa);
-      const b = await api<{ ok: boolean; regenerated?: boolean; rebuiltStageIds?: number[]; standingsPending?: boolean }>(
-        `/api/admin/matches/${m.id}/finish`,
-        { method: "POST", body },
-      );
-      onDone();
-      // 比分已落库但后续处理（榜重算/晋级/下一阶段生成）没跑完：如实说，别谎报成功
-      if (b.standingsPending) return "比分已记录，积分榜正在补算";
-      if (b.rebuiltStageIds?.length) return "下游阶段已按新名次重建";
-      return b.regenerated ? "下一阶段赛程已自动生成" : null;
+      try {
+        const b = await api<{ ok: boolean; accepted?: boolean; finish: FinishJobDTO }>(
+          `/api/admin/matches/${m.id}/finish`,
+          { method: "POST", body },
+        );
+        // 202 只是受理：表单保持原值，结算进度交给页顶横幅，别关表单也别谎报完成
+        onAccepted(b.finish);
+        return null;
+      } catch (e) {
+        throw new Error(finishErrorMessage(e));
+      }
     }).then((msg) => setErr(msg));
   };
 

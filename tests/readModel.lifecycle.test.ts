@@ -2,8 +2,8 @@
 //   1) 发布/回退/归档不再直调 DO 预热，只写一行 pending background_job；
 //   2) 回退 draft 与删除赛事必须先清该赛事的读模型行——清行失败就 500 且状态不动，
 //      不能留下「状态已变、读模型还是旧的」；
-//   3) 整点 cron 只入队 cron-hourly；JobRunnerDO 跑完 sync/sweep 后再入队一次 active 重建
-//      （*/5 档自举执行器并入队全局 feed 重建，构建本身在 JobRunnerDO 里跑）。
+//   3) 整点 cron 只入队 cron-hourly；JobRunnerDO 跑完 sync/sweep 后入队伤停 sweep 扫描，
+//      read-model 由 scan/chunk 的 terminal state 负责（*/5 档自举执行器并入队全局 feed 重建）。
 import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
@@ -179,9 +179,16 @@ describe("生命周期：发布/回退/删除", () => {
     expect(sqlGet(sqlite, "SELECT tournament_id FROM tournament_snapshot WHERE tournament_id = 8")).toEqual({
       tournament_id: 8,
     });
-    expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=all&tid=8", status: "pending" },
-    ]);
+    const queued = jobs(sqlite);
+    expect(queued).toHaveLength(1);
+    expect(queued[0].kind).toBe("injury-recalc");
+    expect(queued[0].status).toBe("pending");
+    expect(JSON.parse(queued[0].payload)).toMatchObject({
+      scope: "tournament",
+      trigger: "tournament_archive",
+      tournamentId: 8,
+      readModelQueries: ["rebuild=all&tid=8"],
+    });
     expect(waits).toEqual([]);
   });
 
@@ -264,17 +271,27 @@ describe("整点 cron 的读模型兜底", () => {
     ]);
   });
 
-  it("runHourlyCron 跑完 sync/sweep 后入队 active 重建（不直调 DO）", async () => {
+  it("runHourlyCron 入队伤停 sweep 扫描，不再直接入队 read-model", async () => {
     const { env, sqlite } = freshEnv();
     // 只让 enqueueReadModelRebuild 认为有 COMPUTE；runHourlyCron 本身不应碰这个绑定。
     env.COMPUTE = {} as never;
 
     await runHourlyCron(env as never);
 
-    expect(jobs(sqlite)).toContainEqual({
-      kind: "read-model",
-      payload: "rebuild=active&kinds=standings,toplists,stats",
-      status: "pending",
-    });
+    expect(jobs(sqlite)).toEqual([
+      {
+        kind: "injury-recalc",
+        payload: JSON.stringify({
+          phase: "scan",
+          scope: "sweep",
+          scopeKey: "hour",
+          generation: 0,
+          trigger: "cron",
+          actorUserId: null,
+          readModelQueries: ["rebuild=active&kinds=standings,toplists,stats"],
+        }),
+        status: "pending",
+      },
+    ]);
   });
 });

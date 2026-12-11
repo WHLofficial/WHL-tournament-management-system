@@ -33,7 +33,14 @@ import {
   runStageRebuildGuard,
 } from "../../lib/rebuild-guard";
 import { auditStmt } from "../../lib/audit";
-import { recalcInjuriesForTournament } from "../../lib/injuryTriggers";
+import {
+  entityKeysForTournament,
+  injuryIdsForEntities,
+  snapshotTournamentInjuries,
+  type EntityKey,
+} from "../../lib/injuryTriggers";
+import { freezeSeasonEndInjuries } from "../../lib/injuryLifecycle";
+import { enqueueTournamentInjuryScan } from "../../lib/injury-scan-triggers";
 import { buildStats } from "../../lib/topstats";
 import {
   getSuspensionConfig,
@@ -738,13 +745,29 @@ app.post("/:id/transition", async (c) => {
       ).bind(id, JSON.stringify(payload)),
       c.env.DB.prepare("UPDATE tournament SET status = 'archived' WHERE id = ? AND status = 'running'").bind(id),
     ]);
-    // 伤停触发（spec 2026-12-05 §9.1 #18）：赛事归档是可结案信号，重算该赛事球队的自动登记；
-    // 失败只记日志，不回滚归档（§9.4）。
-    await recalcInjuriesForTournament(c.env.DB, id, "tournament_archive", {
+    // 伤停触发（spec 2026-12-05 §9.1 #18）：归档会改 team.current_season_team_id / 冻结展示队，
+    // 所以先在冻结前解析 injuryIds，再冻结赛季末展示队（失败只记日志，不回滚归档），
+    // 最后入队 tournament scan；重建与 rebuild=all 都由 scan 收尾，请求内不内联重算。
+    let injuryIds: number[] = [];
+    let keys: EntityKey[] = [];
+    try {
+      ({ keys } = await entityKeysForTournament(c.env.DB, id));
+      injuryIds = await injuryIdsForEntities(c.env.DB, keys);
+    } catch (err) {
+      console.warn("injury archive snapshot failed（不阻断归档）", err);
+    }
+    try {
+      await freezeSeasonEndInjuries(c.env.DB, keys);
+    } catch (err) {
+      console.warn("injury_freeze_failed", err);
+    }
+    await enqueueTournamentInjuryScan(c.env, {
+      tournamentId: id,
+      trigger: "tournament_archive",
       actorUserId: c.get("user")?.id ?? null,
+      injuryIds,
+      readModelQueries: [`rebuild=all&tid=${id}`],
     });
-    // 归档后积分榜/榜单/统计都要按冻结的快照口径重建（伤病重算先落库，重建才能读到最终状态）
-    await enqueueReadModelRebuildSafe(c.env, `rebuild=all&tid=${id}`);
     return c.json({ ok: true });
   }
 
@@ -784,6 +807,9 @@ app.delete("/:id", async (c) => {
   if (t.status === "running" || t.status === "archived") {
     return c.json({ message: "进行中或已归档的赛事不能删除，只能归档保留" }, 409);
   }
+  // 删除前快照伤停 id：赛事/报名/场次删完后 scan 已解析不出实体，显式 ids 是最后的兜底。
+  // 快照失败只记日志，不能挡住删除。
+  const injuryIds = await snapshotTournamentInjuries(c.env.DB, id);
   // 读模型行必须在删赛事之前清：战报行靠 match 子查询定位，级联删完就找不到了。
   // 清行失败不删赛事——半删会留下孤儿读模型。
   try {
@@ -795,6 +821,14 @@ app.delete("/:id", async (c) => {
     );
   }
   await c.env.DB.prepare("DELETE FROM tournament WHERE id = ?").bind(id).run();
+  // 入队在删除之后：scan 现解析为空，只按快照 ids 收尾并重建 all（失败不影响已完成的删除）。
+  await enqueueTournamentInjuryScan(c.env, {
+    tournamentId: id,
+    trigger: "tournament_archive",
+    actorUserId: c.get("user")?.id ?? null,
+    injuryIds,
+    readModelQueries: [`rebuild=all&tid=${id}`],
+  });
   return c.json({ ok: true });
 });
 

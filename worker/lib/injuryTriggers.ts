@@ -2,7 +2,6 @@ import type { InjuryTrigger, RecalcOptions } from "../../shared/types";
 import {
   freezeSeasonEndInjuries,
   recalcInjuryLifecycle,
-  updateInjuryCurrentTeam,
 } from "./injuryLifecycle";
 
 /**
@@ -37,7 +36,8 @@ export interface TriggerRunResult {
 
 const MAX_INJURIES_PER_TRIGGER = 50;
 const DEFAULT_TRIGGER_BUDGET_MS = 1500;
-const MATCH_ID_CHUNK = 200;
+/** 每条查询带上限；id 走 json_each 一个参数，不受 D1 的 100 个绑定参数上限约束。 */
+const MATCH_IDS_PER_QUERY = 200;
 
 const EMPTY_RESULT: TriggerRunResult = {
   injuries: 0,
@@ -85,29 +85,28 @@ function keysOfRows(rows: MatchEntityRow[], unresolvedRef: { count: number }): E
   return keys;
 }
 
-async function entityKeysForMatchIds(
+export async function entityKeysForMatchIds(
   db: D1Database,
   matchIds: number[],
-  unresolvedRef: { count: number },
+  unresolvedRef: { count: number } = { count: 0 },
 ): Promise<EntityKey[]> {
   const ids = [...new Set(matchIds.filter((id) => Number.isFinite(id)))];
   const keys: EntityKey[] = [];
-  for (let i = 0; i < ids.length; i += MATCH_ID_CHUNK) {
-    const chunk = ids.slice(i, i + MATCH_ID_CHUNK);
-    const placeholders = chunk.map(() => "?").join(",");
+  for (let i = 0; i < ids.length; i += MATCH_IDS_PER_QUERY) {
+    const chunk = ids.slice(i, i + MATCH_IDS_PER_QUERY);
     const rows = await db
-      .prepare(matchEntitySql(`m.id IN (${placeholders})`))
-      .bind(...chunk)
+      .prepare(matchEntitySql("m.id IN (SELECT value FROM json_each(?))"))
+      .bind(JSON.stringify(chunk))
       .all<MatchEntityRow>();
     keys.push(...keysOfRows(rows.results ?? [], unresolvedRef));
   }
   return keys;
 }
 
-async function entityKeysForStage(
+export async function entityKeysForStage(
   db: D1Database,
   stageId: number,
-  unresolvedRef: { count: number },
+  unresolvedRef: { count: number } = { count: 0 },
 ): Promise<EntityKey[]> {
   const rows = await db
     .prepare(matchEntitySql("m.stage_id = ?"))
@@ -148,21 +147,26 @@ function dedupeKeys(keys: EntityKey[]): EntityKey[] {
   return out;
 }
 
-/** (teamId, seasonId) → 该赛季所有自动登记 id（§9.2 第 2 步）。 */
-async function injuryIdsForEntities(db: D1Database, keys: EntityKey[]): Promise<number[]> {
-  const ids = new Set<number>();
-  for (const key of keys) {
-    const rows = await db
-      .prepare(
-        `SELECT id FROM injury
-          WHERE auto_expand = 1 AND calendar_season_id = ?
-            AND (team_id = ? OR current_team_id = ?)`,
-      )
-      .bind(key.seasonId, key.teamId, key.teamId)
-      .all<{ id: number }>();
-    for (const row of rows.results ?? []) ids.add(row.id);
-  }
-  return [...ids];
+/**
+ * (teamId, seasonId) → 该赛季所有自动登记 id（§9.2 第 2 步）。
+ * 一次 json_each 展开全部实体键：cron 兜底最多 40 个键，逐键查询会吃掉单请求预算。
+ */
+export async function injuryIdsForEntities(db: D1Database, keys: EntityKey[]): Promise<number[]> {
+  if (keys.length === 0) return [];
+  const rows = await db
+    .prepare(
+      `SELECT DISTINCT i.id
+         FROM injury i
+         JOIN json_each(?) key
+        WHERE i.auto_expand = 1
+          AND i.calendar_season_id = CAST(json_extract(key.value, '$.seasonId') AS INTEGER)
+          AND (i.team_id = CAST(json_extract(key.value, '$.teamId') AS INTEGER)
+               OR i.current_team_id = CAST(json_extract(key.value, '$.teamId') AS INTEGER))
+        ORDER BY i.id`,
+    )
+    .bind(JSON.stringify(keys.map((key) => ({ teamId: key.teamId, seasonId: key.seasonId }))))
+    .all<{ id: number }>();
+  return (rows.results ?? []).map((row) => row.id);
 }
 
 async function runRecalc(
@@ -290,42 +294,57 @@ export async function recalcInjuriesForPlayers(
   }
 }
 
-export interface AfterRosterSyncOptions {
-  dryRun?: boolean;
-  actorUserId?: number | null;
-  budgetMs?: number;
-}
-
 /**
- * 名册同步后的伤停钩子（cron / 手动共用）：
- * 先把未冻结登记的 current_team_id 跟到开放窗口，再按球员重算自动登记。
- * 伤停是派生数据，这里任何异常都只记日志，绝不让同步返回失败。
- */
-export async function afterRosterSync(
-  db: D1Database,
-  touchedPlayerIds: number[],
-  opts: AfterRosterSyncOptions = {},
-): Promise<void> {
-  if (opts.dryRun === true) return;
-  const playerIds = [...new Set(touchedPlayerIds.filter((id) => Number.isInteger(id)))];
-  if (playerIds.length === 0) return;
-  try {
-    await updateInjuryCurrentTeam(db, playerIds, { reason: "roster_sync" });
-    await recalcInjuriesForPlayers(db, playerIds, "player_transfer", {
-      actorUserId: opts.actorUserId ?? null,
-      budgetMs: opts.budgetMs,
-    });
-  } catch (err) {
-    console.warn("injury_transfer_recalc_failed", {
-      players: playerIds.length,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
-}
-
-/**
- * 按赛事重算（赛事归档，§9.1 #18）：赛季优先取 round_window.tournament_id，
+ * 赛事内的 (team, season) 实体：赛季优先取 round_window.tournament_id，
  * 没有再退到 stage_round_window 的映射；球队从 entry 取——即使还没有 match 行也能找到登记。
+ */
+export async function entityKeysForTournament(
+  db: D1Database,
+  tournamentId: number,
+): Promise<{ keys: EntityKey[]; hasSeason: boolean }> {
+  let seasonIds = (
+    await db
+      .prepare("SELECT DISTINCT season_id FROM round_window WHERE tournament_id = ?")
+      .bind(tournamentId)
+      .all<{ season_id: number | null }>()
+  ).results
+    ?.map((r) => r.season_id)
+    .filter((id): id is number => id != null) ?? [];
+  if (seasonIds.length === 0) {
+    seasonIds =
+      (
+        await db
+          .prepare(
+            `SELECT DISTINCT rw.season_id AS season_id
+               FROM stage s
+               JOIN stage_round_window srw ON srw.stage_id = s.id
+               JOIN round_window rw ON rw.id = srw.window_id
+              WHERE s.tournament_id = ?`,
+          )
+          .bind(tournamentId)
+          .all<{ season_id: number | null }>()
+      ).results
+        ?.map((r) => r.season_id)
+        .filter((id): id is number => id != null) ?? [];
+  }
+  if (seasonIds.length === 0) return { keys: [], hasSeason: false };
+  const teamIds =
+    (
+      await db
+        .prepare("SELECT DISTINCT team_id FROM entry WHERE tournament_id = ?")
+        .bind(tournamentId)
+        .all<{ team_id: number }>()
+    ).results?.map((r) => r.team_id) ?? [];
+  return {
+    keys: dedupeKeys(
+      teamIds.flatMap((teamId) => seasonIds.map((seasonId) => ({ teamId, seasonId }))),
+    ),
+    hasSeason: true,
+  };
+}
+
+/**
+ * 按赛事重算（赛事归档，§9.1 #18）。
  */
 export async function recalcInjuriesForTournament(
   db: D1Database,
@@ -334,45 +353,11 @@ export async function recalcInjuriesForTournament(
   opts: RecalcOptions = {},
 ): Promise<TriggerRunResult> {
   try {
-    let seasonIds = (
-      await db
-        .prepare("SELECT DISTINCT season_id FROM round_window WHERE tournament_id = ?")
-        .bind(tournamentId)
-        .all<{ season_id: number | null }>()
-    ).results
-      ?.map((r) => r.season_id)
-      .filter((id): id is number => id != null) ?? [];
-    if (seasonIds.length === 0) {
-      seasonIds =
-        (
-          await db
-            .prepare(
-              `SELECT DISTINCT rw.season_id AS season_id
-                 FROM stage s
-                 JOIN stage_round_window srw ON srw.stage_id = s.id
-                 JOIN round_window rw ON rw.id = srw.window_id
-                WHERE s.tournament_id = ?`,
-            )
-            .bind(tournamentId)
-            .all<{ season_id: number | null }>()
-        ).results
-          ?.map((r) => r.season_id)
-          .filter((id): id is number => id != null) ?? [];
-    }
-    if (seasonIds.length === 0) {
+    const { keys, hasSeason } = await entityKeysForTournament(db, tournamentId);
+    if (!hasSeason) {
       console.warn(`[injury] trigger=${trigger} tournament=${tournamentId} 解析不出赛季，跳过（cron 兜底）`);
       return { ...EMPTY_RESULT, unresolved: 1 };
     }
-    const teamIds =
-      (
-        await db
-          .prepare("SELECT DISTINCT team_id FROM entry WHERE tournament_id = ?")
-          .bind(tournamentId)
-          .all<{ team_id: number }>()
-      ).results?.map((r) => r.team_id) ?? [];
-    const keys = dedupeKeys(
-      teamIds.flatMap((teamId) => seasonIds.map((seasonId) => ({ teamId, seasonId }))),
-    );
     // 归档是赛季关闭的信号：先冻结展示队快照，再重算（冻结失败不阻断归档重算）。
     try {
       await freezeSeasonEndInjuries(db, keys);
@@ -384,6 +369,23 @@ export async function recalcInjuriesForTournament(
   } catch (err) {
     console.error(`[injury] trigger=${trigger} tournament=${tournamentId} 失败（不阻断）`, err);
     return { ...EMPTY_RESULT };
+  }
+}
+
+/**
+ * 删除/归档前的伤停快照（T6b2）：只解析 id，不重算。
+ * 失败返回空数组——快照是派生数据，不能挡住赛事删除。
+ */
+export async function snapshotTournamentInjuries(
+  db: D1Database,
+  tournamentId: number,
+): Promise<number[]> {
+  try {
+    const { keys } = await entityKeysForTournament(db, tournamentId);
+    return await injuryIdsForEntities(db, keys);
+  } catch (err) {
+    console.warn(`[injury] snapshot tournament=${tournamentId} 失败（不阻断删除/归档）`, err);
+    return [];
   }
 }
 
