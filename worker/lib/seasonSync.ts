@@ -3,7 +3,7 @@
 //
 // 幂等是可重跑的前提：每小时 cron 可能连续失败/重试，任何一步重复执行都不能新增赛季、
 // 改绑已归属其他赛季的赛事，或覆盖人工设置过的 weeks。绑定异常只记进 issues，不回滚赛季。
-import type { CompetitionType, SeasonStatus } from "../../shared/types";
+import { isCompetitionType, type CompetitionType, type SeasonStatus } from "../../shared/types";
 
 export type ClubSeasonStatus = SeasonStatus;
 export type ClubSeasonSummary = { season: number; status: ClubSeasonStatus };
@@ -25,20 +25,8 @@ const FETCH_TIMEOUT_MS = 10_000;
 /** 没有历史 Tour 赛季可参照时的新赛季周数（与 0031 迁移的存量口径一致） */
 const DEFAULT_WEEKS = 31;
 
-const COMPETITION_TYPES: readonly CompetitionType[] = [
-  "league_premier",
-  "league_second",
-  "champions_cup",
-  "super_cup",
-  "qualifying",
-];
-
 function isSeasonStatus(v: unknown): v is SeasonStatus {
   return v === "preparing" || v === "running" || v === "settled";
-}
-
-function isCompetitionType(v: unknown): v is CompetitionType {
-  return typeof v === "string" && (COMPETITION_TYPES as readonly string[]).includes(v);
 }
 
 /**

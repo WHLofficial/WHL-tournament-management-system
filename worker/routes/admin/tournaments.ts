@@ -451,18 +451,52 @@ app.post("/:id/rebuild-standings", async (c) => {
 
 app.patch("/:id", async (c) => {
   const id = Number(c.req.param("id"));
-  const body = await c.req
-    .json<{
-      name?: string;
-      description?: string;
-      config_json?: Record<string, unknown>;
-      tiebreakers?: unknown;
-      rankZones?: unknown;
-      seasonId?: unknown;
-      competitionType?: unknown;
-    }>()
-    .catch(() => null);
-  if (body?.name !== undefined) {
+  const raw = await c.req.json<unknown>().catch(() => null);
+  // JSON 基本类型（数字/字符串/null/数组）也能解析成功，但属性访问语义不对：统一按坏请求拒绝
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return c.json({ message: "请求体不合法" }, 400);
+  }
+  const body = raw as {
+    name?: string;
+    description?: string;
+    config_json?: Record<string, unknown>;
+    tiebreakers?: unknown;
+    rankZones?: unknown;
+    seasonId?: unknown;
+    competitionType?: unknown;
+  };
+  const exists = await c.env.DB.prepare("SELECT id FROM tournament WHERE id = ?")
+    .bind(id)
+    .first();
+  if (!exists) return c.json({ message: "赛事不存在" }, 404);
+
+  // 赛季归属先校验、后落库：任何一项不合法都不能留下 name/description 等半截修改
+  let seasonIdValue: number | null | undefined;
+  let competitionTypeValue: CompetitionType | null | undefined;
+  if (Object.hasOwn(body, "seasonId")) {
+    const v = body.seasonId;
+    if (v === null) {
+      seasonIdValue = null;
+    } else {
+      if (typeof v !== "number" || !Number.isInteger(v) || v <= 0) {
+        return c.json({ message: "所属赛季不合法" }, 400);
+      }
+      const season = await c.env.DB.prepare("SELECT id FROM season WHERE id = ?")
+        .bind(v)
+        .first();
+      if (!season) return c.json({ message: "赛季不存在" }, 400);
+      seasonIdValue = v;
+    }
+  }
+  if (Object.hasOwn(body, "competitionType")) {
+    const v = body.competitionType;
+    if (v !== null && !isCompetitionType(v)) {
+      return c.json({ message: "赛事类型不合法" }, 400);
+    }
+    competitionTypeValue = v;
+  }
+
+  if (body.name !== undefined) {
     const name = body.name.trim();
     if (!name || name.length > 64) {
       return c.json({ message: "赛事名不能为空，且不超过 64 字" }, 400);
@@ -472,20 +506,20 @@ app.patch("/:id", async (c) => {
       .run();
     // 读模型 body 不嵌赛事名：改名对 standings/toplists/stats 都不是输入，无需重建
   }
-  if (body?.description !== undefined) {
+  if (body.description !== undefined) {
     await c.env.DB.prepare(
       "UPDATE tournament SET description = ? WHERE id = ?"
     )
       .bind(body.description.trim() || null, id)
       .run();
   }
-  if (body?.config_json !== undefined) {
+  if (body.config_json !== undefined) {
     const sync = await syncStageConfigs(c.env, id, body.config_json);
     if (sync !== true) return c.json({ message: sync }, 400);
   }
   // 同分规则：只动 tournament.config_json.tiebreakers，不经 syncStageConfigs——
   // 它影响排名口径而非赛制，开赛后也允许改
-  if (body?.tiebreakers !== undefined) {
+  if (body.tiebreakers !== undefined) {
     const chain = normalizeTiebreakers(body.tiebreakers);
     const row = await c.env.DB.prepare(
       "SELECT config_json FROM tournament WHERE id = ?"
@@ -510,7 +544,7 @@ app.patch("/:id", async (c) => {
   }
   // 排名段标记：只动 tournament.config_json.rankZones / rankZoneStyle，不经 syncStageConfigs——
   // 纯展示配置，开赛后也允许改
-  if (body?.rankZones !== undefined) {
+  if (body.rankZones !== undefined) {
     const zones = validateRankZoneSettings(body.rankZones);
     if (typeof zones === "string") return c.json({ message: zones }, 400);
     const scopeErr = await checkRankZoneScope(c.env, id, zones.zones);
@@ -537,48 +571,25 @@ app.patch("/:id", async (c) => {
       await enqueueReadModelRebuildSafe(c.env, `rebuild=standings&tid=${id}`);
     }
   }
-  // 赛季归属：只更新提交的列；seasonId=null 允许解绑，类型校验口径同创建
-  const hasSeasonField = body !== null && "seasonId" in body;
-  const hasTypeField = body !== null && "competitionType" in body;
-  if (hasSeasonField || hasTypeField) {
-    const exists = await c.env.DB.prepare("SELECT id FROM tournament WHERE id = ?")
-      .bind(id)
-      .first();
-    if (!exists) return c.json({ message: "赛事不存在" }, 404);
-    const stmts: D1PreparedStatement[] = [];
-    if (hasSeasonField) {
-      const raw = body.seasonId;
-      if (raw === null) {
-        stmts.push(
-          c.env.DB.prepare("UPDATE tournament SET season_id = NULL WHERE id = ?").bind(id)
-        );
-      } else {
-        if (typeof raw !== "number" || !Number.isInteger(raw) || raw <= 0) {
-          return c.json({ message: "所属赛季不合法" }, 400);
-        }
-        const season = await c.env.DB.prepare("SELECT id FROM season WHERE id = ?")
-          .bind(raw)
-          .first();
-        if (!season) return c.json({ message: "赛季不存在" }, 400);
-        stmts.push(
-          c.env.DB.prepare("UPDATE tournament SET season_id = ? WHERE id = ?").bind(raw, id)
-        );
-      }
-    }
-    if (hasTypeField) {
-      const raw = body.competitionType;
-      if (raw !== null && !isCompetitionType(raw)) {
-        return c.json({ message: "赛事类型不合法" }, 400);
-      }
-      stmts.push(
-        c.env.DB.prepare("UPDATE tournament SET competition_type = ? WHERE id = ?").bind(
-          raw,
-          id
-        )
-      );
-    }
-    if (stmts.length > 0) await c.env.DB.batch(stmts);
+  // 已校验的赛季归属统一落库；null 表示解绑
+  const metadataStmts: D1PreparedStatement[] = [];
+  if (seasonIdValue !== undefined) {
+    metadataStmts.push(
+      c.env.DB.prepare("UPDATE tournament SET season_id = ? WHERE id = ?").bind(
+        seasonIdValue,
+        id
+      )
+    );
   }
+  if (competitionTypeValue !== undefined) {
+    metadataStmts.push(
+      c.env.DB.prepare("UPDATE tournament SET competition_type = ? WHERE id = ?").bind(
+        competitionTypeValue,
+        id
+      )
+    );
+  }
+  if (metadataStmts.length > 0) await c.env.DB.batch(metadataStmts);
   return c.json({ ok: true });
 });
 
