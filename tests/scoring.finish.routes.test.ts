@@ -1,9 +1,10 @@
 // 终场收敛点：worker/routes/admin/scoring.ts 的 POST /:id/start 与 POST /:id/finish。
 // 全站比分只有这一个写入口（pending 快速报分 / live 确认终场 / finished 改判 / 弃权判负），
-// 且它同时是积分重算与淘汰晋级的触发器，所以这里钉三层一致性：
+// 终场写入与 finish_job 入队同一批提交后立即 202，积分重算/晋级/伤停由 JobRunnerDO 后台跑。
+// 这里钉三层一致性：
 //   1) 入参校验（轮空、对阵未定、改判必须给完整比分、平局点球、双弃权指定晋级方）
-//   2) 落库结果（比分/点球/winner/walkover_side/note/finished_at）
-//   3) 派生结果（standing 重建、下游对阵回填）与失败时的一致性（晋级冲突 409 回滚终场）
+//   2) 落库结果（比分/点球/winner/walkover_side/note/finished_at + finish_job/trigger）
+//   3) 请求不做的派生写（不写 standing、不排读模型），重算细节见 finish.phases.test.ts
 import { describe, it, expect, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
@@ -24,16 +25,28 @@ type MatchState = {
   finished_at: string | null;
 };
 
-type StandState = {
-  played: number;
-  won: number;
-  drawn: number;
-  lost: number;
-  pts: number;
-  gf: number;
-  ga: number;
-  pen_won: number;
-  pen_lost: number;
+type FinishJobState = {
+  stage_id: number;
+  tournament_id: number;
+  generation: number;
+  status: string;
+  phase: string;
+  cursor_json: string | null;
+  attempts: number;
+  last_match_id: number | null;
+  last_round: number | null;
+  last_actor_user_id: number | null;
+  last_origin: string | null;
+  injury_ids_json: string | null;
+  last_error: string | null;
+  last_query_count: number | null;
+  last_elapsed_ms: number | null;
+  injuries_deferred: number;
+  read_model_pending: number;
+  injury_recover_attempts: number;
+  cron_enqueued_at: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
 // 赛事 7：循环赛阶段 70（含一场轮空、一场对阵未定）+ 淘汰赛阶段 72（两场首轮 + 决赛壳场）
@@ -114,8 +127,21 @@ const start = (env: Env, matchId: number) => post(env, `/api/admin/matches/${mat
 
 const matchOf = (sqlite: DatabaseSync, id: number) =>
   sqlGet<MatchState>(sqlite, "SELECT * FROM match WHERE id = ?", id)!;
-const standingOf = (sqlite: DatabaseSync, stageId: number, entryId: number) =>
-  sqlGet<StandState>(sqlite, "SELECT * FROM standing WHERE stage_id = ? AND entry_id = ?", stageId, entryId);
+const jobOf = (sqlite: DatabaseSync, stageId: number) =>
+  sqlGet<FinishJobState>(sqlite, "SELECT * FROM finish_job WHERE stage_id = ?", stageId);
+const finishTriggers = (sqlite: DatabaseSync, status = "pending") =>
+  sqlAll<{ payload: string }>(
+    sqlite,
+    "SELECT payload FROM background_job WHERE kind = 'finish' AND status = ? ORDER BY id",
+    status
+  ).map((row) => row.payload);
+const finishJobMatches = (sqlite: DatabaseSync, stageId: number, generation: number) =>
+  sqlAll<{ match_id: number }>(
+    sqlite,
+    "SELECT match_id FROM finish_job_match WHERE stage_id = ? AND generation = ? ORDER BY match_id",
+    stageId,
+    generation
+  ).map((row) => row.match_id);
 const lastAudit = (sqlite: DatabaseSync, matchId: number) =>
   sqlGet<{ action: string; detail_json: string }>(
     sqlite,
@@ -164,11 +190,15 @@ describe("scoring 开赛（start）", () => {
 });
 
 describe("scoring 报分（finish）", () => {
-  it("pending 快速报分：比分落库 + winner 判定 + match_finish 审计 + 积分榜重建", async () => {
+  it("pending 快速报分 → 202 受理：终场落库、生成 finish_job 与唯一 trigger，不再同步重建积分榜", async () => {
     const { env, sqlite } = freshEnv();
     const res = await finish(env, 800, { scoreHome: 2, scoreAway: 1 });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, winner: 500, regenerated: false });
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({
+      ok: true,
+      accepted: true,
+      finish: { stageId: 70, generation: 1, status: "pending", phase: "standings", winner: 500 },
+    });
 
     const m = matchOf(sqlite, 800);
     expect(m.status).toBe("finished");
@@ -178,10 +208,32 @@ describe("scoring 报分（finish）", () => {
     expect(m.finished_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/); // 秒级以下带毫秒的 UTC
     expect(lastAudit(sqlite, 800)?.action).toBe("match_finish");
 
-    // 同一 batch 内全量重建该阶段积分榜：未参赛的 502/503 也要有 0 行
-    expect(sqlAll(sqlite, "SELECT entry_id FROM standing WHERE stage_id = 70").length).toBe(4);
-    expect(standingOf(sqlite, 70, 500)).toMatchObject({ played: 1, won: 1, pts: 3, gf: 2, ga: 1 });
-    expect(standingOf(sqlite, 70, 501)).toMatchObject({ played: 1, lost: 1, pts: 0, gf: 1, ga: 2 });
+    expect(jobOf(sqlite, 70)).toMatchObject({
+      generation: 1,
+      status: "pending",
+      phase: "standings",
+      tournament_id: 7,
+      cursor_json: null,
+      attempts: 0,
+      last_match_id: 800,
+      last_round: 1,
+      last_actor_user_id: 1,
+      last_origin: "http://localhost",
+      injury_ids_json: null,
+      last_error: null,
+      last_query_count: null,
+      last_elapsed_ms: null,
+      injuries_deferred: 0,
+      read_model_pending: 1,
+      injury_recover_attempts: 0,
+      cron_enqueued_at: null,
+    });
+    expect(finishJobMatches(sqlite, 70, 1)).toEqual([800]);
+    expect(finishTriggers(sqlite)).toEqual(["70:1:standings"]);
+
+    // 请求只排队：积分榜与读模型都不在请求路径写
+    expect(sqlAll(sqlite, "SELECT id FROM standing WHERE stage_id = 70")).toHaveLength(0);
+    expect(sqlAll(sqlite, "SELECT id FROM background_job WHERE kind = 'read-model'")).toHaveLength(0);
   });
 
   it("终场成功后 purge 公开缓存（配 token 时）", async () => {
@@ -197,7 +249,7 @@ describe("scoring 报分（finish）", () => {
         800,
         { scoreHome: 2, scoreAway: 1 },
       );
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(202);
       expect(calls).toHaveLength(1);
       expect(calls[0].url).toContain("/zones/zone-1/purge_cache");
       expect(
@@ -211,28 +263,6 @@ describe("scoring 报分（finish）", () => {
     }
   });
 
-  it("终场成功后入队读模型重建（有 COMPUTE 时），不直接调用 DO", async () => {
-    const { env, sqlite } = freshEnv();
-    const idFromName = vi.fn();
-    env.COMPUTE = { idFromName } as never;
-    const res = await app.request(
-      "/api/admin/matches/800/finish",
-      {
-        method: "POST",
-        headers: { Cookie: "whl_session=tok-admin", "Content-Type": "application/json" },
-        body: JSON.stringify({ scoreHome: 2, scoreAway: 1 }),
-      },
-      env,
-    );
-    expect(res.status).toBe(200);
-    expect(idFromName).not.toHaveBeenCalled();
-    const queued = sqlAll<{ payload: string }>(
-      sqlite,
-      "SELECT payload FROM background_job WHERE kind = 'read-model' AND status = 'pending'",
-    );
-    expect(queued.map((r) => r.payload)).toEqual(["rebuild=all&tid=7&mid=800"]);
-  });
-
   it("live 场不传比分 → 取事件累计，乌龙球记对方", async () => {
     const { env, sqlite } = freshEnv();
     await start(env, 800);
@@ -244,9 +274,13 @@ describe("scoring 报分（finish）", () => {
     ev.run(800, 501, "pen_goal", 30);
 
     const res = await finish(env, 800, {});
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(202);
     // 主队 1 球 + 客队乌龙 1 球 = 2；客队点球 1 球 = 1
-    expect(await res.json()).toEqual({ ok: true, winner: 500, regenerated: false });
+    expect(await res.json()).toEqual({
+      ok: true,
+      accepted: true,
+      finish: { stageId: 70, generation: 1, status: "pending", phase: "standings", winner: 500 },
+    });
     expect(matchOf(sqlite, 800)).toMatchObject({ score_home: 2, score_away: 1 });
   });
 
@@ -258,15 +292,20 @@ describe("scoring 报分（finish）", () => {
     expect((await res.json()).message).toBe("改判请传入完整终场比分");
   });
 
-  it("改判翻转胜负并重建积分榜，审计记 match_rescore", async () => {
+  it("改判翻转胜负：generation+1、旧 trigger 作废，只排队不写积分榜", async () => {
     const { env, sqlite } = freshEnv();
     await finish(env, 800, { scoreHome: 2, scoreAway: 1 });
     const res = await finish(env, 800, { scoreHome: 0, scoreAway: 2 });
-    expect(res.status).toBe(200);
-    expect((await res.json()).winner).toBe(501);
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({
+      ok: true,
+      accepted: true,
+      finish: { stageId: 70, generation: 2, status: "pending", phase: "standings", winner: 501 },
+    });
     expect(lastAudit(sqlite, 800)?.action).toBe("match_rescore");
-    expect(standingOf(sqlite, 70, 500)).toMatchObject({ won: 0, lost: 1, pts: 0, gf: 0, ga: 2 });
-    expect(standingOf(sqlite, 70, 501)).toMatchObject({ won: 1, lost: 0, pts: 3, gf: 2, ga: 0 });
+    expect(finishTriggers(sqlite)).toEqual(["70:2:standings"]);
+    expect(finishTriggers(sqlite, "done")).toEqual(["70:1:standings"]);
+    expect(sqlAll(sqlite, "SELECT id FROM standing WHERE stage_id = 70")).toHaveLength(0);
   });
 
   it("轮空场不能报分", async () => {
@@ -288,8 +327,12 @@ describe("scoring 报分（finish）", () => {
   it("弃权（主队）：比分记 0:3、winner 判给客队、note 默认「主队弃权」", async () => {
     const { env, sqlite } = freshEnv();
     const res = await finish(env, 800, { walkoverSide: "home" });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, winner: 501, regenerated: false });
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({
+      ok: true,
+      accepted: true,
+      finish: { stageId: 70, generation: 1, status: "pending", phase: "standings", winner: 501 },
+    });
     expect(matchOf(sqlite, 800)).toMatchObject({
       score_home: 0,
       score_away: 3,
@@ -298,14 +341,16 @@ describe("scoring 报分（finish）", () => {
       note: "主队弃权",
     });
     expect(lastAudit(sqlite, 800)?.action).toBe("match_walkover");
-    expect(standingOf(sqlite, 70, 500)).toMatchObject({ lost: 1, pts: 0 });
-    expect(standingOf(sqlite, 70, 501)).toMatchObject({ won: 1, pts: 3 });
+    // 弃权也只排队，等后台 standings phase 重算
+    expect(finishTriggers(sqlite)).toEqual(["70:1:standings"]);
+    expect(sqlAll(sqlite, "SELECT id FROM standing WHERE stage_id = 70")).toHaveLength(0);
   });
 
   it("弃权（客队）：比分记 3:0、winner 判给主队、note 默认「客队弃权」", async () => {
     const { env, sqlite } = freshEnv();
     const res = await finish(env, 800, { walkoverSide: "away" });
-    expect((await res.json()).winner).toBe(500);
+    expect(res.status).toBe(202);
+    expect((await res.json()).finish.winner).toBe(500);
     expect(matchOf(sqlite, 800)).toMatchObject({
       score_home: 3,
       score_away: 0,
@@ -314,25 +359,17 @@ describe("scoring 报分（finish）", () => {
     });
   });
 
-  it("弃权（双方）：0:0、双方各记一负、进失球不计", async () => {
+  it("弃权（双方）：0:0、winner 为空、note 默认「双方弃权」", async () => {
     const { env, sqlite } = freshEnv();
     const res = await finish(env, 800, { walkoverSide: "both" });
-    expect((await res.json()).winner).toBe(null);
+    expect(res.status).toBe(202);
+    expect((await res.json()).finish.winner).toBe(null);
     expect(matchOf(sqlite, 800)).toMatchObject({
       score_home: 0,
       score_away: 0,
       walkover_side: "both",
       note: "双方弃权",
     });
-    for (const entryId of [500, 501]) {
-      expect(standingOf(sqlite, 70, entryId)).toMatchObject({
-        played: 1,
-        lost: 1,
-        pts: 0,
-        gf: 0,
-        ga: 0,
-      });
-    }
   });
 
   it("弃权备注：trim 后取用、最多 60 字", async () => {
@@ -354,13 +391,14 @@ describe("scoring 报分（finish）", () => {
     const { env, sqlite } = freshEnv();
     await finish(env, 800, { walkoverSide: "both" });
     const res = await finish(env, 800, { scoreHome: 2, scoreAway: 0 });
-    expect(res.status).toBe(200);
-    expect((await res.json()).winner).toBe(500);
+    expect(res.status).toBe(202);
+    expect((await res.json()).finish).toMatchObject({ generation: 2, winner: 500 });
     expect(lastAudit(sqlite, 800)?.action).toBe("match_rescore");
     const m = matchOf(sqlite, 800);
     expect(m.walkover_side).toBe("");
     expect(m.note).toBe(null);
-    expect(standingOf(sqlite, 70, 500)).toMatchObject({ won: 1, pts: 3, gf: 2 });
+    expect(finishTriggers(sqlite)).toEqual(["70:2:standings"]);
+    expect(sqlAll(sqlite, "SELECT id FROM standing WHERE stage_id = 70")).toHaveLength(0);
   });
 
   it("淘汰赛平局必须录点球比分才能定晋级", async () => {
@@ -377,11 +415,11 @@ describe("scoring 报分（finish）", () => {
     expect((await res.json()).message).toBe("点球比分不能相同");
   });
 
-  it("淘汰赛点球决胜：winner 判给点球胜方", async () => {
+  it("淘汰赛点球决胜：winner 判给点球胜方，只排队不写积分榜", async () => {
     const { env, sqlite } = freshEnv();
     const res = await finish(env, 810, { scoreHome: 1, scoreAway: 1, penHome: 5, penAway: 4 });
-    expect(res.status).toBe(200);
-    expect((await res.json()).winner).toBe(500);
+    expect(res.status).toBe(202);
+    expect((await res.json()).finish).toMatchObject({ stageId: 72, winner: 500 });
     expect(matchOf(sqlite, 810)).toMatchObject({
       score_home: 1,
       score_away: 1,
@@ -389,8 +427,8 @@ describe("scoring 报分（finish）", () => {
       pen_away: 4,
       winner_entry_id: 500,
     });
-    // 淘汰阶段不产出积分榜
-    expect(sqlAll(sqlite, "SELECT id FROM standing WHERE stage_id = 72").length).toBe(0);
+    // 请求不产出积分榜（淘汰阶段本来就没有榜，后台 phase 再判断）
+    expect(sqlAll(sqlite, "SELECT id FROM standing WHERE stage_id = 72")).toHaveLength(0);
   });
 
   it("淘汰赛双方弃权必须指定晋级方", async () => {
@@ -401,212 +439,9 @@ describe("scoring 报分（finish）", () => {
     expect(matchOf(sqlite, 810).status).toBe("pending");
 
     const ok = await finish(env, 810, { walkoverSide: "both", winnerEntryId: 501 });
-    expect(ok.status).toBe(200);
-    expect((await ok.json()).winner).toBe(501);
+    expect(ok.status).toBe(202);
+    expect((await ok.json()).finish.winner).toBe(501);
     expect(matchOf(sqlite, 810)).toMatchObject({ winner_entry_id: 501, walkover_side: "both" });
-  });
-
-  it("晋级器回填下游对阵：两场首轮都决出后决赛才落位", async () => {
-    const { env, sqlite } = freshEnv();
-    await finish(env, 810, { scoreHome: 1, scoreAway: 0 });
-    expect(matchOf(sqlite, 812).home_entry_id).toBe(null); // 另一场未决出 → 不回填
-
-    const res = await finish(env, 811, { scoreHome: 0, scoreAway: 2 });
-    expect(res.status).toBe(200);
-    const final = matchOf(sqlite, 812);
-    expect([final.home_entry_id, final.away_entry_id]).toEqual([500, 503]);
-    expect(final.status).toBe("pending");
-  });
-
-  it("下游场次已开打且需换人 → 409，且终场写入回滚、审计不落", async () => {
-    const { env, sqlite } = freshEnv();
-    // 决赛已开打（status=live），且场上是「错误」的晋级方
-    sqlite.prepare("DELETE FROM match WHERE stage_id = 72").run();
-    const m = sqlite.prepare(
-      `INSERT INTO match (id, stage_id, round, slot, leg, home_entry_id, away_entry_id, status, winner_entry_id, note, walkover_side)
-       VALUES (?, 72, ?, ?, NULL, ?, ?, ?, ?, ?, '')`
-    );
-    m.run(820, 1, 1, 500, 501, "pending", null, null);
-    // 虚拟位场：away 为空 + winner 预填，晋级器据此判定该 slot 已决出
-    m.run(821, 1, 2, 502, null, "pending", 502, null);
-    m.run(822, 2, 1, 503, 502, "live", null, null);
-
-    const res = await finish(env, 820, { scoreHome: 1, scoreAway: 0 });
-    expect(res.status).toBe(409);
-    expect((await res.json()).message).toBe("后续场次已开打，晋级对阵无法更新");
-
-    // 终场写入必须回滚：残留一场 finished 会让积分/晋级漂在错误状态
-    expect(matchOf(sqlite, 820)).toMatchObject({
-      status: "pending",
-      score_home: null,
-      score_away: null,
-      winner_entry_id: null,
-    });
-    expect(matchOf(sqlite, 822)).toMatchObject({ home_entry_id: 503, away_entry_id: 502, status: "live" });
-    expect(sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM audit_log")!.n).toBe(0);
-    // 缺陷 D2 已修：回滚逐列复原，含 finished_at —— 比赛回到「从未完赛」的干净状态
-    expect(matchOf(sqlite, 820).finished_at).toBeNull();
-  });
-
-  it("改判冲突回滚：finished_at 恢复改动前的旧时间戳", async () => {
-    const { env, sqlite } = freshEnv();
-    // 820 已完赛（曾有终场时间戳），822 已开打且场上与晋级方（500）不同
-    sqlite.prepare("DELETE FROM match WHERE stage_id = 72").run();
-    const m = sqlite.prepare(
-      `INSERT INTO match (id, stage_id, round, slot, leg, home_entry_id, away_entry_id, status,
-                          winner_entry_id, note, walkover_side, score_home, score_away, finished_at)
-       VALUES (?, 72, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    m.run(820, 1, 1, 500, 501, "finished", 500, null, "", 2, 0, "2026-01-01T00:00:00.000Z");
-    m.run(821, 1, 2, 502, null, "pending", 502, null, "", null, null, null);
-    m.run(822, 2, 1, 503, 502, "live", null, null, "", null, null, null);
-
-    const res = await finish(env, 820, { scoreHome: 1, scoreAway: 0 });
-    expect(res.status).toBe(409);
-
-    // 改判失败 = 从未发生过这次改判：比分/状态/时间戳全部回到写前状态
-    expect(matchOf(sqlite, 820)).toMatchObject({
-      status: "finished",
-      score_home: 2,
-      score_away: 0,
-      winner_entry_id: 500,
-      finished_at: "2026-01-01T00:00:00.000Z",
-    });
-  });
-
-  it("阶段收官自动生成下一阶段首轮：取人读的是重算后的最新积分榜", async () => {
-    const { env, sqlite } = freshEnv();
-    // 循环赛阶段只留 4 场（不做完整单循环，代码只校验「全部完赛」）
-    sqlite.prepare("DELETE FROM match WHERE stage_id IN (70, 72)").run();
-    // 淘汰赛不再自动生成；把下一阶段设为循环赛，继续覆盖「回填取人必须读重算后的积分榜」这条路径
-    sqlite
-      .prepare("UPDATE stage SET kind = 'round_robin', config_json = ? WHERE id = 72")
-      .run('{"loops":1,"source":{"take":2}}');
-    const m = sqlite.prepare(
-      `INSERT INTO match (id, stage_id, round, slot, leg, home_entry_id, away_entry_id, status, winner_entry_id, note, walkover_side)
-       VALUES (?, 70, ?, ?, NULL, ?, ?, 'pending', NULL, NULL, '')`
-    );
-    m.run(800, 1, 1, 500, 501);
-    m.run(801, 1, 2, 500, 503);
-    m.run(802, 2, 1, 502, 501);
-    m.run(803, 2, 2, 502, 503);
-
-    const first = await finish(env, 800, { scoreHome: 1, scoreAway: 0 });
-    expect((await first.json()).regenerated).toBe(false); // 阶段未收官 → 不生成
-    await finish(env, 801, { scoreHome: 1, scoreAway: 0 });
-    await finish(env, 802, { scoreHome: 0, scoreAway: 1 }); // 501 胜
-    // 此刻 standing 表：500 = 6 分，501 = 3 分（净胜 0），502/503 各 0 分 → 第 2 名 = 501
-    expect(standingOf(sqlite, 70, 500)).toMatchObject({ pts: 6 });
-    expect(standingOf(sqlite, 70, 501)).toMatchObject({ pts: 3, gf: 1, ga: 1 });
-
-    const last = await finish(env, 803, { scoreHome: 0, scoreAway: 3 }); // 503 胜
-    expect((await last.json()).regenerated).toBe(true);
-
-    // 真实名次应为 500(6分) → 503(3分, 净胜+2) → 501(3分, 净胜0)：第 2 名是 503
-    const fresh = await app.request(
-      "/api/admin/tournaments/7/standings",
-      { headers: { Cookie: "whl_session=tok-admin" } },
-      env
-    );
-    const board = (await fresh.json()) as {
-      standings: { stageId: number; groups: { rows: { entryId: number; rank: number }[] }[] }[];
-    };
-    const rows = board.standings.find((s) => s.stageId === 70)!.groups[0].rows;
-    expect(rows.map((r) => r.entryId)).toEqual([500, 503, 501, 502]);
-    expect(rows.find((r) => r.entryId === 503)!.rank).toBe(2);
-
-    const created = sqlAll<{ home_entry_id: number | null; away_entry_id: number | null }>(
-      sqlite,
-      "SELECT home_entry_id, away_entry_id FROM match WHERE stage_id = 72"
-    );
-    expect(created.length).toBe(1);
-    // 回填取人必须发生在积分重算落库之后：末轮 503 3:0 反超 501 的净胜球，
-    // 第 2 名是 503 —— 若读到重算前的旧快照会把 501 写进对阵（缺陷 D1）。
-    // 循环赛目标池子会被 shuffle，故只钉取到的集合。
-    expect([created[0].home_entry_id, created[0].away_entry_id].sort((a, b) => a! - b!)).toEqual([500, 503]);
-  });
-
-  it("阶段收官但末轮不改变取人区间名次：回填结果不受重算时序影响", async () => {
-    const { env, sqlite } = freshEnv();
-    sqlite.prepare("DELETE FROM match WHERE stage_id IN (70, 72)").run();
-    // 淘汰赛不再自动生成；把下一阶段设为循环赛，继续覆盖「回填取人必须读重算后的积分榜」这条路径
-    sqlite
-      .prepare("UPDATE stage SET kind = 'round_robin', config_json = ? WHERE id = 72")
-      .run('{"loops":1,"source":{"take":2}}');
-    const m = sqlite.prepare(
-      `INSERT INTO match (id, stage_id, round, slot, leg, home_entry_id, away_entry_id, status, winner_entry_id, note, walkover_side)
-       VALUES (?, 70, ?, ?, NULL, ?, ?, 'pending', NULL, NULL, '')`
-    );
-    m.run(800, 1, 1, 500, 501);
-    m.run(801, 1, 2, 500, 503);
-    m.run(802, 2, 1, 502, 501);
-    m.run(803, 2, 2, 502, 503);
-
-    await finish(env, 800, { scoreHome: 1, scoreAway: 0 });
-    await finish(env, 801, { scoreHome: 1, scoreAway: 0 });
-    await finish(env, 802, { scoreHome: 0, scoreAway: 1 }); // 501 胜 → 501 稳居第 2
-    // 收官场打平：501 仍第 2（500=6 分 → 501=3 分 → 502/503 各 1 分）
-    const last = await finish(env, 803, { scoreHome: 0, scoreAway: 0 });
-    expect((await last.json()).regenerated).toBe(true);
-
-    const created = sqlAll<{ home_entry_id: number | null; away_entry_id: number | null }>(
-      sqlite,
-      "SELECT home_entry_id, away_entry_id FROM match WHERE stage_id = 72"
-    );
-    expect(created.length).toBe(1);
-    expect([created[0].home_entry_id, created[0].away_entry_id].sort((a, b) => a! - b!)).toEqual([500, 501]);
-  });
-
-  it("收官生成后改判改变名次：返回 rebuiltStageIds 并写 stage_autofill_rebuild 审计", async () => {
-    const { env, sqlite } = freshEnv();
-    sqlite.prepare("DELETE FROM match WHERE stage_id IN (70, 72)").run();
-    sqlite
-      .prepare("UPDATE stage SET kind = 'round_robin', config_json = ? WHERE id = 72")
-      .run('{"loops":1,"source":{"take":2}}');
-    const m = sqlite.prepare(
-      `INSERT INTO match (id, stage_id, round, slot, leg, home_entry_id, away_entry_id, status, winner_entry_id, note, walkover_side)
-       VALUES (?, 70, ?, ?, NULL, ?, ?, 'pending', NULL, NULL, '')`
-    );
-    m.run(800, 1, 1, 500, 501);
-    m.run(801, 1, 2, 500, 503);
-    m.run(802, 2, 1, 502, 501);
-    m.run(803, 2, 2, 502, 503);
-
-    await finish(env, 800, { scoreHome: 1, scoreAway: 0 });
-    await finish(env, 801, { scoreHome: 1, scoreAway: 0 });
-    await finish(env, 802, { scoreHome: 0, scoreAway: 1 }); // 501 胜
-    // 803 收官 → 第 2 名是 503，自动生成 72 的首轮
-    const generated = await finish(env, 803, { scoreHome: 0, scoreAway: 3 });
-    const generatedBody = (await generated.json()) as { regenerated?: boolean; rebuiltStageIds?: number[] };
-    expect(generatedBody.regenerated).toBe(true);
-    // 首次生成不是重建：字段缺席，现有精确 body 断言不受影响
-    expect(generatedBody.rebuiltStageIds).toBeUndefined();
-
-    // 改判 801：503 两球胜 500 → 名次变成 503 / 501 / 500 / 502，
-    // 下游 72 只有 pending 且未排期的场次 → 按新名册清空重建
-    const res = await finish(env, 801, { scoreHome: 0, scoreAway: 2 });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
-      ok: true,
-      winner: 503,
-      regenerated: true,
-      rebuiltStageIds: [72],
-    });
-    const created = sqlAll<{ home_entry_id: number | null; away_entry_id: number | null }>(
-      sqlite,
-      "SELECT home_entry_id, away_entry_id FROM match WHERE stage_id = 72"
-    );
-    expect(created.length).toBe(1);
-    expect([created[0].home_entry_id, created[0].away_entry_id].sort((a, b) => a! - b!)).toEqual([501, 503]);
-
-    // 审计与 DELETE + INSERT 同批提交：target 是触发重建的终场场次，detail 带阶段 id
-    const audits = sqlAll<{ action: string; target_id: number; detail_json: string }>(
-      sqlite,
-      "SELECT action, target_id, detail_json FROM audit_log WHERE action = 'stage_autofill_rebuild'"
-    );
-    expect(audits).toHaveLength(1);
-    expect(audits[0].target_id).toBe(801);
-    expect(JSON.parse(audits[0].detail_json)).toEqual({ stageIds: [72] });
   });
 });
 

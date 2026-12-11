@@ -29,6 +29,7 @@ import announcementsRoutes from "./admin/announcements";
 import injuriesRoutes from "./admin/injuries";
 import proxyGrantsRoutes from "./admin/proxyGrants";
 import rostersRoutes from "./admin/rosters";
+import finishJobsRoutes from "./admin/finish-jobs";
 import kickoffRoutes from "./admin/kickoff";
 import kickoffSeasonRoutes from "./admin/kickoffSeason";
 
@@ -40,6 +41,10 @@ app.use("*", requirePermission("tour.match.manage"));
 app.use("*", requirePwChanged);
 // v5.9.0：只有转发 auth /api/admin/* 的端点需要管理员 access token；
 // 本地赛事/赛程端点不依赖它，避免把 auth 会话变成整个管理台的单点条件。
+
+// 终场结算状态/重试：绝对路径（/matches/:id/finish-status、/stages/...、/tournaments/...），
+// 必须先于 teams/tournaments 挂载，避免被更宽的挂载前缀抢先匹配。
+app.route("/", finishJobsRoutes);
 
 app.route("/teams", teamsRoutes);
 app.route("/tournaments", tournamentsRoutes);
