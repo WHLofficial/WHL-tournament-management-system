@@ -220,6 +220,16 @@ describe("0047 finish_job_guard 组合外键", () => {
     expect(() => insertJobMatch(sqlite, 70, 1, 801)).toThrow(/FOREIGN KEY constraint failed/i);
   });
 
+  it("finish_job_match 主键拒绝同阶段同代重复 match", () => {
+    const { sqlite } = createTestDb();
+    seed(sqlite);
+    insertJob(sqlite, 70);
+    insertJobMatch(sqlite, 70, 1, 800);
+
+    expect(() => insertJobMatch(sqlite, 70, 1, 800)).toThrow(/UNIQUE constraint failed/i);
+    expect(count(sqlite, "SELECT COUNT(*) AS n FROM finish_job_match WHERE stage_id = 70")).toBe(1);
+  });
+
   it("删除 finish_job 级联清掉 guard 与 finish_job_match", () => {
     const { sqlite } = createTestDb();
     seed(sqlite);
@@ -227,6 +237,10 @@ describe("0047 finish_job_guard 组合外键", () => {
     insertGuard(sqlite, 70, 1);
     insertJobMatch(sqlite, 70, 1, 800);
     insertJobMatch(sqlite, 70, 1, 801);
+
+    // 正控：先确认子行确实落库，否则删除后的 0 无法证明级联发生过
+    expect(count(sqlite, "SELECT COUNT(*) AS n FROM finish_job_guard WHERE stage_id = 70")).toBe(1);
+    expect(count(sqlite, "SELECT COUNT(*) AS n FROM finish_job_match WHERE stage_id = 70")).toBe(2);
 
     sqlite.prepare("DELETE FROM finish_job WHERE stage_id = 70").run();
 
@@ -240,10 +254,31 @@ describe("0047 finish_job_guard 组合外键", () => {
     insertJob(sqlite, 71);
     insertGuard(sqlite, 71, 1);
 
+    // 正控：先确认父行与 guard 已落库
+    expect(count(sqlite, "SELECT COUNT(*) AS n FROM finish_job WHERE stage_id = 71")).toBe(1);
+    expect(count(sqlite, "SELECT COUNT(*) AS n FROM finish_job_guard WHERE stage_id = 71")).toBe(1);
+
     sqlite.prepare("DELETE FROM stage WHERE id = 71").run();
 
     expect(count(sqlite, "SELECT COUNT(*) AS n FROM finish_job WHERE stage_id = 71")).toBe(0);
     expect(count(sqlite, "SELECT COUNT(*) AS n FROM finish_job_guard WHERE stage_id = 71")).toBe(0);
+  });
+
+  it("删除 match 级联清掉对应的 finish_job_match 行", () => {
+    const { sqlite } = createTestDb();
+    seed(sqlite);
+    insertJob(sqlite, 70);
+    insertJobMatch(sqlite, 70, 1, 800);
+    insertJobMatch(sqlite, 70, 1, 801);
+
+    // 正控：两行都已落库
+    expect(count(sqlite, "SELECT COUNT(*) AS n FROM finish_job_match WHERE stage_id = 70")).toBe(2);
+
+    sqlite.prepare("DELETE FROM match WHERE id = 800").run();
+
+    expect(count(sqlite, "SELECT COUNT(*) AS n FROM finish_job_match WHERE match_id = 800")).toBe(0);
+    // 未被删除的 match 不受影响
+    expect(count(sqlite, "SELECT COUNT(*) AS n FROM finish_job_match WHERE match_id = 801")).toBe(1);
   });
 });
 
@@ -275,7 +310,7 @@ describe("0048 injury_recalc_scope 表口径", () => {
     ]);
   });
 
-  it("最小插入取到设计默认值", () => {
+  it("最小插入取到设计默认值，trigger/actor_user_id 显式写入原样保留", () => {
     const { sqlite } = createTestDb();
     sqlite
       .prepare(
@@ -306,6 +341,18 @@ describe("0048 injury_recalc_scope 表口径", () => {
       read_model_queries_json: "[]",
       read_model_enqueued: 0,
     });
+
+    // "trigger" 是 SQL 关键字：显式写入的非默认值必须原样保留，不能被默认值吞掉。
+    sqlite
+      .prepare(
+        "INSERT INTO injury_recalc_scope (scope, scope_key, ids_json, \"trigger\", actor_user_id, created_at, updated_at) VALUES ('tournament', '70:9', '[]', 'finish', 42, ?, ?)",
+      )
+      .run(ISO, ISO);
+    const explicit = sqlGet<{ trigger: string; actor_user_id: number }>(
+      sqlite,
+      "SELECT \"trigger\", actor_user_id FROM injury_recalc_scope WHERE scope = 'tournament' AND scope_key = '70:9'",
+    );
+    expect(explicit).toMatchObject({ trigger: "finish", actor_user_id: 42 });
   });
 
   it("UNIQUE(scope,scope_key,generation) 允许同 scope 的不同代", () => {

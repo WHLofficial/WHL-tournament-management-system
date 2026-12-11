@@ -12,8 +12,7 @@ CREATE TABLE IF NOT EXISTS injury_recalc_scope (
   ids_json      TEXT NOT NULL,
   cursor        INTEGER NOT NULL DEFAULT 0,
   chunk_size    INTEGER NOT NULL DEFAULT 2,
-  status        TEXT NOT NULL DEFAULT 'pending'
-                CHECK (status IN ('pending','running','done','failed')),
+  status        TEXT NOT NULL DEFAULT 'pending',
   attempts      INTEGER NOT NULL DEFAULT 0,
   failed_count  INTEGER NOT NULL DEFAULT 0,
   skipped_count INTEGER NOT NULL DEFAULT 0,
