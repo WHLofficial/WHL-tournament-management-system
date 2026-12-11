@@ -8482,6 +8482,7 @@ button.injury-kpi-action:hover {
 .season-status-state.is-running { background: #e7f3ea; border-color: #a5cfb2; color: #1c6b3a; }
 .season-status-state.is-settled { background: #eeece6; border-color: #cfccc2; color: #5c5c5c; }
 .season-status-sync { font-size: 12px; color: var(--muted); }
+.season-status-empty { font-size: 13px; color: var(--muted); }
 .season-status-readonly { font-size: 12px; color: var(--hard); }
 .season-status-error { flex-basis: 100%; margin: 0; color: var(--hard); font-size: 12px; line-height: 1.5; }
 .season-status-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -8493,6 +8494,12 @@ button.injury-kpi-action:hover {
   font-size: 12px;
 }
 
+.calendar-editor-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 48;
+  background: rgba(8, 32, 20, 0.38);
+}
 .calendar-editor {
   position: fixed;
   top: 0;

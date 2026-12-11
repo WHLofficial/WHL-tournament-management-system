@@ -110,14 +110,22 @@ export function SeasonSchedulePage() {
   // 状态条 + 赛历编辑器：赛季列表随页面加载，窗口只在编辑器打开时拉（见 useSeasonAdmin）
   const admin = useSeasonAdmin(seasonId);
   const [calendarEditorOpen, setCalendarEditorOpen] = useState(false);
+  const [editorDirty, setEditorDirty] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const settled = admin.current?.status === "settled";
 
   // 切赛季：关掉旧赛季的编辑器与同步错误，避免把 S9 的抽屉留在 S10 上
   useEffect(() => {
     setCalendarEditorOpen(false);
+    setEditorDirty(false);
     setSyncError(null);
   }, [seasonId]);
+
+  // 编辑器有未保存行内改动时，切赛季 / 打开规则 / 卸载前统一拦一道
+  const confirmLeaveEditor = (): boolean => {
+    if (!calendarEditorOpen || !editorDirty) return true;
+    return window.confirm("赛历有未保存修改，确定离开？");
+  };
 
   const onSync = () => {
     setSyncError(null);
@@ -126,7 +134,13 @@ export function SeasonSchedulePage() {
       .then(async (result) => {
         const issueNote = result.issues.length > 0 ? `；${result.issues.length} 条提示` : "";
         setMsg(seasonSyncSummary(result) + issueNote);
-        await refresh();
+        try {
+          await refresh();
+        } catch {
+          setMsg((prev) => `${prev ?? "已同步"}；总览刷新失败，请手动重试`);
+        }
+        // 同步可能改赛季状态/赛季号：编辑器开着就顺手重拉窗口，避免拿旧状态继续编辑
+        if (calendarEditorOpen) await admin.loadWindows();
       })
       .catch((e) => setSyncError(e instanceof Error ? e.message : "同步失败"));
   };
@@ -333,6 +347,8 @@ export function SeasonSchedulePage() {
             onClick={() => {
               setMsg(null);
               clearRuleImpact();
+              if (!confirmLeaveEditor()) return;
+              setEditorDirty(false);
               setCalendarEditorOpen(false);
               setRulesOpen(true);
             }}
@@ -365,17 +381,19 @@ export function SeasonSchedulePage() {
         </div>
       </header>
 
-      {/* 工作台状态条：赛季生命周期 / 最后同步 / 切换赛季 / 立即同步；列表拉失败时整条隐藏 */}
-      {admin.seasons.length > 0 && (
-        <SeasonStatusBar
-          current={admin.current}
-          seasons={admin.seasons}
-          onSelect={(id) => navigate(`/admin/seasons/${id}/schedule`)}
-          onSync={onSync}
-          syncing={admin.syncing}
-          error={syncError}
-        />
-      )}
+      {/* 工作台状态条：赛季生命周期 / 最后同步 / 切换赛季 / 立即同步；没有赛季时也给同步入口 */}
+      <SeasonStatusBar
+        current={admin.current}
+        seasons={admin.seasons}
+        onSelect={(id) => {
+          if (!confirmLeaveEditor()) return;
+          setEditorDirty(false);
+          navigate(`/admin/seasons/${id}/schedule`);
+        }}
+        onSync={onSync}
+        syncing={admin.syncing}
+        error={syncError}
+      />
 
       {msg && <p className="muted">{msg}</p>}
 
@@ -523,7 +541,11 @@ export function SeasonSchedulePage() {
           seasons={admin.seasons}
           loading={admin.windowsLoading}
           error={admin.windowsError}
-          onClose={() => setCalendarEditorOpen(false)}
+          onClose={() => {
+            setCalendarEditorOpen(false);
+            setEditorDirty(false);
+          }}
+          onDirtyChange={setEditorDirty}
           onSaved={async () => {
             await admin.loadWindows();
             await refresh();

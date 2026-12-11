@@ -2,7 +2,7 @@
 // 表格按赛事分组；行内编辑只发改动字段（PATCH），锁定/已有排期的行禁止改删并说明原因。
 // 三种批量入口：从上一赛季复制（按赛事类型映射）、按轮次范围批量生成、逐条新增。
 // 窗口键（赛事/stream/轮次/回合）创建后不可变：要改键只能删了重建，所以行内不提供这些输入。
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CompetitionType, SeasonStatus, TournamentDTO } from "../../../shared/types";
 import { api } from "../../api";
 import {
@@ -32,6 +32,8 @@ export type CalendarEditorProps = {
   onClose: () => void;
   /** 写操作成功后由页面重拉窗口与总览（编辑器不自己缓存服务端数据） */
   onSaved: () => void | Promise<void>;
+  /** 行内草稿是否偏离原始行；页面据此在切赛季/规则/离开前拦一道 */
+  onDirtyChange?: (dirty: boolean) => void;
 };
 
 type RowDraft = { week: string; dayStart: string; dayEnd: string };
@@ -89,22 +91,11 @@ function roundError(round: number): string | null {
   return Number.isInteger(round) && round >= 0 ? null : "轮次要是不小于 0 的整数";
 }
 
-/** 赛事类型缺失时按名称兜底（与后端按 competition_type 映射不同，这里只用于本地预览） */
-export function competitionTypeOfName(name: string): CompetitionType | null {
-  if (name.includes("顶级联赛")) return "league_premier";
-  if (name.includes("次级")) return "league_second";
-  if (name.includes("冠军杯")) return "champions_cup";
-  if (name.includes("超级杯")) return "super_cup";
-  if (name.includes("资格")) return "qualifying";
-  return null;
-}
-
+/** 只认库里的 competition_type 枚举：后端克隆严格按类型映射，前端预览不按名称猜 */
 const KNOWN_COMPETITION_TYPES = Object.keys(COMPETITION_TYPE_TEXT) as CompetitionType[];
 
-/** 老赛事可能没有 competition_type（或类型值不在枚举里），先信类型、再退回名称 */
-function normalizedCompetitionType(type: string | null | undefined, name: string): CompetitionType | null {
-  if (type && (KNOWN_COMPETITION_TYPES as string[]).includes(type)) return type as CompetitionType;
-  return competitionTypeOfName(name);
+function knownCompetitionType(type: string | null | undefined): CompetitionType | null {
+  return type && (KNOWN_COMPETITION_TYPES as string[]).includes(type) ? (type as CompetitionType) : null;
 }
 
 export function windowRoundLabel(w: Pick<SeasonWindowDto, "stream" | "round" | "leg">): string {
@@ -121,6 +112,7 @@ export function CalendarEditor({
   error: loadError,
   onClose,
   onSaved,
+  onDirtyChange,
 }: CalendarEditorProps) {
   const [tournaments, setTournaments] = useState<TournamentDTO[]>([]);
   const [tournamentsError, setTournamentsError] = useState<string | null>(null);
@@ -135,8 +127,18 @@ export function CalendarEditor({
   const [cloneFromId, setCloneFromId] = useState("");
   const [cloneSource, setCloneSource] = useState<SeasonWindowsDto | null>(null);
   const [cloneLoading, setCloneLoading] = useState(false);
+  const drawerRef = useRef<HTMLElement | null>(null);
 
   const settled = season.status === "settled";
+
+  // 改回原值不算 dirty：只在草稿真的偏离服务端行时才拦确认 / 上报页面。
+  // 放在 requestClose 之前：Esc / 遮罩 / 关闭按钮都读它。
+  const dirty = rows.some((group) =>
+    group.windows.some((w) => {
+      const d = drafts[w.id];
+      return Boolean(d) && (d.week !== String(w.week) || d.dayStart !== String(w.dayStart) || d.dayEnd !== String(w.dayEnd));
+    }),
+  );
 
   const loadTournaments = () => {
     setTournamentsError(null);
@@ -167,14 +169,49 @@ export function CalendarEditor({
     return prev;
   }, [seasons, season.id]);
 
-  const sourceTypes = useMemo(() => {
-    const list: CompetitionType[] = [];
-    for (const group of cloneSource?.tournaments ?? []) {
-      const type = normalizedCompetitionType(group.competitionType, group.tournamentName);
-      if (type && !list.includes(type)) list.push(type);
+  // 克隆预览严格镜像后端 planWindowClone：类型只认 competition_type，目标赛事取同类型里
+  // id 最小的一个（后端 ORDER BY id，不是最新创建）；类型为空/未知一律算 missing，不按名称猜。
+  const clonePreview = useMemo(() => {
+    const targets = new Map<CompetitionType, TournamentDTO>();
+    for (const t of seasonTournaments) {
+      const type = knownCompetitionType(t.competitionType);
+      if (!type) continue;
+      const found = targets.get(type);
+      if (!found || t.id < found.id) targets.set(type, t);
     }
-    return list;
-  }, [cloneSource]);
+    const existing = new Set<string>();
+    for (const group of rows) {
+      for (const w of group.windows) existing.add(`${group.tournamentId}|${w.stream}|${w.round}|${w.leg ?? 0}`);
+    }
+    const entries: { key: string; type: CompetitionType | null; target: TournamentDTO | null }[] = [];
+    const seen = new Set<string>();
+    let copyCount = 0;
+    let skipCount = 0;
+    let outOfRange = 0;
+    for (const group of cloneSource?.tournaments ?? []) {
+      const type = knownCompetitionType(group.competitionType);
+      const key = type ?? `untyped:${group.tournamentId}`;
+      const target = type ? (targets.get(type) ?? null) : null;
+      if (!seen.has(key)) {
+        seen.add(key);
+        entries.push({ key, type, target });
+      }
+      if (!target) continue;
+      for (const w of group.windows) {
+        if (w.week > season.weeks) {
+          outOfRange += 1;
+          continue;
+        }
+        const windowKey = `${target.id}|${w.stream}|${w.round}|${w.leg ?? 0}`;
+        if (existing.has(windowKey)) skipCount += 1;
+        else {
+          existing.add(windowKey);
+          copyCount += 1;
+        }
+      }
+    }
+    return { entries, copyCount, skipCount, outOfRange };
+  }, [cloneSource, seasonTournaments, rows, season.weeks]);
 
   const genRoundFrom = Number(gen.roundFrom);
   const genRoundTo = Number(gen.roundTo);
@@ -182,6 +219,20 @@ export function CalendarEditor({
     Number.isInteger(genRoundFrom) && Number.isInteger(genRoundTo) && genRoundTo >= genRoundFrom
       ? genRoundTo - genRoundFrom + 1
       : 0;
+  const genStartWeek = Number(gen.startWeek);
+  const genWeekStep = Number(gen.weekStep);
+  const genLastWeek =
+    genCount > 0 &&
+    Number.isInteger(genStartWeek) &&
+    genStartWeek >= 1 &&
+    Number.isInteger(genWeekStep) &&
+    genWeekStep >= 1
+      ? genStartWeek + (genCount - 1) * genWeekStep
+      : null;
+  const genWeekError =
+    genLastWeek !== null && genLastWeek > season.weeks
+      ? `最后一条落在第 ${genLastWeek} 周，超出本赛季 ${season.weeks} 周`
+      : null;
 
   const resetPanels = () => {
     setPanel(null);
@@ -190,9 +241,30 @@ export function CalendarEditor({
   };
 
   const requestClose = () => {
-    if (Object.keys(drafts).length > 0 && !window.confirm("有未保存的窗口改动，确定关闭？")) return;
+    if (dirty && !window.confirm("有未保存的窗口改动，确定关闭？")) return;
     onClose();
   };
+
+  // 上报 dirty：页面据此在切赛季 / 打开规则 / 卸载前拦一道
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  // 浏览器关页/刷新也要提示（SPA 内的路由切换由页面守）
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [dirty]);
+
+  // 抽屉打开时把焦点拉进来（basic focus target）；背景此时已被遮罩挡住
+  useEffect(() => {
+    drawerRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -214,6 +286,15 @@ export function CalendarEditor({
       setBusy(false);
     }
   }
+
+  // 后端已写入成功时，刷新失败不能反噬成「保存失败」：保留成功提示，追加一句刷新警告
+  const refreshAfterWrite = async () => {
+    try {
+      await onSaved();
+    } catch {
+      setNotice((prev) => `${prev ?? "操作成功"}；列表刷新失败，请手动刷新`);
+    }
+  };
 
   const draftOf = (w: SeasonWindowDto): RowDraft =>
     drafts[w.id] ?? { week: String(w.week), dayStart: String(w.dayStart), dayEnd: String(w.dayEnd) };
@@ -261,7 +342,7 @@ export function CalendarEditor({
         return next;
       });
       setNotice("已保存");
-      await onSaved();
+      await refreshAfterWrite();
     } catch (e) {
       setError(e instanceof Error ? e.message : "保存窗口失败");
     } finally {
@@ -277,7 +358,7 @@ export function CalendarEditor({
     try {
       await api(`/api/admin/seasons/${season.id}/windows/${w.id}`, { method: "DELETE" });
       setNotice("已删除");
-      await onSaved();
+      await refreshAfterWrite();
     } catch (e) {
       setError(e instanceof Error ? e.message : "删除窗口失败");
     } finally {
@@ -356,7 +437,7 @@ export function CalendarEditor({
       });
       resetPanels();
       setNotice("已新增窗口");
-      await onSaved();
+      await refreshAfterWrite();
     });
 
   const submitGenerate = () =>
@@ -378,7 +459,8 @@ export function CalendarEditor({
           week: Number(gen.startWeek),
           dayStart: Number(gen.dayStart),
           dayEnd: Number(gen.dayEnd),
-        });
+        }) ??
+        genWeekError;
       if (invalid) {
         setError(invalid);
         return;
@@ -402,7 +484,7 @@ export function CalendarEditor({
       );
       resetPanels();
       setNotice(`已生成 ${r.created} 条窗口${r.skipped ? `，跳过 ${r.skipped} 条已有` : ""}`);
-      await onSaved();
+      await refreshAfterWrite();
     });
 
   const submitClone = () =>
@@ -418,7 +500,7 @@ export function CalendarEditor({
       );
       resetPanels();
       setNotice(`已复制 ${r.created} 条窗口${r.skipped ? `，跳过 ${r.skipped} 条` : ""}`);
-      await onSaved();
+      await refreshAfterWrite();
     });
 
   const streamOptions = WINDOW_STREAMS.map((s) => (
@@ -475,7 +557,17 @@ export function CalendarEditor({
   );
 
   return (
-    <aside className="calendar-editor" aria-label="编辑赛历">
+    <>
+      {/* 全屏遮罩：挡住背后状态条/工具栏，点击等同请求关闭（dirty 时仍要 confirm） */}
+      <div className="calendar-editor-backdrop" aria-hidden="true" onClick={requestClose} />
+      <aside
+        className="calendar-editor"
+        role="dialog"
+        aria-modal="true"
+        aria-label="编辑赛历"
+        tabIndex={-1}
+        ref={drawerRef}
+      >
       <header className="cal-editor-head">
         <div>
           <h2>编辑赛历</h2>
@@ -552,20 +644,28 @@ export function CalendarEditor({
             </select>
           </label>
           {cloneLoading && <p className="muted">正在读取来源窗口…</p>}
-          {cloneSource && sourceTypes.length === 0 && <p className="muted">来源赛季没有窗口，复制无事可做。</p>}
-          {cloneSource && sourceTypes.length > 0 && (
-            <ul className="cal-editor-map">
-              {sourceTypes.map((type) => {
-                const target = seasonTournaments.find(
-                  (t) => normalizedCompetitionType(t.competitionType, t.name) === type,
-                );
-                return (
-                  <li key={type} className={target ? undefined : "is-missing"}>
-                    {COMPETITION_TYPE_TEXT[type]} → {target ? target.name : "缺少目标赛事"}
+          {cloneSource && clonePreview.entries.length === 0 && (
+            <p className="muted">来源赛季没有窗口，复制无事可做。</p>
+          )}
+          {cloneSource && clonePreview.entries.length > 0 && (
+            <>
+              <ul className="cal-editor-map">
+                {clonePreview.entries.map((entry) => (
+                  <li key={entry.key} className={entry.target ? undefined : "is-missing"}>
+                    {entry.type ? COMPETITION_TYPE_TEXT[entry.type] : "类型未标注"} →{" "}
+                    {entry.target ? entry.target.name : "缺少目标赛事"}
                   </li>
-                );
-              })}
-            </ul>
+                ))}
+              </ul>
+              <p className="cal-editor-preview">
+                将复制 {clonePreview.copyCount} 条 / 跳过 {clonePreview.skipCount} 条
+              </p>
+              {clonePreview.outOfRange > 0 && (
+                <p className="cal-editor-error" role="alert">
+                  有 {clonePreview.outOfRange} 条窗口超出本赛季 {season.weeks} 周，后端会整体拒绝本次复制。
+                </p>
+              )}
+            </>
           )}
           <div className="cal-editor-panel-actions">
             <button
@@ -624,11 +724,15 @@ export function CalendarEditor({
             {days(gen, (patch) => setGen((prev) => ({ ...prev, ...patch })))}
           </div>
           {genCount > 0 && (
-            <p className="cal-editor-preview">
+            <p
+              className={genWeekError ? "cal-editor-error" : "cal-editor-preview"}
+              role={genWeekError ? "alert" : undefined}
+            >
               将生成 {genCount} 条窗口
-              {Number.isInteger(Number(gen.weekStep)) && Number(gen.weekStep) > 1
-                ? `，分别落在第 ${Number(gen.startWeek)}、${Number(gen.startWeek) + Number(gen.weekStep)}… 周`
+              {genCount > 1 && genWeekStep > 1
+                ? `，分别落在第 ${genStartWeek}、${genStartWeek + genWeekStep}… 周`
                 : ""}
+              {genWeekError ? `；${genWeekError}` : ""}
             </p>
           )}
           <div className="cal-editor-panel-actions">
@@ -706,8 +810,10 @@ export function CalendarEditor({
           <header className="cal-editor-group-head">
             <h3>{group.tournamentName}</h3>
             <span className="muted">
-              {group.competitionType ? COMPETITION_TYPE_TEXT[group.competitionType] : "未标注类型"} ·{" "}
-              {group.windows.length} 个窗口
+              {(group.competitionType &&
+                (COMPETITION_TYPE_TEXT as Record<string, string>)[group.competitionType]) ??
+                "未标注类型"}{" "}
+              · {group.windows.length} 个窗口
             </span>
           </header>
           <table className="cal-editor-table">
@@ -798,6 +904,7 @@ export function CalendarEditor({
           </table>
         </section>
       ))}
-    </aside>
+      </aside>
+    </>
   );
 }

@@ -31,6 +31,29 @@ export function SeasonStatusBar({
   error,
 }: SeasonStatusBarProps) {
   const status = current?.status ?? null;
+
+  // 一个赛季都没有（Club 还没建/同步失败）时也保留整条：给一句等待说明和兜底同步按钮，
+  // 不要静默隐藏，否则用户看不到「为什么没有 S10」。
+  if (seasons.length === 0) {
+    return (
+      <section className="season-status-bar" aria-label="赛季工作台">
+        <div className="season-status-main">
+          <span className="season-status-empty">还没有赛季，等待 Club 创建或点立即同步</span>
+        </div>
+        {error && (
+          <p className="season-status-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="season-status-actions">
+          <button className="btn ghost" type="button" disabled={syncing} onClick={onSync}>
+            {syncing ? "同步中…" : "立即同步"}
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="season-status-bar" aria-label="赛季工作台">
       <div className="season-status-main">

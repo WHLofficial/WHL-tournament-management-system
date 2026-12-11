@@ -78,7 +78,7 @@ function win(over: Partial<SeasonWindowDto> & { id: number; round: number }): Se
   return {
     tournamentId: 21,
     tournamentName: "S10 | 顶级联赛",
-    competitionType: "top",
+    competitionType: "league_premier",
     stream: "league",
     leg: null,
     week: 3,
@@ -111,9 +111,9 @@ const SEASONS = [
 ];
 
 const TOURNAMENTS = [
-  tournament({ id: 21, name: "S10 | 顶级联赛", seasonId: 10, competitionType: "top" }),
-  tournament({ id: 31, name: "S10 | 次级联赛", seasonId: 10, competitionType: "sub" }),
-  tournament({ id: 13, name: "S9 | 顶级联赛", seasonId: 9, competitionType: "top" }),
+  tournament({ id: 21, name: "S10 | 顶级联赛", seasonId: 10, competitionType: "league_premier" }),
+  tournament({ id: 31, name: "S10 | 次级联赛", seasonId: 10, competitionType: "league_second" }),
+  tournament({ id: 13, name: "S9 | 顶级联赛", seasonId: 9, competitionType: "league_premier" }),
 ];
 
 // ---------- mock 服务 ----------
@@ -128,6 +128,7 @@ type Server = {
   cloneError: Error | null;
   cloneResult: unknown;
   generateResult: unknown;
+  syncError: Error | null;
 };
 
 let server: Server;
@@ -144,13 +145,13 @@ function prime(over: Partial<Server> = {}) {
           {
             tournamentId: 13,
             tournamentName: "S9 | 顶级联赛",
-            competitionType: "top",
+            competitionType: "league_premier",
             windows: [win({ id: 101, round: 1, tournamentId: 13, tournamentName: "S9 | 顶级联赛", week: 2 })],
           },
           {
             tournamentId: 14,
             tournamentName: "S9 | 次级联赛",
-            competitionType: "sub",
+            competitionType: "league_second",
             windows: [win({ id: 102, round: 1, tournamentId: 14, tournamentName: "S9 | 次级联赛", week: 2 })],
           },
         ],
@@ -160,6 +161,7 @@ function prime(over: Partial<Server> = {}) {
     cloneError: null,
     cloneResult: { ok: true, created: 2, skipped: 0, missing: [] },
     generateResult: { ok: true, created: 3, skipped: 0 },
+    syncError: null,
     ...over,
   };
 }
@@ -173,6 +175,7 @@ function installMock() {
     calls.push({ path, method, body: init?.body });
     if (path === "/api/admin/seasons") return { seasons: server.seasons };
     if (path === "/api/admin/seasons/sync") {
+      if (server.syncError) throw server.syncError;
       return { skipped: "no-club", updatedSeasons: 0, adoptedTournamentIds: [], issues: [], message: "未配置 CLUB_API_BASE" };
     }
     if (path === "/api/admin/tournaments") return { tournaments: server.tournaments };
@@ -338,7 +341,7 @@ describe("赛季工作台与赛历编辑器", () => {
         {
           tournamentId: 21,
           tournamentName: "S10 | 顶级联赛",
-          competitionType: "top",
+          competitionType: "league_premier",
           windows: [
             win({ id: 1, round: 1 }),
             win({ id: 2, round: 2, lockedAt: "2026-12-10T00:00:00.000Z" }),
@@ -392,6 +395,7 @@ describe("赛季工作台与赛历编辑器", () => {
 
     expect(text()).toContain("顶级联赛 → S10 | 顶级联赛");
     expect(text()).toContain("次级联赛 → 缺少目标赛事");
+    expect(text()).toContain("将复制 1 条 / 跳过 0 条");
 
     server.cloneError = new ApiError("缺少目标赛事：次级联赛", 409, "missing_competition_type");
     await click("确认复制");
@@ -443,5 +447,172 @@ describe("赛季工作台与赛历编辑器", () => {
     expect(text()).toContain("已结算");
     expect(text()).toContain("本赛季已结算，赛历只读");
     expect(() => button("编辑赛历")).toThrow();
+  });
+
+  it("未保存草稿：规则/切赛季/遮罩/关页都拦；改回原值不算脏", async () => {
+    server.windows[10] = {
+      season: { id: 10, name: "S10", weeks: 31, status: "preparing" },
+      tournaments: [
+        {
+          tournamentId: 21,
+          tournamentName: "S10 | 顶级联赛",
+          competitionType: "league_premier",
+          windows: [win({ id: 1, round: 1 })],
+        },
+      ],
+    };
+    await mountPage(10);
+    await openEditor();
+
+    // 行内改周次 → dirty：beforeunload 被拦
+    await setInputEl(row(1).querySelector<HTMLInputElement>(".cal-editor-week")!, "5");
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    // 规则：confirm false → 留在编辑器，不开规则抽屉
+    await click("规则");
+    expect(confirmSpy).toHaveBeenCalledWith("赛历有未保存修改，确定离开？");
+    expect(host!.querySelector(".calendar-editor")).toBeTruthy();
+    expect(host!.querySelector(".season-rule-drawer")).toBeFalsy();
+
+    // 切赛季：confirm false → 不导航
+    const seasonSelect = host!.querySelector<HTMLSelectElement>(".season-status-select")!;
+    await selectValue(seasonSelect, "9");
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    expect(text()).toContain("S10 · 共 31 周");
+
+    // 遮罩：confirm false → 不关；true → 关
+    await click(host!.querySelector<HTMLElement>(".calendar-editor-backdrop")!);
+    expect(host!.querySelector(".calendar-editor")).toBeTruthy();
+    confirmSpy.mockReturnValue(true);
+    await click(host!.querySelector<HTMLElement>(".calendar-editor-backdrop")!);
+    expect(host!.querySelector(".calendar-editor")).toBeFalsy();
+
+    // 重新打开：改到 5 再改回 3（原值）→ 不脏，遮罩直接关且不弹 confirm
+    await openEditor();
+    await setInputEl(row(1).querySelector<HTMLInputElement>(".cal-editor-week")!, "5");
+    await setInputEl(row(1).querySelector<HTMLInputElement>(".cal-editor-week")!, "3");
+    confirmSpy.mockClear();
+    await click(host!.querySelector<HTMLElement>(".calendar-editor-backdrop")!);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(host!.querySelector(".calendar-editor")).toBeFalsy();
+  });
+
+  it("克隆预览取同类型最小 id（不是最新），并给出复制/跳过条数", async () => {
+    server.tournaments = [
+      tournament({
+        id: 21,
+        name: "S10 | 顶级联赛（旧）",
+        seasonId: 10,
+        competitionType: "league_premier",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      }),
+      tournament({
+        id: 22,
+        name: "S10 | 顶级联赛（新）",
+        seasonId: 10,
+        competitionType: "league_premier",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      }),
+      tournament({ id: 13, name: "S9 | 顶级联赛", seasonId: 9, competitionType: "league_premier" }),
+    ];
+    // 当前赛季已有一条同键窗口：复制时应计入「跳过」
+    server.windows[10] = {
+      season: { id: 10, name: "S10", weeks: 31, status: "preparing" },
+      tournaments: [
+        {
+          tournamentId: 21,
+          tournamentName: "S10 | 顶级联赛（旧）",
+          competitionType: "league_premier",
+          windows: [
+            win({ id: 500, round: 1, tournamentId: 21, tournamentName: "S10 | 顶级联赛（旧）", week: 2 }),
+          ],
+        },
+      ],
+    };
+    await mountPage(10);
+    await openEditor();
+    await click("从上一赛季复制");
+    await selectValue(field("来源赛季").querySelector("select")!, "9");
+
+    expect(text()).toContain("顶级联赛 → S10 | 顶级联赛（旧）");
+    expect(text()).not.toContain("顶级联赛 → S10 | 顶级联赛（新）");
+    expect(text()).toContain("将复制 0 条 / 跳过 1 条");
+  });
+
+  it("克隆预览不按名称猜类型：源窗口缺 competition_type 记 missing", async () => {
+    server.windows[9] = {
+      season: { id: 9, name: "S9", weeks: 31, status: "settled" },
+      tournaments: [
+        {
+          tournamentId: 14,
+          tournamentName: "S9 | 顶级联赛",
+          competitionType: null,
+          windows: [win({ id: 101, round: 1, tournamentId: 14, tournamentName: "S9 | 顶级联赛", week: 2 })],
+        },
+      ],
+    };
+    await mountPage(10);
+    await openEditor();
+    await click("从上一赛季复制");
+    await selectValue(field("来源赛季").querySelector("select")!, "9");
+
+    expect(text()).toContain("类型未标注 → 缺少目标赛事");
+    expect(text()).toContain("将复制 0 条 / 跳过 0 条");
+    expect(text()).not.toContain("顶级联赛 → S10");
+  });
+
+  it("批量生成：末周超出赛季先在前端拒绝；单条不显示「分别落在」", async () => {
+    await mountPage(10);
+    await openEditor();
+    await click("批量生成");
+
+    await selectValue(field("赛事").querySelector("select")!, "21");
+    await selectValue(field("阶段").querySelector("select")!, "league");
+    await setInput("起始轮", "1");
+    await setInput("结束轮", "1");
+    await setInput("起始周", "2");
+    await setInput("每周步长", "3");
+    await setInput("起始天", "6");
+    await setInput("结束天", "7");
+
+    expect(text()).toContain("将生成 1 条窗口");
+    expect(text()).not.toContain("分别落在");
+
+    await setInput("结束轮", "3");
+    await setInput("起始周", "30");
+    await setInput("每周步长", "1");
+    expect(text()).toContain("最后一条落在第 32 周，超出本赛季 31 周");
+
+    await click("确认生成");
+    expect(calls.some((c) => c.path === "/api/admin/seasons/10/windows/generate")).toBe(false);
+  });
+
+  it("同步失败：状态条展示后端错误文案", async () => {
+    server.syncError = new ApiError("俱乐部平台暂不可用", 502);
+    await mountPage(10);
+    await click("立即同步");
+    expect(text()).toContain("俱乐部平台暂不可用");
+    expect(host!.querySelector(".season-status-error")).toBeTruthy();
+  });
+
+  it("没有任何赛季时状态条给等待说明和同步按钮", async () => {
+    server.seasons = [];
+    await mountPage(10);
+    expect(text()).toContain("还没有赛季，等待 Club 创建或点立即同步");
+    expect(button("立即同步")).toBeTruthy();
+  });
+
+  it("编辑器打开时同步成功会重拉窗口", async () => {
+    await mountPage(10);
+    await openEditor();
+    const windowGets = () =>
+      calls.filter((c) => c.path === "/api/admin/seasons/10/windows" && c.method === "GET").length;
+    const before = windowGets();
+    await click("立即同步");
+    expect(windowGets()).toBeGreaterThan(before);
   });
 });
