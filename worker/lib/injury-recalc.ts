@@ -433,6 +433,21 @@ export async function enqueueInjuryRecalcScan(
   await enqueueBackgroundJob(env.DB, "injury-recalc", buildScanPayload(normalized));
 }
 
+/**
+ * scan 入队的语句版（finish design §7.5）：finish cron 必须把 scan 入队、读模型入队与
+ * finish_job checkpoint 放进同一个 batch，不能先 enqueue 再写 checkpoint。
+ * 复用 enqueue 的同一套校验与 payload 顺序，幂等键与 enqueueInjuryRecalcScan 完全一致。
+ */
+export function buildInjuryRecalcScanStmt(
+  db: D1Database,
+  descriptor: InjuryRecalcDescriptor,
+): D1PreparedStatement {
+  const normalized = normalizeDescriptor(descriptor);
+  return db
+    .prepare("INSERT OR IGNORE INTO background_job (kind, payload) VALUES ('injury-recalc', ?)")
+    .bind(buildScanPayload(normalized));
+}
+
 function readModelStmt(db: D1Database, query: string): D1PreparedStatement {
   return db.prepare("INSERT OR IGNORE INTO background_job (kind, payload) VALUES ('read-model', ?)").bind(query);
 }

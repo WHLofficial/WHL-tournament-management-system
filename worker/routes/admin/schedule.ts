@@ -24,6 +24,7 @@ import {
 } from "../../lib/rebuild-guard";
 import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
 import { enqueueBackgroundJob } from "../../lib/background-jobs";
+import { DbQueryBudgetExceeded } from "../../lib/db-budget";
 import {
   claimScheduleJob,
   createOrReuseScheduleJob,
@@ -2319,9 +2320,12 @@ export async function describeAutofill(
 export async function buildAutoFillPlan(
   env: { DB: D1Database },
   tid: number,
-  prevStageId: number
+  prevStageId: number,
+  // finish autofill phase 传入预算代理：本函数所有读写都必须走 db，才能计入 28 条预算。
+  // 旧调用方不传，默认 env.DB，行为不变。
+  db: D1Database = env.DB
 ): Promise<AutoFillPlan> {
-  const prev = await env.DB.prepare(
+  const prev = await db.prepare(
     "SELECT id, kind, sort_order FROM stage WHERE id = ? AND tournament_id = ?"
   )
     .bind(prevStageId, tid)
@@ -2329,7 +2333,7 @@ export async function buildAutoFillPlan(
   if (!prev) return { stmts: [], filled: [], skipped: [] };
 
   const stages = (
-    await env.DB.prepare(
+    await db.prepare(
       "SELECT id, kind, sort_order, config_json FROM stage WHERE tournament_id = ? ORDER BY sort_order"
     )
       .bind(tid)
@@ -2345,7 +2349,7 @@ export async function buildAutoFillPlan(
   // 并行下游（同一来源、k 个候选）只查一次，不再让 k 放大成全表扫描。
   let unfinishedCount: number | null = null;
   const countUnfinished = async (stageId: number) => {
-    const row = await env.DB.prepare(
+    const row = await db.prepare(
       "SELECT COUNT(*) AS n FROM match WHERE stage_id = ? AND status != 'finished'"
     )
       .bind(stageId)
@@ -2378,7 +2382,7 @@ export async function buildAutoFillPlan(
         const home = pm.home !== null && pm.home <= pool.length ? pool[pm.home - 1].id : null;
         const away = pm.away !== null && pm.away <= pool.length ? pool[pm.away - 1].id : null;
         stmts.push(
-          env.DB.prepare(
+          db.prepare(
             `INSERT INTO match (stage_id, round, slot, leg, home_entry_id, away_entry_id, winner_entry_id, note)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
           ).bind(next.id, pm.round, slot, null, home, away, null, null)
@@ -2398,7 +2402,7 @@ export async function buildAutoFillPlan(
     }
     // 来源阶段：fromStage 指定，或默认紧邻上一阶段；必须是刚完赛的 prev 才由本次触发
     const srcStage = cfg.source?.fromStage
-      ? await resolveRangeSource(env, tid, next.sort_order, cfg.source)
+      ? await resolveRangeSource({ DB: db }, tid, next.sort_order, cfg.source)
       : immediatePrevOf(next.sort_order);
     if (!srcStage) {
       skip(next.id, "not_trigger", "取人来源阶段不存在或不在本阶段之前");
@@ -2427,8 +2431,11 @@ export async function buildAutoFillPlan(
     }
     let pool: EntryRow[];
     try {
-      pool = await takeRangePool(env, tid, next.id, cfg.source!);
+      pool = await takeRangePool({ DB: db }, tid, next.id, cfg.source!);
     } catch (e) {
+      // 预算超限是 phase 级终态，不是单个候选的取人错误：必须向上抛，
+      // 由 finish runner 转成 terminal failed（不能吞成 source_error 继续跑）
+      if (e instanceof DbQueryBudgetExceeded) throw e;
       // 捕获面是 takeRangePool 的全部抛错：区间越界、缺积分榜归 source_error，
       // 一个候选失败不能挡住同批其他下游；非 HttpError（D1/TypeError 等基础设施错误）
       // 同时打日志，否则只留在计划里、缺账时无迹可查
@@ -2445,7 +2452,7 @@ export async function buildAutoFillPlan(
 
     // 目标阶段已有场次：只有「全部 pending 且未排期」才允许按新名册清空重建。
     // 开打/完赛或已排期一律不碰场次——改判不能冲掉赛程日历（spec §4.4）。
-    const target = await readTargetState(env, next.id);
+    const target = await readTargetState({ DB: db }, next.id);
     let replaced = false;
     if (target.rows.length > 0) {
       if (target.hasNonPending) {
@@ -2461,7 +2468,7 @@ export async function buildAutoFillPlan(
         skip(next.id, "already_current", "目标阶段参赛队伍与取人结果一致，无需重建");
         continue;
       }
-      stmts.push(env.DB.prepare("DELETE FROM match WHERE stage_id = ?").bind(next.id));
+      stmts.push(db.prepare("DELETE FROM match WHERE stage_id = ?").bind(next.id));
       replaced = true;
     }
 
