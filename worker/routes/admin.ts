@@ -17,6 +17,7 @@ import {
 import { accountAuditStmt } from "../lib/audit";
 import { requireAdminActor } from "../lib/adminActor";
 import { requirePermission, requirePwChanged } from "../middleware/auth";
+import { finishSettlingGate } from "./admin/settling";
 import teamsRoutes from "./admin/teams";
 import tournamentsRoutes from "./admin/tournaments";
 import scheduleRoutes from "./admin/schedule";
@@ -39,6 +40,9 @@ const app = new Hono<AppEnv>();
 // 兼容模式回落旧角色判定（见 middleware requirePermission）。
 app.use("*", requirePermission("tour.match.manage"));
 app.use("*", requirePwChanged);
+// 赛事级结算写闸门（T4b）：该赛事还有 finish_job 在跑时，抢数据的写一律 409 stage_settling。
+// 挂在路由之前，读接口与 start/finish/live 事件不受影响（见 ./admin/settling.ts）。
+app.use("*", finishSettlingGate());
 // v5.9.0：只有转发 auth /api/admin/* 的端点需要管理员 access token；
 // 本地赛事/赛程端点不依赖它，避免把 auth 会话变成整个管理台的单点条件。
 

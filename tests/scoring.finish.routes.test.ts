@@ -900,3 +900,35 @@ describe("scoring 进球方式/助攻方式（method）", () => {
     expect(methodColsOf(sqlite, eventId)).toEqual({ method: "header", assist_method: null });
   });
 });
+
+// T4b：终场自己入队的 finish_job 会把该赛事置为「结算中」——已完赛场次的事件改删被
+// 409 stage_settling 挡住；开赛、终场本身与 live 场次事件照常放行。
+describe("终场收敛点：赛事级结算闸门", () => {
+  it("finish 入队后：finished 场次事件 409；start/finish/live 事件不受影响", async () => {
+    const { env, sqlite } = freshEnv();
+    const evBody = { type: "goal", entryId: 500, minute: 10 };
+
+    const first = await finish(env, 800, { scoreHome: 2, scoreAway: 1 });
+    expect(first.status).toBe(202);
+    expect(jobOf(sqlite, 70)?.status).toBe("pending");
+
+    const add = await postEvent(env, 800, evBody);
+    expect(add.status).toBe(409);
+    expect(await add.json()).toEqual({ error: "stage_settling" });
+    const edit = await putEvent(env, 800, 1, evBody);
+    expect(edit.status).toBe(409);
+    const remove = await delEvent(env, 800, 1);
+    expect(remove.status).toBe(409);
+
+    // 开赛 / 终场 / live 场次事件：结算中照常
+    const started = await start(env, 810);
+    expect(started.status).toBe(200);
+    const liveEvent = await postEvent(env, 810, { type: "goal", entryId: 500, minute: 5 });
+    expect(liveEvent.status, "live 场次事件").toBe(200);
+    expect(await liveEvent.json()).not.toHaveProperty("error");
+
+    // 终场本身不被闸门挡（generation 自增接管旧任务）
+    const second = await finish(env, 801, { scoreHome: 0, scoreAway: 0 });
+    expect(second.status).toBe(202);
+  });
+});

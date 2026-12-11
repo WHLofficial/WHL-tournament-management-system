@@ -341,3 +341,35 @@ describe("管理端阶段名册 API", () => {
     expect(coach.status).toBe(403);
   });
 });
+
+// T4b：结算中（finish_job pending/running）时名册写被赛事级闸门挡住，停稳后放行。
+describe("管理端阶段名册 API：赛事级结算闸门", () => {
+  const seedFinishJob = (sqlite: DatabaseSync, status = "pending") =>
+    sqlite
+      .prepare(
+        "INSERT INTO finish_job (stage_id, tournament_id, generation, status, phase, created_at, updated_at) VALUES (70, 7, 1, ?, 'standings', ?, ?)"
+      )
+      .run(status, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z");
+
+  it("结算中加队/移人 409 stage_settling；done 后加队回到 200", async () => {
+    const { env, sqlite } = freshEnv();
+    seedFinishJob(sqlite);
+
+    const add = await post(env, "/api/admin/tournaments/7/stages/71/entries", { entryIds: [500] });
+    expect(add.status).toBe(409);
+    expect(await add.json()).toEqual({ error: "stage_settling" });
+
+    const remove = await del(env, "/api/admin/tournaments/7/stages/70/entries/501");
+    expect(remove.status).toBe(409);
+    expect(await remove.json()).toEqual({ error: "stage_settling" });
+
+    // 名册原样不动
+    expect(rosterRows(sqlite, 70)).toHaveLength(4);
+    expect(rosterRows(sqlite, 71)).toHaveLength(0);
+
+    sqlite.prepare("UPDATE finish_job SET status = 'done' WHERE stage_id = 70").run();
+    const ok = await post(env, "/api/admin/tournaments/7/stages/71/entries", { entryIds: [500] });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ added: [500], skipped: [] });
+  });
+});
