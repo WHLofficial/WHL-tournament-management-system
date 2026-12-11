@@ -181,6 +181,21 @@ describe("窗口克隆", () => {
     expect(windowCount(sqlite, "season_id = 2")).toBe(10);
     expect(windowCount(sqlite, "season_id = 2 AND locked_at IS NOT NULL")).toBe(0);
 
+    // 除 tournament_id 外，复制行的 stream/round/leg/week/day/slot 与源逐列一致
+    const copiedColumns = sqlAll(
+      sqlite,
+      `SELECT stream, round, leg, week, day_start, day_end, slot_override
+         FROM round_window WHERE season_id = 2
+        ORDER BY stream, round, leg`
+    );
+    const sourceColumns = sqlAll(
+      sqlite,
+      `SELECT stream, round, leg, week, day_start, day_end, slot_override
+         FROM round_window WHERE season_id = 1
+        ORDER BY stream, round, leg`
+    );
+    expect(copiedColumns).toEqual(sourceColumns);
+
     // 顶级/次级/冠军杯分别落到目标赛季同类型赛事
     expect(
       sqlAll(
