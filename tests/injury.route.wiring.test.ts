@@ -121,18 +121,11 @@ describe("伤停触发路由接线（§14.4 #8-#12、§14.7 #8）", () => {
     expect(missIds(sqlite)).toEqual([]);
   });
 
-  it("PUT /slots 整批保存必须走 applyBracketChange 内部重算（bracket_change）", async () => {
+  it("PUT /slots 整批保存后入队 stage 扫描（bracket_change），不再请求内重算", async () => {
     const { env, sqlite } = freshEnv();
     // 首轮只留两场且对位合法（伤停夹具里 team21 重复出场的 2102/2103 只用于窗口测试）。
     sqlite.prepare("DELETE FROM match WHERE id IN (2102, 2103)").run();
     sqlite.prepare("UPDATE match SET away_entry_id = 2023 WHERE id = 2101").run();
-    const spy = vi.spyOn(injuryTriggers, "recalcInjuriesForStage").mockResolvedValue({
-      injuries: 0,
-      processed: 0,
-      failed: 0,
-      deferred: 0,
-      unresolved: 0,
-    });
 
     const res = await put(env, "/api/admin/tournaments/21/stages/210/slots", {
       slots: [
@@ -141,7 +134,20 @@ describe("伤停触发路由接线（§14.4 #8-#12、§14.7 #8）", () => {
       ],
     });
     expect(res.status).toBe(200);
-    expect(spy).toHaveBeenCalledWith(expect.anything(), 210, "bracket_change", expect.anything(), expect.anything());
+    const jobs = sqlite
+      .prepare("SELECT kind, payload FROM background_job ORDER BY id")
+      .all() as unknown as { kind: string; payload: string }[];
+    expect(jobs.map((j) => j.kind)).toEqual(["injury-recalc"]);
+    expect(JSON.parse(jobs[0].payload)).toMatchObject({
+      phase: "scan",
+      scope: "stage",
+      scopeKey: "210",
+      generation: 0,
+      trigger: "bracket_change",
+      actorUserId: 1,
+      stageId: 210,
+      readModelQueries: ["rebuild=toplists,stats&tid=21"],
+    });
   });
 
   it("重算抛错不挡赛程写入：返回 200 且缺阵行保持不变（§9.4）", async () => {

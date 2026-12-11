@@ -1,5 +1,6 @@
 // §9.1 触发矩阵（18 条写路径）：运行时接线测试覆盖关键入口，本文件逐条钉住
-// 每个入口仍调用对应的 recalc 服务与 trigger，防止后续重构把调用删成“看起来还在”的注释。
+// 每个入口仍以对应 trigger 入队伤停 scan（赛程写路径经 enqueueInjuryScanAfterWrite），
+// 防止后续重构把调用删成“看起来还在”的注释。
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -13,16 +14,16 @@ const ROUTES = {
 } as const;
 
 const MATRIX: Array<{ row: string; file: keyof typeof ROUTES; trigger: string; service: string }> = [
-  { row: "#3 生成阶段", file: "schedule", trigger: "schedule_generate", service: "recalcInjuriesForStage" },
-  { row: "#4 单场新增", file: "schedule", trigger: "schedule_add", service: "recalcInjuriesForMatches" },
-  { row: "#5 批量新增", file: "schedule", trigger: "schedule_bulk", service: "recalcInjuriesForStage" },
-  { row: "#6 批量增删", file: "schedule", trigger: "schedule_bulk", service: "recalcInjuriesForStage" },
-  { row: "#7 单场删除", file: "schedule", trigger: "schedule_delete", service: "recalcInjuriesForStage" },
-  { row: "#8 清空阶段", file: "schedule", trigger: "schedule_clear", service: "recalcInjuriesForStage" },
-  { row: "#8b 删除阶段", file: "schedule", trigger: "stage_delete", service: "recalcInjuriesForStage" },
-  { row: "#9 complete-double", file: "schedule", trigger: "complete_double", service: "recalcInjuriesForStage" },
-  { row: "#10 首轮 slots", file: "schedule", trigger: "bracket_change", service: "recalcInjuriesForStage" },
-  { row: "#11 挪组", file: "schedule", trigger: "group_move", service: "recalcInjuriesForStage" },
+  { row: "#3 生成阶段", file: "schedule", trigger: "schedule_generate", service: "enqueueInjuryScanAfterWrite" },
+  { row: "#4 单场新增", file: "schedule", trigger: "schedule_add", service: "enqueueInjuryScanAfterWrite" },
+  { row: "#5 批量新增", file: "schedule", trigger: "schedule_bulk", service: "enqueueInjuryScanAfterWrite" },
+  { row: "#6 批量增删", file: "schedule", trigger: "schedule_bulk", service: "enqueueInjuryScanAfterWrite" },
+  { row: "#7 单场删除", file: "schedule", trigger: "schedule_delete", service: "enqueueInjuryScanAfterWrite" },
+  { row: "#8 清空阶段", file: "schedule", trigger: "schedule_clear", service: "enqueueInjuryScanAfterWrite" },
+  { row: "#8b 删除阶段", file: "schedule", trigger: "stage_delete", service: "enqueueInjuryScanAfterWrite" },
+  { row: "#9 complete-double", file: "schedule", trigger: "complete_double", service: "enqueueInjuryScanAfterWrite" },
+  { row: "#10 首轮 slots", file: "schedule", trigger: "bracket_change", service: "enqueueInjuryScanAfterWrite" },
+  { row: "#11 挪组", file: "schedule", trigger: "group_move", service: "enqueueInjuryScanAfterWrite" },
   { row: "#12 清空窗口时刻", file: "kickoff", trigger: "kickoff_clear", service: "recalcInjuriesForMatches" },
   { row: "#13 窗口排期提交", file: "kickoff", trigger: "kickoff_commit", service: "recalcInjuriesForMatches" },
   { row: "#14 单场改期", file: "kickoff", trigger: "kickoff_patch", service: "recalcInjuriesForMatches" },

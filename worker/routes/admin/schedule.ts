@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import type { AppEnv } from "../../env";
+import type { AppEnv, Bindings } from "../../env";
 import { requirePermission } from "../../middleware/auth";
 import { mediaUrl } from "../../lib/media";
 import type { MatchDTO, StageSource } from "../../../shared/types";
@@ -22,7 +22,6 @@ import {
   type AutoFillSkipReason,
   type RebuildSource,
 } from "../../lib/rebuild-guard";
-import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
 import { enqueueBackgroundJob } from "../../lib/background-jobs";
 import { DbQueryBudgetExceeded } from "../../lib/db-budget";
 import {
@@ -44,10 +43,10 @@ import {
 import { resolveQualifiers } from "../../lib/qualifiers";
 import { stageWindowMappingSql } from "../../lib/kickoffCalendar";
 import {
-  recalcInjuriesForMatches,
-  recalcInjuriesForStage,
+  injuryIdsForEntities,
   snapshotStageEntities,
 } from "../../lib/injuryTriggers";
+import { enqueueInjuryRecalcScan, type InjuryRecalcDescriptor } from "../../lib/injury-recalc";
 import {
   MAX_FIRST_ROUND,
   rebuildStmts,
@@ -106,6 +105,29 @@ class HttpError extends Error {
 
 const fail = (c: { json: Function }, status: number, message: string) =>
   c.json({ message }, status);
+
+// T6b1：赛程写成功后入队一次伤停分片扫描（scan → chunk → 读模型）。
+// 入队失败只记日志：业务批已提交，不能因后台任务入队失败回 500（§9.4）。
+async function enqueueInjuryScanAfterWrite(
+  env: Bindings,
+  descriptor: InjuryRecalcDescriptor
+): Promise<void> {
+  try {
+    await enqueueInjuryRecalcScan(env, descriptor);
+  } catch (err) {
+    console.warn("injury_schedule_scan_failed", {
+      scope: descriptor.scope,
+      scopeKey: descriptor.scopeKey ?? null,
+      trigger: descriptor.trigger,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+// 删除前快照阶段实体，并立刻映射成伤停 id（行删除后再查就丢了）。
+async function snapshotInjuryIds(db: D1Database, stageId: number): Promise<number[]> {
+  return injuryIdsForEntities(db, await snapshotStageEntities(db, stageId));
+}
 
 // ---------- 阶段结构管理（灵活多阶段：仅 draft/registering 可增删） ----------
 
@@ -415,13 +437,19 @@ app.delete("/:id/stages/:stageId", async (c) => {
       return fail(c, 409, "该阶段已有开打或完赛的场次，不能删除");
     }
     // 伤停触发（§9.1 #8b）：阶段删除会连带删掉比赛，先快照实体再删
-    const injurySnapshot = await snapshotStageEntities(c.env.DB, stage.id);
+    const injuryIds = await snapshotInjuryIds(c.env.DB, stage.id);
     await c.env.DB.prepare("DELETE FROM stage WHERE id = ?").bind(stage.id).run();
-    await recalcInjuriesForStage(c.env.DB, stage.id, "stage_delete", injurySnapshot, {
-      actorUserId: c.get("user")!.id,
+    // 阶段已删：扫描靠快照里的 injuryIds 收敛，终态再入队读模型
+    await enqueueInjuryScanAfterWrite(c.env, {
+      scope: "stage",
+      scopeKey: String(stage.id),
+      generation: 0,
+      trigger: "stage_delete",
+      actorUserId: c.get("user")?.id ?? null,
+      stageId: stage.id,
+      ...(injuryIds.length ? { injuryIds } : {}),
+      readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
     });
-    // 删阶段会改伤停表 → toplists 的 injured 需重建
-    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
     throw e;
@@ -697,15 +725,19 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
     return c.json({ jobId, status: "pending" }, 202);
   }
 
-  const injurySnapshot = await snapshotStageEntities(env.DB, stageId);
+  const injuryIds = await snapshotInjuryIds(env.DB, stageId);
   const followUpOk = await writeAndRebuild(env.DB, tid, stageId, "generate", stmts);
-  // 伤停重算必须在入队之前（同单循环分支）：toplists 的 injured 直接读 injury 表。
-  await recalcInjuriesForStage(env.DB, stageId, "schedule_generate", injurySnapshot, {
-    actorUserId: c.get("user")!.id,
+  // 写入提交后入队伤停分片扫描；读模型只在 scan 终态入队（T6b1）。
+  await enqueueInjuryScanAfterWrite(env, {
+    scope: "stage",
+    scopeKey: String(stageId),
+    generation: 0,
+    trigger: "schedule_generate",
+    actorUserId: c.get("user")?.id ?? null,
+    stageId,
+    ...(injuryIds.length ? { injuryIds } : {}),
+    readModelQueries: followUpOk ? [`rebuild=toplists,stats&tid=${tid}`] : [],
   });
-  if (followUpOk) {
-    await enqueueReadModelRebuildSafe(env, `rebuild=toplists,stats&tid=${tid}`);
-  }
   return c.json({ created, rounds, balanced });
 });
 
@@ -957,18 +989,21 @@ async function runGroupScheduleJob(env: AppEnv["Bindings"], job: ScheduleJobExec
       // loops=1 不输出 balanced：单循环没有违例数据，输出 false 会被误读成硬约束失败
       ...(loops === 2 ? { balanced: groupsBalanced } : {}),
     };
-    // 伤停触发（spec 2026-12-05 §9.1 #3）：删除前快照实体，提交后同请求重算；
-    // 快照/重算失败只记日志，不回滚赛程（§9.4）。
-    const injurySnapshot = await snapshotStageEntities(env.DB, job.stageId);
+    // 伤停触发（spec 2026-12-05 §9.1 #3）：删除前快照实体；写入提交后入队 scan，
+    // 读模型只在 scan 终态入队（T6b1）。入队失败只记日志，不回滚赛程（§9.4）。
+    const injuryIds = await snapshotInjuryIds(env.DB, job.stageId);
     stmts.push(scheduleJobDoneStmt(env.DB, job.id, JSON.stringify(result)));
     const followUpOk = await writeAndRebuild(env.DB, job.tid, job.stageId, "generate", stmts);
-    // 伤停重算必须在入队之前：toplists 的 injured 直接读 injury 表。
-    await recalcInjuriesForStage(env.DB, job.stageId, "schedule_generate", injurySnapshot, {
+    await enqueueInjuryScanAfterWrite(env, {
+      scope: "stage",
+      scopeKey: String(job.stageId),
+      generation: 0,
+      trigger: "schedule_generate",
       actorUserId: job.createdBy,
+      stageId: job.stageId,
+      ...(injuryIds.length ? { injuryIds } : {}),
+      readModelQueries: followUpOk ? [`rebuild=toplists,stats&tid=${job.tid}`] : [],
     });
-    if (followUpOk) {
-      await enqueueReadModelRebuildSafe(env, `rebuild=toplists,stats&tid=${job.tid}`);
-    }
   } catch (e) {
     // 预检/写入失败：只标记任务失败，旧赛程原样保留（DELETE 与写入同批，未执行即无变化）。
     await failScheduleJob(
@@ -1077,12 +1112,20 @@ export async function runScheduleJob(env: AppEnv["Bindings"], jobId: number): Pr
         )
       );
     }
+    // 伤停触发（§9.1 #3）：清空重建前快照实体，提交后入队 scan（T6b1）。
+    const injuryIds = await snapshotInjuryIds(env.DB, job.stageId);
     stmts.push(scheduleJobDoneStmt(env.DB, jobId, JSON.stringify(result)));
-    // 双循环生成成功后同样异步重建 toplists/stats（失败只记日志，任务仍算完成）
     const followUpOk = await writeAndRebuild(env.DB, job.tid, job.stageId, "generate", stmts);
-    if (followUpOk) {
-      await enqueueReadModelRebuildSafe(env, `rebuild=toplists,stats&tid=${job.tid}`);
-    }
+    await enqueueInjuryScanAfterWrite(env, {
+      scope: "stage",
+      scopeKey: String(job.stageId),
+      generation: 0,
+      trigger: "schedule_generate",
+      actorUserId: job.createdBy,
+      stageId: job.stageId,
+      ...(injuryIds.length ? { injuryIds } : {}),
+      readModelQueries: followUpOk ? [`rebuild=toplists,stats&tid=${job.tid}`] : [],
+    });
   } catch (e) {
     // 7) 任何异常：任务标失败 + 记日志，不抛出
     await failScheduleJob(
@@ -1198,7 +1241,8 @@ async function laterRoundStarted(db: D1Database, stageId: number): Promise<numbe
 
 // 结构变更收口：一个批次落结构（对齐后续轮空壳 + 对齐首轮行），再补跑一次幂等晋级器
 async function applyBracketChange(
-  db: D1Database,
+  env: Bindings,
+  tid: number,
   stageId: number,
   n: number,
   cfg: ManualCfg,
@@ -1212,14 +1256,23 @@ async function applyBracketChange(
   // （POST/DELETE 要 started === 0，PUT 要 laterRoundStarted === 0），晋级器不会抛
   // AdvancerError，因此不存在「结构已提交、晋级失败」的中途态。
   //
-  // 伤停触发（§9.1 #10）：四个 slot 入口都收敛到这里——变更前快照阶段实体，
-  // 结构/晋级两批提交后同请求重算自动登记（首轮改配对会影响窗口覆盖）。
-  const injurySnapshot = await snapshotStageEntities(db, stageId);
-  const stmts = [...head, ...rebuildStmts(db, stageId, n, cfg, desired, rows)];
-  if (stmts.length > 0) await db.batch(stmts);
-  const adv = await buildAdvanceStmts(db, stageId);
-  if (adv.length > 0) await db.batch(adv);
-  await recalcInjuriesForStage(db, stageId, "bracket_change", injurySnapshot, { actorUserId });
+  // 伤停触发（§9.1 #10）：四个 slot 入口都收敛到这里——变更前快照阶段实体并映射成伤停 id，
+  // 结构/晋级两批提交后入队 scan（T6b1）；读模型只在 scan 终态入队。
+  const injuryIds = await snapshotInjuryIds(env.DB, stageId);
+  const stmts = [...head, ...rebuildStmts(env.DB, stageId, n, cfg, desired, rows)];
+  if (stmts.length > 0) await env.DB.batch(stmts);
+  const adv = await buildAdvanceStmts(env.DB, stageId);
+  if (adv.length > 0) await env.DB.batch(adv);
+  await enqueueInjuryScanAfterWrite(env, {
+    scope: "stage",
+    scopeKey: String(stageId),
+    generation: 0,
+    trigger: "bracket_change",
+    actorUserId,
+    stageId,
+    ...(injuryIds.length ? { injuryIds } : {}),
+    readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
+  });
 }
 
 // 追加首轮空场次（上限 16 场 = 32 支队），序号接在末尾
@@ -1235,9 +1288,8 @@ app.post("/:id/stages/:stageId/slots", async (c) => {
     }
     const nextSlot = Math.max(0, ...placements.map((p) => p.slot)) + 1;
     const desired: Round1Slot[] = [...placements, { slot: nextSlot, home: null, away: null }];
-    await applyBracketChange(c.env.DB, stage.id, placements.length + 1, cfg, desired, rows, [], c.get("user")!.id);
-    // 落位会改伤停表 → toplists 的 injured 需重建（helper 内已重算）
-    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
+    await applyBracketChange(c.env, tid, stage.id, placements.length + 1, cfg, desired, rows, [], c.get("user")!.id);
+    // 落位会改伤停表 → 读模型由伤停 scan 终态入队（T6b1）
     return c.json({ ok: true, slot: nextSlot, count: placements.length + 1 });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1290,9 +1342,8 @@ app.put("/:id/stages/:stageId/slots/:slot", async (c) => {
       if (want.some((id) => occupied.has(id))) return fail(c, 409, "该队在本轮已有其它场次");
     }
     const desired: Round1Slot[] = placements.map((p) => (p.slot === slot ? { slot, home, away } : p));
-    await applyBracketChange(c.env.DB, stage.id, placements.length, cfg, desired, rows, [], c.get("user")!.id);
-    // 落位会改伤停表 → toplists 的 injured 需重建（helper 内已重算）
-    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
+    await applyBracketChange(c.env, tid, stage.id, placements.length, cfg, desired, rows, [], c.get("user")!.id);
+    // 落位会改伤停表 → 读模型由伤停 scan 终态入队（T6b1）
     return c.json({ ok: true, slot, home, away });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1332,9 +1383,8 @@ app.delete("/:id/stages/:stageId/slots/:slot", async (c) => {
         ).bind(stage.id, slot)
       );
     }
-    await applyBracketChange(c.env.DB, stage.id, placements.length - 1, cfg, desired, virtual, head, c.get("user")!.id);
-    // 落位会改伤停表 → toplists 的 injured 需重建（helper 内已重算）
-    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
+    await applyBracketChange(c.env, tid, stage.id, placements.length - 1, cfg, desired, virtual, head, c.get("user")!.id);
+    // 落位会改伤停表 → 读模型由伤停 scan 终态入队（T6b1）
     return c.json({ ok: true, count: placements.length - 1 });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1414,9 +1464,8 @@ app.put("/:id/stages/:stageId/slots", async (c) => {
       const have = new Set((erows.results ?? []).map((r) => r.id));
       if (ids.some((id) => !have.has(id))) return fail(c, 400, "参赛队伍不存在");
     }
-    await applyBracketChange(c.env.DB, stage.id, slots.length, cfg, slots, rows, [], c.get("user")!.id);
-    // 落位会改伤停表 → toplists 的 injured 需重建（helper 内已重算）
-    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
+    await applyBracketChange(c.env, tid, stage.id, slots.length, cfg, slots, rows, [], c.get("user")!.id);
+    // 落位会改伤停表 → 读模型由伤停 scan 终态入队（T6b1）
     return c.json({ ok: true, count: slots.length });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1573,18 +1622,23 @@ app.patch("/:id/stages/:stageId/entries/:entryId/group", async (c) => {
   }
 
   // 挪组后原组内对阵不再成立：清掉该队在本阶段的未开打场次（与重新抽签语义一致）
-  // 伤停触发（§9.1 #11）：删除前快照阶段实体（含被删掉的对阵所属球队）
-  const injurySnapshot = await snapshotStageEntities(c.env.DB, stageId);
+  // 伤停触发（§9.1 #11）：删除前快照阶段实体并映射成伤停 id，删除后入队 scan（T6b1）
+  const injuryIds = await snapshotInjuryIds(c.env.DB, stageId);
   await c.env.DB.prepare(
     "DELETE FROM match WHERE stage_id = ? AND status = 'pending' AND (home_entry_id = ? OR away_entry_id = ?)"
   )
     .bind(stageId, entryId, entryId)
     .run();
-  await recalcInjuriesForStage(c.env.DB, stageId, "group_move", injurySnapshot, {
-    actorUserId: c.get("user")!.id,
+  await enqueueInjuryScanAfterWrite(c.env, {
+    scope: "stage",
+    scopeKey: String(stageId),
+    generation: 0,
+    trigger: "group_move",
+    actorUserId: c.get("user")?.id ?? null,
+    stageId,
+    ...(injuryIds.length ? { injuryIds } : {}),
+    readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
   });
-  // 挪组会改伤停表 → toplists 的 injured 需重建
-  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true, groupId, groupName });
 });
 
@@ -1698,12 +1752,18 @@ app.post("/:id/stages/:stageId/matches", async (c) => {
   )
     .bind(stageId, round, stageId, round, homeEntryId, awayEntryId)
     .run();
-  // 伤停触发（§9.1 #4）：新增场次可能落进自动登记窗口
-  await recalcInjuriesForMatches(c.env.DB, [Number(r.meta.last_row_id)], "schedule_add", {
-    actorUserId: c.get("user")!.id,
+  const matchId = Number(r.meta.last_row_id);
+  // 伤停触发（§9.1 #4）：新增场次可能落进自动登记窗口，写入后入队 matches scan（T6b1）
+  await enqueueInjuryScanAfterWrite(c.env, {
+    scope: "matches",
+    scopeKey: `m:${matchId}`,
+    generation: 0,
+    trigger: "schedule_add",
+    actorUserId: c.get("user")?.id ?? null,
+    stageId,
+    matchIds: [matchId],
+    readModelQueries: [`rebuild=toplists&tid=${tid}`],
   });
-  // 单场落场同样改伤停表 → toplists 的 injured 需重建
-  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ id: r.meta.last_row_id }, 201);
 });
 
@@ -1773,12 +1833,16 @@ app.post("/:id/stages/:stageId/matches/bulk", async (c) => {
     ).bind(stageId, round, slot++, p.home, p.away)
   );
   await c.env.DB.batch(stmts);
-  // 伤停触发（§9.1 #5）：整批新增后同请求收敛该阶段自动登记的窗口覆盖
-  await recalcInjuriesForStage(c.env.DB, stageId, "schedule_bulk", [], {
-    actorUserId: c.get("user")!.id,
+  // 伤停触发（§9.1 #5）：整批新增后入队该阶段 scan（T6b1）
+  await enqueueInjuryScanAfterWrite(c.env, {
+    scope: "stage",
+    scopeKey: String(stageId),
+    generation: 0,
+    trigger: "schedule_bulk",
+    actorUserId: c.get("user")?.id ?? null,
+    stageId,
+    readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
   });
-  // 批量落场会改伤停表 → toplists 的 injured 需重建
-  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true, created: clean.length, round });
 });
 
@@ -1907,14 +1971,19 @@ app.put("/:id/stages/:stageId/matches/batch", async (c) => {
       ).bind(stageId, a.round, slot, a.home, a.away)
     );
   }
-  // 伤停触发（§9.1 #6）：待删行会在同批消失，删除前先快照阶段实体
-  const injurySnapshot = await snapshotStageEntities(c.env.DB, stageId);
+  // 伤停触发（§9.1 #6）：待删行会在同批消失，删除前先快照实体并映射成伤停 id
+  const injuryIds = await snapshotInjuryIds(c.env.DB, stageId);
   await c.env.DB.batch(stmts);
-  await recalcInjuriesForStage(c.env.DB, stageId, "schedule_bulk", injurySnapshot, {
-    actorUserId: c.get("user")!.id,
+  await enqueueInjuryScanAfterWrite(c.env, {
+    scope: "stage",
+    scopeKey: String(stageId),
+    generation: 0,
+    trigger: "schedule_bulk",
+    actorUserId: c.get("user")?.id ?? null,
+    stageId,
+    ...(injuryIds.length ? { injuryIds } : {}),
+    readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
   });
-  // 批量保存会改伤停表 → toplists 的 injured 需重建
-  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true, created: adds.length, deleted: deleteIds.length });
 });
 
@@ -2042,17 +2111,23 @@ app.delete("/:id/matches/:matchId", async (c) => {
   if (m.status !== "pending") {
     return fail(c, 409, "只有未开打的比赛可以删除");
   }
-  // 伤停触发（§9.1 #7）：删除前快照该队/该赛季，提交后同请求重算（删掉的场次可能还在窗口里）。
-  // 按阶段 + 快照重算：单场删掉后 matchId 已解析不出球队，必须靠删除前快照。
-  const injurySnapshot = await snapshotStageEntities(c.env.DB, m.stage_id);
+  // 伤停触发（§9.1 #7）：删除前快照该队/该赛季并映射成伤停 id（删掉的场次可能还在窗口里）。
+  // 提交后入队 matches scan（T6b1）：单场删掉后 matchId 已解析不出球队，必须靠快照 id。
+  const injuryIds = await snapshotInjuryIds(c.env.DB, m.stage_id);
   await writeAndRebuild(c.env.DB, tid, m.stage_id, "delete_match", [
     c.env.DB.prepare("DELETE FROM match WHERE id = ?").bind(matchId),
   ]);
-  await recalcInjuriesForStage(c.env.DB, m.stage_id, "schedule_delete", injurySnapshot, {
-    actorUserId: c.get("user")!.id,
+  await enqueueInjuryScanAfterWrite(c.env, {
+    scope: "matches",
+    scopeKey: `m:${matchId}`,
+    generation: 0,
+    trigger: "schedule_delete",
+    actorUserId: c.get("user")?.id ?? null,
+    stageId: m.stage_id,
+    matchIds: [matchId],
+    ...(injuryIds.length ? { injuryIds } : {}),
+    readModelQueries: [`rebuild=toplists&tid=${tid}`],
   });
-  // 删场次会改伤停表 → toplists 的 injured 需重建
-  await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
   return c.json({ ok: true });
 });
 
@@ -2502,16 +2577,21 @@ app.delete("/:id/stages/:stageId/matches", async (c) => {
       .bind(stage.id)
       .first<{ n: number }>();
     if ((n?.n ?? 0) === 0) return c.json({ ok: true, deleted: 0 });
-    // 伤停触发（§9.1 #8）：清空阶段前快照实体，提交后同请求重算
-    const injurySnapshot = await snapshotStageEntities(c.env.DB, stage.id);
+    // 伤停触发（§9.1 #8）：清空阶段前快照实体并映射成伤停 id，提交后入队 scan（T6b1）
+    const injuryIds = await snapshotInjuryIds(c.env.DB, stage.id);
     await writeAndRebuild(c.env.DB, tid, stage.id, "delete_stage", [
       c.env.DB.prepare("DELETE FROM match WHERE stage_id = ?").bind(stage.id),
     ]);
-    await recalcInjuriesForStage(c.env.DB, stage.id, "schedule_clear", injurySnapshot, {
-      actorUserId: c.get("user")!.id,
+    await enqueueInjuryScanAfterWrite(c.env, {
+      scope: "stage",
+      scopeKey: String(stage.id),
+      generation: 0,
+      trigger: "schedule_clear",
+      actorUserId: c.get("user")?.id ?? null,
+      stageId: stage.id,
+      ...(injuryIds.length ? { injuryIds } : {}),
+      readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
     });
-    // 清空阶段会改伤停表 → toplists 的 injured 需重建
-    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
     return c.json({ ok: true });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -2648,14 +2728,19 @@ app.post("/:id/stages/:stageId/complete-double", async (c) => {
         )
       );
     }
-    // 伤停触发（§9.1 #9）：删除第二循环前快照实体，提交后同请求重算
-    const injurySnapshot = await snapshotStageEntities(c.env.DB, stage.id);
+    // 伤停触发（§9.1 #9）：删除第二循环前快照实体并映射成伤停 id，提交后入队 scan（T6b1）
+    const injuryIds = await snapshotInjuryIds(c.env.DB, stage.id);
     if (stmts.length > 0) await c.env.DB.batch(stmts);
-    await recalcInjuriesForStage(c.env.DB, stage.id, "complete_double", injurySnapshot, {
-      actorUserId: c.get("user")!.id,
+    await enqueueInjuryScanAfterWrite(c.env, {
+      scope: "stage",
+      scopeKey: String(stage.id),
+      generation: 0,
+      trigger: "complete_double",
+      actorUserId: c.get("user")?.id ?? null,
+      stageId: stage.id,
+      ...(injuryIds.length ? { injuryIds } : {}),
+      readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
     });
-    // 补全双循环会改伤停表 → toplists 的 injured 需重建
-    await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${tid}`);
     return c.json({
       ok: true,
       created: first.length,
