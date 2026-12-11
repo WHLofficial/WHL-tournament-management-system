@@ -84,11 +84,13 @@ function match(over: Partial<MatchDTO> = {}): MatchDTO {
   };
 }
 
-/** 只放行进 tab 必发的两个请求；其余路径记入 unexpected 并抛错，避免 mock 漏配被静默吞掉 */
+/** 只放行进 tab 必发的三个请求；其余路径记入 unexpected 并抛错，避免 mock 漏配被静默吞掉 */
 function prime(matches: MatchDTO[]) {
   apiMock.mockImplementation(async (path: string) => {
     if (path === "/api/admin/tournaments/1/matches") return { matches };
     if (path === "/api/admin/tournaments/1/team-players") return { playersByTeam: {} };
+    // 终场后台结算恢复：无未完成任务
+    if (path === "/api/admin/tournaments/1/finish-jobs") return { ok: true, jobs: [] };
     unexpected.push(path);
     throw new Error(`unexpected api path: ${path}`);
   });
