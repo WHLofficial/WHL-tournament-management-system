@@ -19,6 +19,15 @@ export type {
 export type Role = "coach" | "admin" | "superadmin";
 export type TournamentStatus = "draft" | "registering" | "running" | "archived";
 export type TournamentFormat = "single_elim" | "round_robin" | "group_knockout" | "custom";
+/** 赛季生命周期，跟随 Club：preparing 未开赛 → running 进行中 → settled 已结算（只读） */
+export type SeasonStatus = "preparing" | "running" | "settled";
+/** 赛事类型，与 Club `season_tournaments.competition_type` 对齐 */
+export type CompetitionType =
+  | "league_premier"
+  | "league_second"
+  | "champions_cup"
+  | "super_cup"
+  | "qualifying";
 export type StageKind = "elim" | "round_robin" | "group" | "qualifier";
 /**
  * 淘汰赛型阶段：有对阵树、没有积分榜。资格赛按树形淘汰推进，和 elim 同属一类；
@@ -57,6 +66,18 @@ export interface PlayerRow {
   created_at: string;
 }
 
+export interface SeasonRow {
+  id: number;
+  name: string;
+  weeks: number;
+  /** Club 赛季号（如 9）；未绑定 Club 的历史赛季为 null */
+  club_season: number | null;
+  status: SeasonStatus;
+  /** 最近一次与 Club 同步的时间；从未同步为 null */
+  club_synced_at: string | null;
+  created_at: string;
+}
+
 export interface TournamentRow {
   id: number;
   org_id: number;
@@ -67,6 +88,10 @@ export interface TournamentRow {
   config_json: string;
   created_by: number;
   created_at: string;
+  /** 所属赛季；历史赛事可能为 null */
+  season_id: number | null;
+  /** 赛事类型；未回填/未指定为 null */
+  competition_type: CompetitionType | null;
 }
 
 export interface StageRow {
@@ -857,6 +882,10 @@ export interface TournamentDTO {
   createdAt: string;
   entryCount: number;
   coverUrl: string | null;
+  /** 所属赛季；历史赛事/未回填时缺省或 null（DTO 映射在后续任务补齐） */
+  seasonId?: number | null;
+  /** 赛事类型；未指定时缺省或 null */
+  competitionType?: CompetitionType | null;
 }
 
 export interface EntryDTO {
