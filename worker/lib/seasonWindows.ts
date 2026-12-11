@@ -189,3 +189,235 @@ export function windowDeleteSql(): string {
            WHERE id = ? AND season_id = ?
              AND ${WINDOW_WRITE_GUARD}`;
 }
+
+// ── 批量克隆 / 生成（任务 6，spec §6.3/§6.4）────────────────────────────────
+//
+// 两条批量入口的共同口径：
+//   - 先算出完整计划（要写哪些行、哪些目标赛事要重映射），全部校验通过才落库；
+//     任何一条不合格就整体拒绝，不做「写一半」。
+//   - 落库后按目标赛事的当前阶段集合重算映射，与单窗口写入的 remap 完全同源。
+//   - 克隆按 competition_type 找目标赛事；源窗口缺类型或目标赛季缺该类型都算
+//     missing，调用方必须整体拒绝（静默丢窗口比报错更糟）。
+//   - 生成按 (tournament, stream, round, COALESCE(leg,0)) 预检唯一键，命中即 409，
+//     不用 INSERT OR IGNORE 掩盖半写。
+
+export type CloneSourceWindow = {
+  windowId: number;
+  tournamentId: number;
+  competitionType: string | null;
+  stream: string;
+  round: number;
+  leg: number | null;
+  week: number;
+  dayStart: number;
+  dayEnd: number;
+  slotOverride: string | null;
+};
+
+export type CloneWindowTarget = { tournamentId: number; windows: CloneSourceWindow[] };
+export type CloneMissingWindow = { competitionType: string | null; tournamentId: number | null };
+export type CloneOutOfRangeWindow = {
+  competitionType: string | null;
+  round: number;
+  leg: number | null;
+  week: number;
+};
+
+export type CloneWindowPlan = {
+  targets: CloneWindowTarget[];
+  missing: CloneMissingWindow[];
+  outOfRange: CloneOutOfRangeWindow[];
+};
+
+/** 源赛季窗口（带赛事类型与时刻覆盖）：克隆计划与落库共用一份读取口径。 */
+export function cloneSourceWindowsSql(fromSeasonId: number): string {
+  const id = Number.isInteger(fromSeasonId) && fromSeasonId > 0 ? fromSeasonId : 0;
+  return `SELECT rw.id AS window_id, rw.tournament_id, t.competition_type,
+                 rw.stream, rw.round, rw.leg, rw.week, rw.day_start, rw.day_end, rw.slot_override
+            FROM round_window rw
+            JOIN tournament t ON t.id = rw.tournament_id
+           WHERE rw.season_id = ${id}
+           ORDER BY rw.id`;
+}
+
+/**
+ * 克隆计划：按源窗口的 competition_type 匹配目标赛季同类型赛事。
+ * 同一类型有多个目标赛事时取 id 最小者（与赛季页展示顺序一致）；缺类型/缺赛事
+ * 都进 missing；week 超出目标赛季的窗口进 outOfRange，由路由整体拒绝。
+ */
+export function planWindowClone(input: {
+  source: CloneSourceWindow[];
+  targets: Array<{ id: number; competitionType: string | null }>;
+  targetWeeks: number;
+}): CloneWindowPlan {
+  const targetByType = new Map<string, number>();
+  for (const target of input.targets) {
+    if (target.competitionType && !targetByType.has(target.competitionType)) {
+      targetByType.set(target.competitionType, target.id);
+    }
+  }
+
+  const buckets = new Map<number, CloneSourceWindow[]>();
+  const missing: CloneMissingWindow[] = [];
+  const missingSeen = new Set<string>();
+  for (const row of input.source) {
+    const targetId = row.competitionType ? targetByType.get(row.competitionType) : undefined;
+    if (targetId == null) {
+      const key = row.competitionType ?? "(null)";
+      if (!missingSeen.has(key)) {
+        missingSeen.add(key);
+        missing.push({ competitionType: row.competitionType, tournamentId: null });
+      }
+      continue;
+    }
+    const list = buckets.get(targetId);
+    if (list) list.push(row);
+    else buckets.set(targetId, [row]);
+  }
+
+  const outOfRange = input.source
+    .filter((row) => row.week > input.targetWeeks)
+    .map((row) => ({
+      competitionType: row.competitionType,
+      round: row.round,
+      leg: row.leg,
+      week: row.week,
+    }));
+
+  return {
+    targets: [...buckets.entries()].map(([tournamentId, windows]) => ({ tournamentId, windows })),
+    missing,
+    outOfRange,
+  };
+}
+
+/** 批量窗口插入；参数顺序 seasonId, tournamentId, stream, round, leg, week, dayStart, dayEnd, slotOverride。 */
+export function windowInsertSql(): string {
+  return `INSERT OR IGNORE INTO round_window
+            (season_id, tournament_id, stream, round, leg, week, day_start, day_end, slot_override, locked_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`;
+}
+
+export type GenerateWindowsPlanInput = {
+  tournamentId: number;
+  stream: string;
+  roundFrom: number;
+  roundTo: number;
+  leg: number | null;
+  startWeek: number;
+  weekStep: number;
+  dayStart: number;
+  dayEnd: number;
+  seasonWeeks: number;
+};
+
+export type GenerateWindowRow = {
+  round: number;
+  leg: number | null;
+  week: number;
+  dayStart: number;
+  dayEnd: number;
+};
+
+export type GenerateWindowsPlan =
+  | { ok: true; rows: GenerateWindowRow[] }
+  | { ok: false; status: 400 | 409; message: string };
+
+/** 一次最多生成的轮数：防止误填范围把 batch 撑爆（正常联赛远小于此）。 */
+export const GENERATE_MAX_ROUNDS = 200;
+
+/**
+ * 生成计划：轮次范围 + 起始周 + 每轮间隔，逐轮展开成窗口行。
+ * 轮次倒挂/周次越界属于「范围不成立」→ 409（与批量语义一致，不做部分生成）；
+ * 字段类型与值域错误 → 400。最后一行必须落在赛季内，避免生成出赛季外窗口。
+ */
+export function planWindowGeneration(input: GenerateWindowsPlanInput): GenerateWindowsPlan {
+  for (const [name, value] of [
+    ["tournamentId", input.tournamentId],
+    ["roundFrom", input.roundFrom],
+    ["roundTo", input.roundTo],
+    ["startWeek", input.startWeek],
+    ["dayStart", input.dayStart],
+    ["dayEnd", input.dayEnd],
+  ] as const) {
+    if (!Number.isInteger(value)) {
+      return { ok: false, status: 400, message: `${name} 要是整数` };
+    }
+  }
+  if (input.tournamentId <= 0) {
+    return { ok: false, status: 400, message: "tournamentId 要是正整数" };
+  }
+  if (input.roundFrom < 0 || input.roundTo < 0) {
+    return { ok: false, status: 400, message: "round 要是不小于 0 的整数" };
+  }
+  if (input.leg !== null && input.leg !== 1 && input.leg !== 2) {
+    return { ok: false, status: 400, message: "leg 只能是 1 或 2" };
+  }
+  for (const [name, day] of [
+    ["dayStart", input.dayStart],
+    ["dayEnd", input.dayEnd],
+  ] as const) {
+    if (day < 1 || day > 7) {
+      return { ok: false, status: 400, message: `${name} 要在 1–7 之间` };
+    }
+  }
+  if (input.dayStart > input.dayEnd) {
+    return { ok: false, status: 400, message: "dayStart 不能晚于 dayEnd" };
+  }
+  if (input.roundFrom > input.roundTo) {
+    return { ok: false, status: 409, message: "轮次范围不合法：起始轮次不能大于结束轮次" };
+  }
+  if (input.roundTo - input.roundFrom + 1 > GENERATE_MAX_ROUNDS) {
+    return {
+      ok: false,
+      status: 409,
+      message: `一次最多生成 ${GENERATE_MAX_ROUNDS} 轮窗口`,
+    };
+  }
+  if (!Number.isInteger(input.weekStep) || input.weekStep < 1) {
+    return { ok: false, status: 409, message: "周次间隔要是不小于 1 的整数" };
+  }
+  if (input.startWeek < 1) {
+    return { ok: false, status: 409, message: `起始周要在 1–${input.seasonWeeks} 之间` };
+  }
+  const count = input.roundTo - input.roundFrom + 1;
+  const lastWeek = input.startWeek + (count - 1) * input.weekStep;
+  if (lastWeek > input.seasonWeeks) {
+    return {
+      ok: false,
+      status: 409,
+      message: `按此间隔最后一周是第 ${lastWeek} 周，超出赛季的 ${input.seasonWeeks} 周`,
+    };
+  }
+  const rows: GenerateWindowRow[] = [];
+  for (let i = 0; i < count; i += 1) {
+    rows.push({
+      round: input.roundFrom + i,
+      leg: input.leg,
+      week: input.startWeek + i * input.weekStep,
+      dayStart: input.dayStart,
+      dayEnd: input.dayEnd,
+    });
+  }
+  return { ok: true, rows };
+}
+
+/**
+ * 生成前的唯一键预检：返回范围内已存在的轮次（同赛事/同 stream/同 leg）。
+ * 参数已由 planWindowGeneration 校验，stream 再由路由按枚举收口。
+ */
+export function generateWindowConflictSql(input: {
+  tournamentId: number;
+  stream: string;
+  roundFrom: number;
+  roundTo: number;
+  leg: number | null;
+}): string {
+  const stream = `'${input.stream.replace(/'/g, "''")}'`;
+  return `SELECT DISTINCT round FROM round_window
+           WHERE tournament_id = ${input.tournamentId}
+             AND stream = ${stream}
+             AND round BETWEEN ${input.roundFrom} AND ${input.roundTo}
+             AND COALESCE(leg, 0) = ${input.leg ?? 0}
+           ORDER BY round`;
+}

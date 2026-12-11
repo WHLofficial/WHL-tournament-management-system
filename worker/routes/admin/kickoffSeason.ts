@@ -6,6 +6,8 @@
 //   PATCH  /seasons/:id                          改 weeks（settled 只读，不低已有窗口最大周次）
 //   GET    /seasons/:id/windows                  赛历窗口（按赛事分组，带占用状态）
 //   POST   /seasons/:id/windows                  新增窗口（写后重算阶段映射）
+//   POST   /seasons/:id/windows/clone            从指定赛季克隆窗口（按赛事类型映射）
+//   POST   /seasons/:id/windows/generate         批量生成窗口（轮次范围 + 周间隔）
 //   PATCH  /seasons/:id/windows/:windowId        只改周次/起止天/时刻覆盖（键不可变）
 //   DELETE /seasons/:id/windows/:windowId        删窗口（阶段映射级联）
 //
@@ -65,16 +67,22 @@ import {
 } from "../../lib/schedulePins";
 import { enqueueMatchesInjuryScans } from "../../lib/injury-scan-triggers";
 import {
+  cloneSourceWindowsSql,
+  generateWindowConflictSql,
   isWindowStream,
   loadWindowStages,
+  planWindowClone,
+  planWindowGeneration,
   remapWindowSql,
   validateWindowInput,
   windowDeleteSql,
+  windowInsertSql,
   windowIsUsed,
   windowListSql,
   windowUpdateSql,
   windowUsedSql,
   WINDOW_STREAMS,
+  type CloneSourceWindow,
   type SeasonWindowInput,
   type WindowUsageRow,
 } from "../../lib/seasonWindows";
@@ -766,6 +774,235 @@ app.delete("/:id/windows/:windowId", async (c) => {
     return windowWriteConflict(c, seasonId, windowId, "删除");
   }
   return c.json({ ok: true, deleted: windowId });
+});
+
+// POST /seasons/:id/windows/clone —— 从指定赛季克隆窗口（§6.3）。
+// body: { fromSeasonId }；目标 settled 只读。按源窗口的 competition_type 找目标赛季同类赛事：
+// 缺类型/缺赛事 → 409 missing，目标周数放不下 → 409 windows，两种都零写入。
+// 复制 stream/round/leg/week/起止天/时刻覆盖，locked_at 一律置空；唯一键冲突跳过并计数。
+app.post("/:id/windows/clone", async (c) => {
+  const seasonId = parseSeasonId(c.req.param("id"));
+  if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
+  const body = await readJsonBody(c);
+  if (body == null) return c.json({ message: "请求体不是合法 JSON" }, 400);
+  const fromSeasonId = body.fromSeasonId;
+  if (typeof fromSeasonId !== "number" || !Number.isInteger(fromSeasonId) || fromSeasonId <= 0) {
+    return c.json({ message: "fromSeasonId 要是正整数" }, 400);
+  }
+
+  const target = await c.env.DB.prepare("SELECT id, weeks, status FROM season WHERE id = ?")
+    .bind(seasonId)
+    .first<{ id: number; weeks: number; status: string }>();
+  if (!target) return seasonNotFound(c);
+  if (target.status === "settled") return c.json({ message: "赛季已结算，赛历只读" }, 409);
+  if (fromSeasonId === seasonId) {
+    return c.json({ message: "不能从当前赛季自身克隆" }, 409);
+  }
+
+  const source = await c.env.DB.prepare("SELECT id FROM season WHERE id = ?")
+    .bind(fromSeasonId)
+    .first<{ id: number }>();
+  if (!source) return c.json({ message: "源赛季不存在" }, 404);
+
+  const { results: sourceRows } = await c.env.DB.prepare(cloneSourceWindowsSql(fromSeasonId)).all<{
+    window_id: number;
+    tournament_id: number;
+    competition_type: string | null;
+    stream: string;
+    round: number;
+    leg: number | null;
+    week: number;
+    day_start: number;
+    day_end: number;
+    slot_override: string | null;
+  }>();
+  const { results: targetTournaments } = await c.env.DB.prepare(
+    "SELECT id, competition_type FROM tournament WHERE season_id = ? ORDER BY id"
+  )
+    .bind(seasonId)
+    .all<{ id: number; competition_type: string | null }>();
+
+  const sourceWindows: CloneSourceWindow[] = (sourceRows ?? []).map((row) => ({
+    windowId: row.window_id,
+    tournamentId: row.tournament_id,
+    competitionType: row.competition_type,
+    stream: row.stream,
+    round: row.round,
+    leg: row.leg,
+    week: row.week,
+    dayStart: row.day_start,
+    dayEnd: row.day_end,
+    slotOverride: row.slot_override,
+  }));
+  const plan = planWindowClone({
+    source: sourceWindows,
+    targets: (targetTournaments ?? []).map((row) => ({
+      id: row.id,
+      competitionType: row.competition_type,
+    })),
+    targetWeeks: target.weeks,
+  });
+  if (plan.missing.length > 0) {
+    return c.json(
+      {
+        message: `目标赛季缺少对应类型的赛事：${plan.missing
+          .map((item) => item.competitionType ?? "未分类")
+          .join("、")}`,
+        missing: plan.missing,
+      },
+      409
+    );
+  }
+  if (plan.outOfRange.length > 0) {
+    return c.json(
+      {
+        message: `源窗口超出目标赛季的 ${target.weeks} 周：${plan.outOfRange
+          .map((item) => `第 ${item.week} 周`)
+          .join("、")}`,
+        windows: plan.outOfRange,
+      },
+      409
+    );
+  }
+
+  const inserts: D1PreparedStatement[] = [];
+  for (const group of plan.targets) {
+    for (const row of group.windows) {
+      inserts.push(
+        c.env.DB.prepare(windowInsertSql()).bind(
+          seasonId,
+          group.tournamentId,
+          row.stream,
+          row.round,
+          row.leg,
+          row.week,
+          row.dayStart,
+          row.dayEnd,
+          row.slotOverride
+        )
+      );
+    }
+  }
+
+  // 写后按目标赛事的当前阶段集合重算映射；与插入同一 batch，避免「窗口落了、映射没落」。
+  const remap: string[] = [];
+  for (const group of plan.targets) {
+    const stages = await loadWindowStages(c.env.DB, group.tournamentId);
+    remap.push(...remapWindowSql(group.tournamentId, stages));
+  }
+  let created = 0;
+  if (inserts.length > 0) {
+    const results = await c.env.DB.batch([
+      ...inserts,
+      ...remap.map((sql) => c.env.DB.prepare(sql)),
+    ]);
+    created = results
+      .slice(0, inserts.length)
+      .reduce((sum, result) => sum + (result.meta.changes ?? 0), 0);
+  }
+
+  return c.json({ ok: true, created, skipped: inserts.length - created, missing: [] });
+});
+
+// POST /seasons/:id/windows/generate —— 批量生成窗口（§6.3）。
+// body: { tournamentId, stream, roundFrom, roundTo, leg, startWeek, weekStep, dayStart, dayEnd }。
+// 先整体校验（值域 400 / 范围与越界 409），再按唯一键预检：命中任一轮就 409 列出轮次，
+// 不写任何行；全部通过才一次 batch 插入并重算映射。
+app.post("/:id/windows/generate", async (c) => {
+  const seasonId = parseSeasonId(c.req.param("id"));
+  if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
+  const body = await readJsonBody(c);
+  if (body == null) return c.json({ message: "请求体不是合法 JSON" }, 400);
+
+  const { tournamentId, stream, roundFrom, roundTo, leg, startWeek, weekStep, dayStart, dayEnd } = body;
+  for (const [name, value] of Object.entries({
+    tournamentId,
+    roundFrom,
+    roundTo,
+    startWeek,
+    weekStep,
+    dayStart,
+    dayEnd,
+  })) {
+    if (typeof value !== "number" || !Number.isInteger(value)) {
+      return c.json({ message: `${name} 要是整数` }, 400);
+    }
+  }
+  if (!isWindowStream(stream)) {
+    return c.json({ message: `stream 只能是 ${WINDOW_STREAMS.join("/")}` }, 400);
+  }
+  if (leg != null && leg !== 1 && leg !== 2) {
+    return c.json({ message: "leg 只能是 1 或 2" }, 400);
+  }
+
+  const season = await c.env.DB.prepare("SELECT id, weeks, status FROM season WHERE id = ?")
+    .bind(seasonId)
+    .first<{ id: number; weeks: number; status: string }>();
+  if (!season) return seasonNotFound(c);
+  if (season.status === "settled") return c.json({ message: "赛季已结算，赛历只读" }, 409);
+
+  const tournament = await c.env.DB.prepare("SELECT id, season_id FROM tournament WHERE id = ?")
+    .bind(tournamentId)
+    .first<{ id: number; season_id: number | null }>();
+  if (!tournament) return c.json({ message: "赛事不存在" }, 404);
+  if (tournament.season_id !== seasonId) return c.json({ message: "赛事不属于该赛季" }, 409);
+
+  const plan = planWindowGeneration({
+    tournamentId: tournamentId as number,
+    stream,
+    roundFrom: roundFrom as number,
+    roundTo: roundTo as number,
+    leg: leg ?? null,
+    startWeek: startWeek as number,
+    weekStep: weekStep as number,
+    dayStart: dayStart as number,
+    dayEnd: dayEnd as number,
+    seasonWeeks: season.weeks,
+  });
+  if (!plan.ok) return c.json({ message: plan.message }, plan.status);
+
+  const { results: conflicts } = await c.env.DB.prepare(
+    generateWindowConflictSql({
+      tournamentId: tournamentId as number,
+      stream,
+      roundFrom: roundFrom as number,
+      roundTo: roundTo as number,
+      leg: leg ?? null,
+    })
+  ).all<{ round: number }>();
+  const rounds = (conflicts ?? []).map((row) => row.round);
+  if (rounds.length > 0) {
+    return c.json(
+      {
+        message: `第 ${rounds.join("、")} 轮已有窗口，请先删除或修改现有窗口`,
+        rounds,
+      },
+      409
+    );
+  }
+
+  const stages = await loadWindowStages(c.env.DB, tournamentId as number);
+  const inserts = plan.rows.map((row) =>
+    c.env.DB.prepare(windowInsertSql()).bind(
+      seasonId,
+      tournamentId,
+      stream,
+      row.round,
+      row.leg,
+      row.week,
+      row.dayStart,
+      row.dayEnd,
+      null
+    )
+  );
+  const results = await c.env.DB.batch([
+    ...inserts,
+    ...remapWindowSql(tournamentId as number, stages).map((sql) => c.env.DB.prepare(sql)),
+  ]);
+  const created = results
+    .slice(0, inserts.length)
+    .reduce((sum, result) => sum + (result.meta.changes ?? 0), 0);
+  return c.json({ ok: true, created, skipped: inserts.length - created });
 });
 
 // GET /seasons/current —— 当前赛季（取最新 season 行）。
