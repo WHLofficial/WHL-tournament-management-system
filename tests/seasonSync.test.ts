@@ -12,9 +12,16 @@ function db() {
   const sqlite = new DatabaseSync(":memory:");
   applyMigrations(sqlite);
   sqlite.prepare("INSERT INTO user (id,name,password_hash) VALUES (1,'tester','x')").run();
-  sqlite.prepare("INSERT INTO season (id,name,weeks,club_season,status) VALUES (1,'S9',31,9,'running')").run();
+  sqlite.prepare("INSERT INTO season (id,name,weeks,club_season,status) VALUES (1,'S9',30,9,'running')").run();
   sqlite.prepare("INSERT INTO tournament (id,org_id,name,format,status,created_by) VALUES (1,1,'S9 | 顶级联赛','round_robin','running',1)").run();
   sqlite.prepare("INSERT INTO tournament (id,org_id,name,format,status,created_by) VALUES (4,1,'S10 | 冠军杯','group_knockout','draft',1)").run();
+  return sqlite;
+}
+
+function emptyDb() {
+  const sqlite = new DatabaseSync(":memory:");
+  applyMigrations(sqlite);
+  sqlite.prepare("INSERT INTO user (id,name,password_hash) VALUES (1,'tester','x')").run();
   return sqlite;
 }
 
@@ -37,7 +44,7 @@ describe("syncClubSeason", () => {
     expect(r.skipped).toBeUndefined();
     expect(sqlite.prepare("SELECT status FROM season WHERE id=1").get()).toEqual({ status: "settled" });
     const s10 = sqlite.prepare("SELECT id,weeks,status,club_season FROM season WHERE club_season=10").get() as any;
-    expect(s10).toMatchObject({ weeks: 31, status: "preparing", club_season: 10 });
+    expect(s10).toMatchObject({ weeks: 30, status: "preparing", club_season: 10 });
     expect(sqlite.prepare("SELECT season_id,competition_type FROM tournament WHERE id=4").get()).toEqual({ season_id: s10.id, competition_type: "champions_cup" });
     expect(r.adoptedTournamentIds).toEqual([4]);
   });
@@ -70,7 +77,7 @@ describe("syncClubSeason", () => {
     expect(r.createdSeason).toBeUndefined();
     expect(sqlite.prepare("SELECT status FROM season WHERE id=1").get()).toEqual({ status: "settled" });
     // 已同步的赛季不能被重置回 Club 的旧状态以外的值；weeks 保持不变。
-    expect(sqlite.prepare("SELECT weeks FROM season WHERE club_season=10").get()).toEqual({ weeks: 31 });
+    expect(sqlite.prepare("SELECT weeks FROM season WHERE club_season=10").get()).toEqual({ weeks: 30 });
   });
 
   it("binds an existing season by name without overwriting its weeks", async () => {
@@ -108,6 +115,34 @@ describe("syncClubSeason", () => {
     expect(sqlite.prepare("SELECT season_id FROM tournament WHERE id=6").get()).toEqual({ season_id: 1 });
     // 类型非法时仍按名字回填，不写入非法值。
     expect(sqlite.prepare("SELECT competition_type FROM tournament WHERE id=4").get()).toEqual({ competition_type: "champions_cup" });
+  });
+
+  it("defaults to 31 weeks when Tour has no prior season", async () => {
+    const sqlite = emptyDb();
+    const r = await syncClubSeason(createTestD1(sqlite), {
+      all: [{ season: 10, status: "preparing" }],
+      latest: { season: { season: 10, status: "preparing" }, tournaments: [] },
+    } as ClubSeasonPayload);
+    expect(r.createdSeason).toBe(10);
+    expect(sqlite.prepare("SELECT weeks FROM season WHERE club_season=10").get()).toEqual({ weeks: 31 });
+  });
+
+  it("reports mismatch and wrongSeason without writing the bound tournament", async () => {
+    const sqlite = db();
+    sqlite.prepare("INSERT INTO tournament (id,org_id,name,format,status,created_by,season_id,competition_type) VALUES (7,1,'S9 | 顶级联赛 常规赛','round_robin','running',1,1,'league_premier')").run();
+    const r = await syncClubSeason(createTestD1(sqlite), {
+      all: [{ season: 10, status: "preparing" }],
+      latest: {
+        season: { season: 10, status: "preparing" },
+        tournaments: [{ id: 1, tournamentId: 7, competitionType: "league_second" }],
+      },
+    } as ClubSeasonPayload);
+    expect(r.issues.some((i) => i.includes("wrongSeason"))).toBe(true);
+    expect(r.issues.some((i) => i.includes("mismatch"))).toBe(true);
+    expect(sqlite.prepare("SELECT season_id,competition_type FROM tournament WHERE id=7").get()).toEqual({
+      season_id: 1,
+      competition_type: "league_premier",
+    });
   });
 });
 

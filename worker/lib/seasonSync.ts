@@ -196,14 +196,27 @@ export async function syncClubSeason(db: D1Database, payload: ClubSeasonPayload)
       continue;
     }
     const row = await db
-      .prepare("SELECT id FROM tournament WHERE id = ?")
+      .prepare("SELECT id, name, season_id, competition_type FROM tournament WHERE id = ?")
       .bind(tournamentId)
-      .first<{ id: number }>();
+      .first<{ id: number; name: string; season_id: number | null; competition_type: CompetitionType | null }>();
     if (!row) {
-      issues.push(`Club 绑定的 Tour 赛事 ${tournamentId} 不存在`);
+      issues.push(`missing：Club 绑定的 Tour 赛事 ${tournamentId} 不存在`);
       continue;
     }
-    if (isCompetitionType(bind.competitionType)) boundTypes.set(tournamentId, bind.competitionType);
+    if (isCompetitionType(bind.competitionType)) {
+      // 绑定与现状不一致只报告、不写库（赛事可能被人手动改过，自动纠正会覆盖人工决策）。
+      if (row.season_id !== null && row.season_id !== seasonId) {
+        issues.push(
+          `wrongSeason：赛事 ${row.id}（${row.name}）属于赛季 ${row.season_id}，Club 绑定到 ${name}（season_id=${seasonId}）`,
+        );
+      }
+      if (row.competition_type !== null && row.competition_type !== bind.competitionType) {
+        issues.push(
+          `mismatch：赛事 ${row.id}（${row.name}）类型为 ${row.competition_type}，Club 绑定为 ${bind.competitionType}`,
+        );
+      }
+      boundTypes.set(tournamentId, bind.competitionType);
+    }
   }
 
   // 按名字前缀收养孤儿赛事；已属于别的赛季只报告、不改绑，属于本季则保持幂等。
