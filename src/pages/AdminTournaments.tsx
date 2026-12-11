@@ -84,7 +84,11 @@ export function AdminTournaments() {
 
   useEffect(() => {
     // 选完赛季 + 类型自动给出「S10 | 顶级联赛」；手改过名称就不再覆盖
-    if (nameTouched || !season || !competitionLabel) return;
+    if (nameTouched) return;
+    if (!season || !competitionLabel) {
+      setName("");
+      return;
+    }
     setName(`${season.name} | ${competitionLabel}`);
   }, [nameTouched, season, competitionLabel]);
 
@@ -165,8 +169,9 @@ export function AdminTournaments() {
               >
                 <option value="">不指定</option>
                 {(seasons ?? []).map((s) => (
-                  <option key={s.id} value={s.id}>
+                  <option key={s.id} value={s.id} disabled={s.status === "settled"}>
                     {s.name}
+                    {s.status === "settled" ? "（已结算）" : ""}
                   </option>
                 ))}
               </select>

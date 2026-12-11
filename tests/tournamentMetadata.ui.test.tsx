@@ -224,6 +224,8 @@ describe("新建赛事：赛季与赛事类型", () => {
 
     // 已结算的 S9 不作为默认，最近一个准备中的 S10 选中
     expect(seasonSelect().value).toBe("2");
+    const settledOption = [...seasonSelect().options].find((o) => (o.textContent ?? "").includes("S9"));
+    expect(settledOption?.disabled).toBe(true);
 
     await select(await screenText("顶级联赛"), "league_premier");
     expect(inputValue("赛事名称")).toBe("S10 | 顶级联赛");
@@ -244,6 +246,18 @@ describe("新建赛事：赛季与赛事类型", () => {
     );
     // 老行为保留：建完直接进赛事详情
     expect(text()).toContain("赛事详情占位");
+  });
+
+  it("清空赛季和类型后，自动填的名称不残留", async () => {
+    prime({ seasons: [season({ id: 2, name: "S10" })] });
+    await mount();
+
+    await select(screenText("顶级联赛"), "league_premier");
+    expect(inputValue("赛事名称")).toBe("S10 | 顶级联赛");
+
+    await select(seasonSelect(), "");
+    await select(field("赛事类型").querySelector("select") as HTMLSelectElement, "");
+    expect(inputValue("赛事名称")).toBe("");
   });
 
   it("手改过名称后，换类型不再覆盖名称", async () => {
