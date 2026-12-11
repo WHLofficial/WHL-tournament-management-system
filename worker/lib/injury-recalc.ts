@@ -114,8 +114,8 @@ const MAX_LIST_LENGTH = 2000;
 const MAX_READ_MODEL_QUERIES = 10;
 /** 每次收尾最多带 3 条读模型查询（design §5.3），空 scope 与 chunk 共用。 */
 const MAX_ENQUEUED_READ_MODEL = 3;
-/** recover 的三段扫描各自固定 1 条读 + 1 条 batch，预算按 3 读 + 3 写钉死。 */
-const RECOVER_SCOPE_QUERY_BUDGET = 6;
+/** recover 的三段扫描各 1 条读，写操作合并成一个 batch：预算按 3 读 + 1 写钉死。 */
+const RECOVER_SCOPE_QUERY_BUDGET = 4;
 /** finish 重建：1 条读 + 1 条批量插入/计数更新。 */
 const RECOVER_FINISH_QUERY_BUDGET = 2;
 
@@ -539,7 +539,7 @@ async function runScan(env: Bindings, descriptor: InjuryRecalcDescriptor): Promi
           .prepare(
             `UPDATE injury_recalc_scope
                 SET read_model_queries_json = ?, "trigger" = ?, actor_user_id = ?, updated_at = ?
-              WHERE id = ?`,
+              WHERE id = ? AND status IN ('pending','running')`,
           )
           .bind(
             JSON.stringify(mergedQueries),
@@ -577,14 +577,15 @@ async function runScan(env: Bindings, descriptor: InjuryRecalcDescriptor): Promi
     env.DB
       .prepare(
         `UPDATE injury_recalc_scope
-            SET ids_json = ?, cursor = 0, status = 'pending', attempts = 0, failed_count = 0,
-                skipped_count = 0, last_skipped_code = NULL, last_error = NULL,
+            SET ids_json = ?, cursor = 0, chunk_size = ?, status = 'pending', attempts = 0,
+                failed_count = 0, skipped_count = 0, last_skipped_code = NULL, last_error = NULL,
                 read_model_enqueued = 0, read_model_queries_json = ?, "trigger" = ?,
                 actor_user_id = ?, updated_at = ?
           WHERE id = ?`,
       )
       .bind(
         JSON.stringify(ids),
+        CHUNK_SIZE,
         JSON.stringify(queries),
         descriptor.trigger,
         descriptor.actorUserId,
@@ -768,15 +769,25 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
 
   if (downgrade) {
     // 缩到 1 条原地重排：不算失败、不动 attempts，也不碰 finish 标志与读模型。
+    // 本段已处理出的失败与 skipped 状态必须一起落库，否则重排后会被洗掉。
     await env.DB.batch([
       env.DB
         .prepare(
           `UPDATE injury_recalc_scope
-              SET chunk_size = 1, cursor = ?, status = 'pending', skipped_count = ?,
-                  last_skipped_code = ?, updated_at = ?
+              SET chunk_size = 1, cursor = ?, status = 'pending', failed_count = ?,
+                  skipped_count = ?, last_skipped_code = ?, last_error = COALESCE(?, last_error),
+                  updated_at = ?
             WHERE id = ?`,
         )
-        .bind(cursor, row.skippedCount + skipped, lastSkippedCode, now, scopeId),
+        .bind(
+          cursor,
+          row.failedCount + failed,
+          row.skippedCount + skipped,
+          lastSkippedCode,
+          lastError,
+          now,
+          scopeId,
+        ),
       chunkJobStmt(env.DB, scopeId),
     ]);
     return;
@@ -817,8 +828,8 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
     checkpointStmt(checkpointDb, scopeId, {
       cursor,
       status,
-      // 失败的 scope 至少留一次 attempts 痕迹；本 chunk 干净时不清掉前一轮的次数。
-      attempts: failedTotal > 0 ? Math.max(row.attempts, 1) : 0,
+      // 失败只在本段真实失败时 +1；本段干净（即使历史 failed_count>0）也要清零。
+      attempts: failed > 0 ? row.attempts + 1 : 0,
       failedCount: failedTotal,
       skippedCount: row.skippedCount + skipped,
       lastSkippedCode,
@@ -869,7 +880,7 @@ export async function runInjuryRecalcJob(env: Bindings, payload: string): Promis
  * 以及 done 但读模型还没排上的 scope（design §5.3）。
  */
 export async function recoverInjuryScopes(db: D1Database): Promise<void> {
-  // 三段扫描各 1 条读 + 1 条 batch：行数再多也不再逐行开销，cron 的查询数固定。
+  // 三段扫描各 1 条读，全部写语句合并成一个 batch：查询数固定为 3 读 + 1 写。
   const budget = budgetedD1(db, RECOVER_SCOPE_QUERY_BUDGET);
   const now = new Date().toISOString();
   const staleBefore = new Date(Date.now() - STALE_SCOPE_MS).toISOString();
@@ -913,8 +924,6 @@ export async function recoverInjuryScopes(db: D1Database): Promise<void> {
       );
     }
   }
-  if (staleStatements.length > 0) await budget.db.batch(staleStatements);
-
   const lost = await budget.db
     .prepare(
       `SELECT ${SCOPE_COLUMNS} FROM injury_recalc_scope s
@@ -928,7 +937,6 @@ export async function recoverInjuryScopes(db: D1Database): Promise<void> {
     )
     .all<ScopeRow>();
   const lostStatements = (lost.results ?? []).map((row) => chunkJobStmt(budget.db, row.id));
-  if (lostStatements.length > 0) await budget.db.batch(lostStatements);
 
   const unqueued = await budget.db
     .prepare(
@@ -948,7 +956,8 @@ export async function recoverInjuryScopes(db: D1Database): Promise<void> {
         .bind(now, row.id),
     );
   }
-  if (unqueuedStatements.length > 0) await budget.db.batch(unqueuedStatements);
+  const statements = [...staleStatements, ...lostStatements, ...unqueuedStatements];
+  if (statements.length > 0) await budget.db.batch(statements);
 }
 
 /**

@@ -13,7 +13,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { Bindings } from "../worker/env";
 import { createTestDb, insertPlayer, sqlAll, sqlGet } from "./d1";
-import { DbQueryBudgetExceeded } from "../worker/lib/db-budget";
+import { budgetedD1, DbQueryBudgetExceeded } from "../worker/lib/db-budget";
 import {
   enqueueInjuryRecalcScan,
   recoverFinishInjuryDeferred,
@@ -298,23 +298,60 @@ function failRecalcFor(base: D1Database, injuryId: number): D1Database {
   }) as D1Database;
 }
 
-/** 第 n 次读 injury 核心行时抛预算超限：验证 chunk 用原始 DB 落失败状态，而不是卡在 running。 */
-function failCoreReadWithBudget(base: D1Database, n: number): D1Database {
-  let seen = 0;
+/**
+ * 真实预算句柄：读路径走 budgetedD1，计数越界时由它自己抛 DbQueryBudgetExceeded；
+ * batch 走原始句柄（生产里 checkpoint 的兜底就是裸 env.DB，正是要验证的路径）。
+ * rawBatches 记录落到原始句柄的 batch 次数。
+ */
+function exhaustedReadDb(base: D1Database, limit: number): { db: D1Database; rawBatches: () => number } {
+  const budget = budgetedD1(base, limit);
+  let rawBatches = 0;
+  const db = new Proxy(base, {
+    get(target, prop) {
+      if (prop === "prepare") return (sql: string) => budget.db.prepare(sql);
+      if (prop === "batch") {
+        return (statements: D1PreparedStatement[]) => {
+          rawBatches += 1;
+          return target.batch(statements);
+        };
+      }
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  }) as D1Database;
+  return { db, rawBatches: () => rawBatches };
+}
+
+/** 记录每次 batch 的语句数：验证 recover 把三段写合并成一个 batch。 */
+function batchSizesDb(base: D1Database): { db: D1Database; sizes: () => number[] } {
+  const sizes: number[] = [];
+  const db = new Proxy(base, {
+    get(target, prop) {
+      if (prop === "batch") {
+        return (statements: D1PreparedStatement[]) => {
+          sizes.push(statements.length);
+          return target.batch(statements);
+        };
+      }
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  }) as D1Database;
+  return { db, sizes: () => sizes };
+}
+
+/** 读到 scope 行后立刻把它改成 status（模拟另一个 worker 抢先结束该 scope）。 */
+function flipScopeAfterSelect(base: D1Database, sqlite: DatabaseSync, status: string): D1Database {
   const wrap = (sql: string, statement: Prep): Prep =>
     new Proxy(statement, {
       get(target, prop) {
         if (prop === "bind") return (...values: unknown[]) => wrap(sql, target.bind(...values));
         const value: unknown = Reflect.get(target, prop, target);
-        const coreRead =
-          (prop === "first" || prop === "all") &&
-          /\bFROM injury\b/i.test(sql) &&
-          !sql.includes("injury_recalc_scope");
-        if (coreRead) {
-          return (...args: unknown[]) => {
-            seen += 1;
-            if (seen === n) return Promise.reject(new DbQueryBudgetExceeded(29, 28));
-            return (value as (...a: unknown[]) => unknown).apply(target, args);
+        if (prop === "first" && /FROM injury_recalc_scope\s+WHERE scope = \?/.test(sql)) {
+          return async (...args: unknown[]) => {
+            const row = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+            sqlite.prepare("UPDATE injury_recalc_scope SET status = ?").run(status);
+            return row;
           };
         }
         return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
@@ -554,6 +591,26 @@ describe("scan", () => {
     expect(jobs(sqlite).filter((j) => j.payload.startsWith('{"phase":"chunk"'))).toHaveLength(1);
   });
 
+  it("cursor>0 合并时 scope 已被别的 worker 结束：不覆盖它的查询与 trigger", async () => {
+    const { sqlite, db } = fixture();
+    const env = testEnv(db);
+    await scan(env, sqlite, descriptor({ scope: "players", playerIds: [990], injuryIds: [2, 3] }));
+    const id = scopeRows(sqlite)[0].id;
+    sqlite.prepare("UPDATE injury_recalc_scope SET cursor = 1 WHERE id = ?").run(id);
+    // 读到 pending 行后立刻改成 done：合并 UPDATE 必须带 status 守卫，不能把终态改回去。
+    const racing = testEnv(flipScopeAfterSelect(db, sqlite, "done"));
+
+    await scan(racing, sqlite, descriptor({ scope: "players", playerIds: [990], injuryIds: [1], readModelQueries: ["rebuild=active"] }));
+
+    expect(getScope(sqlite, id)).toMatchObject({
+      status: "done",
+      cursor: 1,
+      ids_json: "[2,3]",
+      read_model_queries_json: "[]",
+      trigger: "cron",
+    });
+  });
+
   it("非 sweep 的 scan payload 可以省略 scopeKey（由解析结果生成）", async () => {
     const { sqlite, db } = fixture();
     const payload = JSON.stringify({
@@ -580,7 +637,7 @@ describe("scan", () => {
     sqlite
       .prepare(
         `UPDATE injury_recalc_scope
-            SET status = ?, cursor = 1, attempts = 2, failed_count = 2, skipped_count = 1,
+            SET status = ?, cursor = 1, chunk_size = 1, attempts = 2, failed_count = 2, skipped_count = 1,
                 last_skipped_code = 'injury_not_found', read_model_enqueued = 1,
                 last_error = 'old', read_model_queries_json = '["rebuild=active"]'
           WHERE id = ?`,
@@ -592,6 +649,7 @@ describe("scan", () => {
     expect(scope).toMatchObject({
       status: "pending",
       cursor: 0,
+      chunk_size: 2,
       attempts: 0,
       failed_count: 0,
       skipped_count: 0,
@@ -759,7 +817,7 @@ describe("chunk", () => {
     expect(readModelJobs(sqlite).map((j) => j.payload)).toEqual(["rebuild=active"]);
   });
 
-  it("tournament 预算超限：原始 DB 落 failed、游标不动、last_error=query_budget_exceeded", async () => {
+  it("tournament 预算超限：真实预算耗尽后仍用原始 DB 落 failed、游标不动", async () => {
     const { sqlite, db } = fixture();
     insertFinishJob(sqlite);
     const id = insertScope(sqlite, {
@@ -771,9 +829,12 @@ describe("chunk", () => {
       chunk_size: 1,
       queries: ["rebuild=toplists&tid=7"],
     });
+    // 前 2 条是 chunk 自己的读/写，第 3 条核心读取真正耗尽预算。
+    const budgeted = exhaustedReadDb(db, 2);
 
-    await expect(chunk(testEnv(failCoreReadWithBudget(db, 1)), id)).rejects.toThrow(/DB query budget exceeded/);
+    await expect(chunk(testEnv(budgeted.db), id)).rejects.toBeInstanceOf(DbQueryBudgetExceeded);
 
+    expect(budgeted.rawBatches()).toBe(1);
     expect(getScope(sqlite, id)).toMatchObject({
       status: "failed",
       cursor: 0,
@@ -788,18 +849,79 @@ describe("chunk", () => {
     });
   });
 
-  it("预算超限且 chunk_size>1：降为 1 原地重排，不记失败", async () => {
+  it("预算超限且 chunk_size>1：降为 1 原地重排，保留本段已记的失败", async () => {
     const { sqlite, db } = fixture();
     const id = insertScope(sqlite, { ids: [1, 2], queries: ["rebuild=active"] });
+    // 第 1 条核心读取业务失败（failed_count+1），第 2 条核心读取触发真实预算耗尽。
+    const budgeted = exhaustedReadDb(failRecalcFor(db, 1), 3);
 
-    await chunk(testEnv(failCoreReadWithBudget(db, 1)), id);
+    await chunk(testEnv(budgeted.db), id);
 
+    expect(budgeted.rawBatches()).toBe(1);
+    expect(getScope(sqlite, id)).toMatchObject({
+      chunk_size: 1,
+      cursor: 1,
+      status: "pending",
+      attempts: 0,
+      failed_count: 1,
+      last_error: "boom",
+      read_model_enqueued: 0,
+    });
+    expect(jobs(sqlite).filter((j) => j.payload.startsWith('{"phase":"chunk"'))).toHaveLength(1);
+  });
+
+  it("降级重排不清上段 failed_count/last_error：本段还没失败时原样保留", async () => {
+    const { sqlite, db } = fixture();
+    const id = insertScope(sqlite, {
+      ids: [1, 2],
+      failed_count: 1,
+      last_error: "old_boom",
+      queries: ["rebuild=active"],
+    });
+    // 第 1 条自身的第一条查询还没跑完预算就耗尽：降级时不能把上段失败丢掉。
+    const budgeted = exhaustedReadDb(db, 3);
+
+    await chunk(testEnv(budgeted.db), id);
+
+    expect(budgeted.rawBatches()).toBe(1);
     expect(getScope(sqlite, id)).toMatchObject({
       chunk_size: 1,
       cursor: 0,
       status: "pending",
+      failed_count: 1,
+      last_error: "old_boom",
+      read_model_enqueued: 0,
+    });
+  });
+
+  it("tournament chunk_size=2 第二条耗尽：降为 1 重排，不丢 failed_count/last_error", async () => {
+    const { sqlite, db } = fixture();
+    insertFinishJob(sqlite);
+    const id = insertScope(sqlite, {
+      scope: "tournament",
+      scope_key: "70:2",
+      generation: 2,
+      trigger: "finish",
+      // 5 是 not_auto、6 不存在：都只花 1 条查询就 skip，第二条耗尽预算。
+      ids: [5, 6],
+      failed_count: 1,
+      last_error: "old_boom",
+      queries: ["rebuild=toplists&tid=7"],
+    });
+    const budgeted = exhaustedReadDb(db, 3);
+
+    await chunk(testEnv(budgeted.db), id);
+
+    expect(budgeted.rawBatches()).toBe(1);
+    expect(getScope(sqlite, id)).toMatchObject({
+      chunk_size: 1,
+      cursor: 1,
+      status: "pending",
       attempts: 0,
-      failed_count: 0,
+      failed_count: 1,
+      skipped_count: 1,
+      last_skipped_code: "not_auto",
+      last_error: "old_boom",
       read_model_enqueued: 0,
     });
     expect(jobs(sqlite).filter((j) => j.payload.startsWith('{"phase":"chunk"'))).toHaveLength(1);
@@ -835,21 +957,72 @@ describe("chunk", () => {
     expect(readModelJobs(sqlite).map((j) => j.payload)).toEqual(["rebuild=active"]);
   });
 
-  it("预算超限（非 tournament，chunk_size=1）：用原始 DB 记失败并推进，不卡 running", async () => {
+  it("预算超限（非 tournament，chunk_size=1）：真实预算耗尽后用原始 DB 记失败并推进", async () => {
     const { sqlite, db } = fixture();
     const id = insertScope(sqlite, { ids: [1], chunk_size: 1, queries: ["rebuild=active"] });
+    const budgeted = exhaustedReadDb(db, 2);
 
-    await chunk(testEnv(failCoreReadWithBudget(db, 2)), id);
+    await chunk(testEnv(budgeted.db), id);
 
+    expect(budgeted.rawBatches()).toBe(1);
     const scope = getScope(sqlite, id);
     expect(scope).toMatchObject({
       cursor: 1,
       status: "failed",
+      attempts: 1,
       failed_count: 1,
       read_model_enqueued: 1,
     });
     expect(scope.last_error).toBe("query_budget_exceeded");
     expect(readModelJobs(sqlite).map((j) => j.payload)).toEqual(["rebuild=active"]);
+  });
+
+  it("终态无失败时 attempts 清零：上段失败过也不保留", async () => {
+    const { sqlite, db } = fixture();
+    const id = insertScope(sqlite, {
+      ids: [1, 2],
+      cursor: 1,
+      chunk_size: 1,
+      attempts: 2,
+      failed_count: 1,
+      last_error: "old_boom",
+      queries: ["rebuild=active"],
+    });
+
+    await chunk(testEnv(db), id);
+
+    expect(getScope(sqlite, id)).toMatchObject({
+      cursor: 2,
+      status: "failed",
+      attempts: 0,
+      failed_count: 1,
+      last_error: "old_boom",
+      read_model_enqueued: 1,
+    });
+  });
+
+  it("本段失败时 attempts+1：上段失败过则累计", async () => {
+    const { sqlite, db } = fixture();
+    const id = insertScope(sqlite, {
+      ids: [1, 2],
+      cursor: 1,
+      chunk_size: 1,
+      attempts: 2,
+      failed_count: 1,
+      last_error: "old_boom",
+      queries: ["rebuild=active"],
+    });
+
+    await chunk(testEnv(failRecalcFor(db, 2)), id);
+
+    expect(getScope(sqlite, id)).toMatchObject({
+      cursor: 2,
+      status: "failed",
+      attempts: 3,
+      failed_count: 2,
+      last_error: "boom",
+      read_model_enqueued: 1,
+    });
   });
 
   it("done 的读模型与 finish 标志同一 batch；batch 失败则 scope 停在 running、不读模型", async () => {
@@ -962,7 +1135,7 @@ describe("recoverInjuryScopes", () => {
     expect(readModelJobs(sqlite).map((j) => j.payload)).toEqual(["rebuild=active"]);
   });
 
-  it("固定查询数：stale/lost/unqueued 各一个 batch（3 读 + 3 写）", async () => {
+  it("固定查询数：三段恢复合并成一个 batch（3 读 + 1 写）", async () => {
     const { sqlite, db } = fixture();
     for (let i = 0; i < 2; i += 1) {
       insertScope(sqlite, {
@@ -988,12 +1161,48 @@ describe("recoverInjuryScopes", () => {
       });
     }
     const counted = countingDb(db);
+    const sizes = batchSizesDb(counted.db);
 
-    await recoverInjuryScopes(counted.db);
+    await recoverInjuryScopes(sizes.db);
 
-    expect(counted.count()).toBe(6);
+    expect(counted.count()).toBe(4);
+    expect(sizes.sizes()).toEqual([11]);
     expect(jobs(sqlite).filter((j) => j.payload.startsWith('{"phase":"chunk"'))).toHaveLength(5);
     expect(readModelJobs(sqlite)).toHaveLength(2);
+  });
+
+  it("recover 单 batch 不超 D1 bind 上限：满 10+10+2 条也只用一个 batch", async () => {
+    const { sqlite, db } = fixture();
+    for (let i = 0; i < 10; i += 1) {
+      insertScope(sqlite, {
+        scope: "stage",
+        scope_key: `stale:${i}`,
+        ids: [1, 2],
+        status: "running",
+        updated_at: STALE,
+      });
+    }
+    for (let i = 0; i < 10; i += 1) {
+      insertScope(sqlite, { scope: "stage", scope_key: `lost:${i}`, ids: [1, 2], status: "pending" });
+    }
+    for (let i = 0; i < 2; i += 1) {
+      insertScope(sqlite, {
+        scope: "sweep",
+        scope_key: `done:${i}`,
+        status: "done",
+        cursor: 2,
+        queries: [`rebuild=a${i}`, `rebuild=b${i}`, `rebuild=c${i}`],
+      });
+    }
+    const probe = bindCountingDb(db);
+    const sizes = batchSizesDb(probe.db);
+
+    await recoverInjuryScopes(sizes.db);
+
+    expect(sizes.sizes()).toEqual([38]);
+    expect(probe.maxBind()).toBeLessThanOrEqual(100);
+    expect(jobs(sqlite).filter((j) => j.payload.startsWith('{"phase":"chunk"'))).toHaveLength(20);
+    expect(readModelJobs(sqlite)).toHaveLength(6);
   });
 
   it("finish deferred：无 scope/无排队 scan 才重建，排队期间不重复计数", async () => {
