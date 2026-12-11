@@ -12,6 +12,7 @@ import type { Bindings } from "../worker/env";
 import { ensureJobRunner, processBackgroundJobs } from "../worker/lib/background-jobs";
 import { createJobHandlers } from "../worker/lib/job-handlers";
 import { runHourlyCron } from "../worker/lib/cron-jobs";
+import { runInjuryRecalcJob } from "../worker/lib/injury-recalc";
 import { runReadModelJob } from "../worker/lib/read-model-job";
 import { JobRunnerDO } from "../worker/durable/job-runner";
 import { applyMigrations, createTestD1, sqlAll, sqlGet } from "./d1";
@@ -20,6 +21,7 @@ import { applyMigrations, createTestD1, sqlAll, sqlGet } from "./d1";
 // tests/cronJobs.test.ts 里单独钉。read-model 保留真实实现（包一层 spy），
 // 既有的 runReadModelJob 用例继续断言真实行为。
 vi.mock("../worker/lib/cron-jobs", () => ({ runHourlyCron: vi.fn(async () => {}) }));
+vi.mock("../worker/lib/injury-recalc", () => ({ runInjuryRecalcJob: vi.fn(async () => {}) }));
 vi.mock("../worker/lib/read-model-job", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../worker/lib/read-model-job")>();
   return { ...actual, runReadModelJob: vi.fn(actual.runReadModelJob) };
@@ -50,11 +52,13 @@ describe("createJobHandlers", () => {
   beforeEach(() => {
     vi.mocked(runHourlyCron).mockClear();
     vi.mocked(runReadModelJob).mockClear();
+    vi.mocked(runInjuryRecalcJob).mockClear();
   });
 
-  it("注册 read-model、cron-hourly 与 schedule 三种 kind", () => {
+  it("注册 read-model、cron-hourly、schedule 与 injury-recalc 四种 kind", () => {
     expect(Object.keys(createJobHandlers({} as Bindings)).sort()).toEqual([
       "cron-hourly",
+      "injury-recalc",
       "read-model",
       "schedule",
     ]);
@@ -94,6 +98,15 @@ describe("createJobHandlers", () => {
       "id:standings:global",
       "url:https://compute.internal/rebuild?rebuild=stats",
     ]);
+  });
+
+  it('"injury-recalc" 把载荷原样交给 runInjuryRecalcJob', async () => {
+    const env = {} as Bindings;
+
+    await createJobHandlers(env)["injury-recalc"]('{"phase":"chunk","scopeId":7}');
+
+    expect(runInjuryRecalcJob).toHaveBeenCalledTimes(1);
+    expect(runInjuryRecalcJob).toHaveBeenCalledWith(env, '{"phase":"chunk","scopeId":7}');
   });
 
   it('"schedule" 把载荷转成 jobId：跑完真实赛程任务并置 done', async () => {

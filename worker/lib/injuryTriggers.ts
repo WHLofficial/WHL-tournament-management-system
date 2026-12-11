@@ -85,10 +85,10 @@ function keysOfRows(rows: MatchEntityRow[], unresolvedRef: { count: number }): E
   return keys;
 }
 
-async function entityKeysForMatchIds(
+export async function entityKeysForMatchIds(
   db: D1Database,
   matchIds: number[],
-  unresolvedRef: { count: number },
+  unresolvedRef: { count: number } = { count: 0 },
 ): Promise<EntityKey[]> {
   const ids = [...new Set(matchIds.filter((id) => Number.isFinite(id)))];
   const keys: EntityKey[] = [];
@@ -104,10 +104,10 @@ async function entityKeysForMatchIds(
   return keys;
 }
 
-async function entityKeysForStage(
+export async function entityKeysForStage(
   db: D1Database,
   stageId: number,
-  unresolvedRef: { count: number },
+  unresolvedRef: { count: number } = { count: 0 },
 ): Promise<EntityKey[]> {
   const rows = await db
     .prepare(matchEntitySql("m.stage_id = ?"))
@@ -148,21 +148,26 @@ function dedupeKeys(keys: EntityKey[]): EntityKey[] {
   return out;
 }
 
-/** (teamId, seasonId) → 该赛季所有自动登记 id（§9.2 第 2 步）。 */
-async function injuryIdsForEntities(db: D1Database, keys: EntityKey[]): Promise<number[]> {
-  const ids = new Set<number>();
-  for (const key of keys) {
-    const rows = await db
-      .prepare(
-        `SELECT id FROM injury
-          WHERE auto_expand = 1 AND calendar_season_id = ?
-            AND (team_id = ? OR current_team_id = ?)`,
-      )
-      .bind(key.seasonId, key.teamId, key.teamId)
-      .all<{ id: number }>();
-    for (const row of rows.results ?? []) ids.add(row.id);
-  }
-  return [...ids];
+/**
+ * (teamId, seasonId) → 该赛季所有自动登记 id（§9.2 第 2 步）。
+ * 一次 json_each 展开全部实体键：cron 兜底最多 40 个键，逐键查询会吃掉单请求预算。
+ */
+export async function injuryIdsForEntities(db: D1Database, keys: EntityKey[]): Promise<number[]> {
+  if (keys.length === 0) return [];
+  const rows = await db
+    .prepare(
+      `SELECT DISTINCT i.id
+         FROM injury i
+         JOIN json_each(?) key
+        WHERE i.auto_expand = 1
+          AND i.calendar_season_id = CAST(json_extract(key.value, '$.seasonId') AS INTEGER)
+          AND (i.team_id = CAST(json_extract(key.value, '$.teamId') AS INTEGER)
+               OR i.current_team_id = CAST(json_extract(key.value, '$.teamId') AS INTEGER))
+        ORDER BY i.id`,
+    )
+    .bind(JSON.stringify(keys.map((key) => ({ teamId: key.teamId, seasonId: key.seasonId }))))
+    .all<{ id: number }>();
+  return (rows.results ?? []).map((row) => row.id);
 }
 
 async function runRecalc(

@@ -2,6 +2,7 @@ import type { Bindings } from "../env";
 import type { BackgroundJobHandler, BackgroundJobKind } from "./background-jobs";
 import { runReadModelJob } from "./read-model-job";
 import { runHourlyCron } from "./cron-jobs";
+import { runInjuryRecalcJob } from "./injury-recalc";
 import { runScheduleJob } from "../routes/admin/schedule";
 
 /**
@@ -17,6 +18,8 @@ export function createJobHandlers(
   return {
     "read-model": (payload) => runReadModelJob(env, payload),
     "cron-hourly": () => runHourlyCron(env),
+    // 伤停重算：scan 解析名单、chunk 每次只重算 2 条；payload 自带 phase，坏载荷直接 failed。
+    "injury-recalc": (payload) => runInjuryRecalcJob(env, payload),
     // 赛程生成的 CPU 预算远超 Free 的请求上限：请求路径只入队（payload=jobId），
     // 真正的 shuffle/退火在 JobRunnerDO 里跑。非法载荷直接让背景任务 failed。
     schedule: (payload) => {
