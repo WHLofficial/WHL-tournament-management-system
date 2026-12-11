@@ -2,7 +2,6 @@ import type { InjuryTrigger, RecalcOptions } from "../../shared/types";
 import {
   freezeSeasonEndInjuries,
   recalcInjuryLifecycle,
-  updateInjuryCurrentTeam,
 } from "./injuryLifecycle";
 
 /**
@@ -292,39 +291,6 @@ export async function recalcInjuriesForPlayers(
   } catch (err) {
     console.error(`[injury] trigger=${trigger} player 重算失败（不阻断名册同步）`, err);
     return { ...EMPTY_RESULT };
-  }
-}
-
-export interface AfterRosterSyncOptions {
-  dryRun?: boolean;
-  actorUserId?: number | null;
-  budgetMs?: number;
-}
-
-/**
- * 名册同步后的伤停钩子（cron / 手动共用）：
- * 先把未冻结登记的 current_team_id 跟到开放窗口，再按球员重算自动登记。
- * 伤停是派生数据，这里任何异常都只记日志，绝不让同步返回失败。
- */
-export async function afterRosterSync(
-  db: D1Database,
-  touchedPlayerIds: number[],
-  opts: AfterRosterSyncOptions = {},
-): Promise<void> {
-  if (opts.dryRun === true) return;
-  const playerIds = [...new Set(touchedPlayerIds.filter((id) => Number.isInteger(id)))];
-  if (playerIds.length === 0) return;
-  try {
-    await updateInjuryCurrentTeam(db, playerIds, { reason: "roster_sync" });
-    await recalcInjuriesForPlayers(db, playerIds, "player_transfer", {
-      actorUserId: opts.actorUserId ?? null,
-      budgetMs: opts.budgetMs,
-    });
-  } catch (err) {
-    console.warn("injury_transfer_recalc_failed", {
-      players: playerIds.length,
-      error: err instanceof Error ? err.message : String(err),
-    });
   }
 }
 

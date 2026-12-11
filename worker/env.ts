@@ -42,6 +42,8 @@ export type Bindings = {
   RANDOM_ORG_API_KEY?: string;
   RANDOM_ORG_REQUIRED?: string;
   RANDOM_ORG_TIMEOUT_MS?: string;
+  /** v5.22.0：伤停分片刹车。值为 "false" 时 cron 不跑 sweep 扫描，只入队 active 读模型兜底。 */
+  INJURY_RECALC_ENABLED?: string;
 };
 
 export type SessionUser = {

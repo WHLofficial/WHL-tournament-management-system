@@ -27,6 +27,7 @@ import {
   recalcInjuriesForPlayers,
   recalcInjuriesForTournament,
 } from "../worker/lib/injuryTriggers";
+import { runInjuryRecalcJob } from "../worker/lib/injury-recalc";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -348,6 +349,20 @@ function squad(clubId: number, players: { id: number; name: string }[]) {
   };
 }
 
+/** 同步只入队 scan：像 JobRunnerDO 一样把 pending 的 injury-recalc 逐个跑掉（scan → chunk）。 */
+async function drainInjuryScans(env: Bindings, sqlite: DatabaseSync): Promise<void> {
+  for (let i = 0; i < 10; i += 1) {
+    const job = sqlGet<{ id: number; payload: string }>(
+      sqlite,
+      "SELECT id, payload FROM background_job WHERE kind = 'injury-recalc' AND status = 'pending' ORDER BY id LIMIT 1",
+    );
+    if (!job) return;
+    sqlite.prepare("UPDATE background_job SET status = 'done' WHERE id = ?").run(job.id);
+    await runInjuryRecalcJob(env, job.payload);
+  }
+  throw new Error("伤停扫描未收敛");
+}
+
 /**
  * 再挂一条登记（默认手动模式）：伤病事件固定挂在 807（entry 500 / 球员 100）。
  * missMatchId 传 null 表示不写缺阵行。
@@ -455,7 +470,7 @@ const frozenRows = (sqlite: DatabaseSync) =>
   );
 
 describe("Task 7：名册同步触发伤停归属跟随", () => {
-  it("A→B 同步：current_team_id 跟随，自动 pending 行换到新队，手动/已完赛行保留", async () => {
+  it("A→B 同步：current_team_id 立即跟随，缺阵行等扫描落地后换到新队", async () => {
     const { sqlite } = fixture();
     const env = syncEnv(sqlite, [squad(11, [{ id: 100, name: "张三" }])]);
 
@@ -464,6 +479,10 @@ describe("Task 7：名册同步触发伤停归属跟随", () => {
     expect(out.ok).toBe(true);
     expect(out.touchedPlayerIds).toContain(100);
     expect(injuryRow(sqlite).current_team_id).toBe(11);
+    // 请求路径不再内联重算：缺阵行仍是旧归属，等待 players scope 扫描。
+    expect(missRows(sqlite)).toEqual(INITIAL_ROWS);
+
+    await drainInjuryScans(env, sqlite);
     expect(missRows(sqlite)).toEqual([
       { match_id: 804, source: "auto", team_id: 11, status: "pending" },
       { match_id: 805, source: "manual", team_id: 10, status: "pending" },
@@ -473,9 +492,9 @@ describe("Task 7：名册同步触发伤停归属跟随", () => {
 
   it("A→B→离队：current_team_id 停在 11，缺阵行不动，记 current_team_missing", async () => {
     const { sqlite } = fixture();
-    await runRosterSync(
-      syncEnv(sqlite, [squad(11, [{ id: 100, name: "张三" }])]),
-    );
+    const env = syncEnv(sqlite, [squad(11, [{ id: 100, name: "张三" }])]);
+    await runRosterSync(env);
+    await drainInjuryScans(env, sqlite);
     expect(injuryRow(sqlite).current_team_id).toBe(11);
 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -518,7 +537,7 @@ describe("Task 7：名册同步触发伤停归属跟随", () => {
     ).toEqual({ team_id: 10 });
   });
 
-  it("钩子抛错：同步照常 200，只记 injury_transfer_recalc_failed", async () => {
+  it("钩子抛错：同步照常 200，只记 injury_transfer_scan_failed", async () => {
     const { sqlite } = fixture();
     const inner = createTestD1(sqlite);
     const env = {
@@ -546,7 +565,7 @@ describe("Task 7：名册同步触发伤停归属跟随", () => {
         env,
       );
       expect(res.status).toBe(200);
-      expect(warn).toHaveBeenCalledWith("injury_transfer_recalc_failed", {
+      expect(warn).toHaveBeenCalledWith("injury_transfer_scan_failed", {
         players: 2,
         error: "boom",
       });
@@ -767,11 +786,11 @@ describe("Task 7：赛季末冻结与 cron 兜底", () => {
     }>();
     expect(listBody.injuries.find((row) => row.id === 1)?.displayTeamId).toBe(10);
 
-    // cron 入口必须把冻结放在 sweep 之前（冻结决定展示队，sweep 后跑就晚了）。
+    // cron 入口必须把冻结放在扫描入队之前（冻结决定展示队，扫描后跑就晚了）。
     const src = readFileSync(new URL("../worker/lib/cron-jobs.ts", import.meta.url), "utf8");
     const freezeCall = src.indexOf("freezeClosedSeasonInjuries(env.DB)");
     const syncCall = src.indexOf("syncRosterThenBackfill(env)");
-    const sweepCall = src.indexOf("await sweepInjuryLifecycle(");
+    const sweepCall = src.indexOf("await enqueueInjuryRecalcScan(env,");
     expect(freezeCall).toBeGreaterThanOrEqual(0);
     expect(syncCall).toBeGreaterThan(freezeCall);
     expect(sweepCall).toBeGreaterThan(freezeCall);

@@ -537,7 +537,7 @@ describe("读模型触发：伤病/名单/球队", () => {
     ]);
   });
 
-  it("名单同步成功入队 rebuild=active&kinds=toplists,stats", async () => {
+  it("名单同步成功入队球员维度伤停扫描，不再直接入队 read-model", async () => {
     const { env, sqlite } = freshEnv();
     const compute = stubCompute(env);
     env.CLUB_API_BASE = "https://club.example.com";
@@ -560,9 +560,19 @@ describe("读模型触发：伤病/名单/球队", () => {
     expect((await res.json()).ok).toBe(true);
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
-    expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=active&kinds=toplists,stats", status: "pending" },
-    ]);
+    const player = sqlGet<{ id: number }>(sqlite, "SELECT id FROM player WHERE name = '哈兰德'")!;
+    const rows = jobs(sqlite);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].kind).toBe("injury-recalc");
+    expect(JSON.parse(rows[0].payload)).toEqual({
+      phase: "scan",
+      scope: "players",
+      generation: 0,
+      trigger: "player_transfer",
+      actorUserId: 1,
+      playerIds: [player.id],
+      readModelQueries: ["rebuild=active&kinds=toplists,stats"],
+    });
   });
 
   it("球队改名 PATCH 成功入队 rebuild=active&kinds=toplists,stats", async () => {
