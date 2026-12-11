@@ -2,7 +2,7 @@
 // 下一阶段首轮生成）失败时不再留下静默的半截状态（病根与协议见
 // docs/superpowers/specs/2026-10-15-standings-rebuild-self-heal-design.md）。
 //
-// 依赖方向：本文件只 import lib/ 内的 standings 与 injuryTriggers（重建后伤停重算）。下一阶段首轮生成器（buildAutoFillPlan）住在
+// 依赖方向：本文件只 import lib/ 内的 standings 与伤停快照/入队。下一阶段首轮生成器（buildAutoFillPlan）住在
 // routes/admin/schedule.ts，由调用方以参数注入——否则 lib 与 routes 互相 import 成环。
 import {
   AdvancerError,
@@ -10,8 +10,9 @@ import {
   buildStandingsChainStmts,
   buildStandingsForStagesStmts,
 } from "./standings";
-import { recalcInjuriesForStage, snapshotStageEntities } from "./injuryTriggers";
+import { injuryIdsForEntities, snapshotStageEntities } from "./injuryTriggers";
 import type { EntityKey } from "./injuryTriggers";
+import { enqueueStageInjuryScans } from "./injury-scan-triggers";
 
 // 触发点：六个写入点（五类链）。存进 rebuild_pending.source 只为排查时能追源头。
 export type RebuildSource =
@@ -64,11 +65,24 @@ export type AutoFillBuilder = (
   prevStageId: number
 ) => Promise<AutoFillPlan>;
 
+export interface ReplacedStage {
+  stageId: number;
+  /** 旧场次删除前解析的伤停快照；scan 会与提交后的当前实体取并集。 */
+  injuryIds: number[];
+}
+
 export interface RebuildGuardResult {
   followUpOk: boolean;
   error?: string;
   /** 本次按新名次清空重建过的下游阶段；首次生成不算重建 */
   replacedStageIds?: number[];
+  /** 重建阶段的伤停快照，供调用方入队 stage scan。 */
+  replacedStages?: ReplacedStage[];
+}
+
+interface FollowUpResult {
+  stageIds: number[];
+  stages: ReplacedStage[];
 }
 
 type AutoBatchExtra = (info: {
@@ -169,7 +183,7 @@ async function runStageFollowUp(
     autoBatchExtra?: AutoBatchExtra;
     actorUserId?: number | null;
   }
-): Promise<number[]> {
+): Promise<FollowUpResult> {
   let replacedStageIds: number[] = [];
   let lastError: unknown = null;
   // 重建前名册快照按阶段留存：重试时旧场次已被第一批提交删掉，
@@ -214,14 +228,19 @@ async function runStageFollowUp(
         extra = [];
       }
       if (extra.length > 0) await db.batch(extra);
-      // 重建完成后再重算伤停：旧名册快照合并进当前名册，离队球队的登记也能收敛。
-      // recalcInjuriesForStage 不抛异常（失败只记日志，cron 兜底），不影响后续处理结果。
+      // 重建完成后再解析伤停快照：旧场次已删，但 injury 行还在，按首次快照的 (team, season)
+      // 取 id；调用方用它入队 stage scan（scan 再与提交后的当前实体取并集）。
+      const stages: ReplacedStage[] = [];
       for (const stageId of replacedStageIds) {
-        await recalcInjuriesForStage(db, stageId, "schedule_generate", snapshots.get(stageId) ?? [], {
-          actorUserId: opts?.actorUserId ?? null,
-        });
+        let injuryIds: number[] = [];
+        try {
+          injuryIds = await injuryIdsForEntities(db, snapshots.get(stageId) ?? []);
+        } catch (err) {
+          console.warn("injury snapshot resolve failed（不阻断后续处理）", { stageId, error: errText(err) });
+        }
+        stages.push({ stageId, injuryIds });
       }
-      return replacedStageIds;
+      return { stageIds: replacedStageIds, stages };
     } catch (e) {
       // 语义冲突（下游已开打需换人）不是「补跑没跑完」，不能靠重试或降级糊过去：
       // 立刻交给调用方（scoring 回滚终场写入并清标记）
@@ -264,9 +283,9 @@ export async function runStageRebuildGuard(
   await db.batch([...writeStmts, pendingMarkStmt(db, mark)]);
 
   // 2) 后续处理
-  let replacedStageIds: number[] = [];
+  let followed: FollowUpResult = { stageIds: [], stages: [] };
   try {
-    replacedStageIds = await runStageFollowUp(db, mark, opts);
+    followed = await runStageFollowUp(db, mark, opts);
   } catch (e) {
     if (e instanceof AdvancerError) throw e;
     const msg = errText(e);
@@ -285,9 +304,21 @@ export async function runStageRebuildGuard(
       .run()
       .catch(() => {});
   }
+  // 4) 重建阶段的重算交给分片 scan：每个阶段一条，带删除前快照；入队失败只记日志。
+  if (followed.stages.length > 0) {
+    await enqueueStageInjuryScans({ DB: db }, followed.stages, {
+      trigger: "bracket_change",
+      actorUserId: opts?.actorUserId ?? null,
+      readModelQueries: [`rebuild=toplists&tid=${mark.tournamentId}`],
+    });
+  }
   // 字段只在确实重建过下游时出现：非报分链 / 首次生成保持原有结果形状
-  return replacedStageIds.length > 0
-    ? { followUpOk: true, replacedStageIds }
+  return followed.stageIds.length > 0
+    ? {
+        followUpOk: true,
+        replacedStageIds: followed.stageIds,
+        replacedStages: followed.stages,
+      }
     : { followUpOk: true };
 }
 
@@ -313,7 +344,14 @@ export async function healPendingRebuilds(
         source: r.source as RebuildSource,
       };
       try {
-        await runStageFollowUp(env.DB, mark, { autoFill: opts?.autoFill });
+        const followed = await runStageFollowUp(env.DB, mark, { autoFill: opts?.autoFill });
+        if (followed.stages.length > 0) {
+          await enqueueStageInjuryScans(env, followed.stages, {
+            trigger: "bracket_change",
+            actorUserId: null,
+            readModelQueries: [`rebuild=toplists&tid=${mark.tournamentId}`],
+          });
+        }
         await env.DB.batch([pendingClearStmt(env.DB, mark.stageId)]);
         result.healed++;
       } catch (e) {

@@ -179,9 +179,16 @@ describe("生命周期：发布/回退/删除", () => {
     expect(sqlGet(sqlite, "SELECT tournament_id FROM tournament_snapshot WHERE tournament_id = 8")).toEqual({
       tournament_id: 8,
     });
-    expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=all&tid=8", status: "pending" },
-    ]);
+    const queued = jobs(sqlite);
+    expect(queued).toHaveLength(1);
+    expect(queued[0].kind).toBe("injury-recalc");
+    expect(queued[0].status).toBe("pending");
+    expect(JSON.parse(queued[0].payload)).toMatchObject({
+      scope: "tournament",
+      trigger: "tournament_archive",
+      tournamentId: 8,
+      readModelQueries: ["rebuild=all&tid=8"],
+    });
     expect(waits).toEqual([]);
   });
 

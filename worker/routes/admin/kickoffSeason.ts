@@ -36,29 +36,46 @@ import {
   type SeasonPlacement,
   type SeasonViolation,
 } from "../../lib/kickoffSeason";
-import { recalcInjuriesForMatches } from "../../lib/injuryTriggers";
-import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
+import { enqueueMatchesInjuryScans } from "../../lib/injury-scan-triggers";
 import type { Bindings } from "../../env";
 
 const app = new Hono<AppEnv>();
 
 /**
- * 赛季路由的 :id 是赛季 id，而 toplists 的模型键是赛事 id（rebuild=toplists&tid=）。
- * 一次赛季提交可能跨多个赛事，按窗口归属逐个入队；入队是 best-effort，失败只记日志。
+ * 赛季路由的 :id 是赛季 id，而读模型的 tid 是赛事 id（rebuild=...&tid=）。
+ * 一次赛季提交可能跨多个赛事：单赛事精确到 tid，多赛事用 active 全量重建。
+ * 只入队 matches scan，重算与读模型都由 scan 完成；入队是 best-effort，失败只记日志。
  */
-async function enqueueSeasonToplistsRebuilds(env: Bindings, seasonId: number) {
+async function enqueueSeasonInjuryScans(
+  env: Bindings,
+  seasonId: number,
+  matchIds: number[],
+  trigger: "season_commit" | "restore",
+  actorUserId: number | null,
+) {
+  const ids = [...new Set(matchIds.filter((id) => Number.isInteger(id) && id > 0))];
+  if (ids.length === 0) return;
+  let tids: number[] = [];
   try {
     const { results } = await env.DB.prepare(
       "SELECT DISTINCT tournament_id AS tid FROM round_window WHERE season_id = ? ORDER BY tournament_id"
     )
       .bind(seasonId)
       .all<{ tid: number }>();
-    for (const row of results) {
-      await enqueueReadModelRebuildSafe(env, `rebuild=toplists&tid=${row.tid}`);
-    }
+    tids = (results ?? []).map((row) => row.tid);
   } catch (err) {
-    console.error("read-model enqueue failed:", err instanceof Error ? err.message : err);
+    console.error("season injury scan lookup failed:", err instanceof Error ? err.message : err);
   }
+  const readModelQueries =
+    tids.length === 1
+      ? [`rebuild=toplists,stats&tid=${tids[0]}`]
+      : ["rebuild=active&kinds=standings,toplists,stats"];
+  await enqueueMatchesInjuryScans(env, {
+    matchIds: ids,
+    trigger,
+    actorUserId,
+    readModelQueries,
+  });
 }
 
 /**
@@ -492,15 +509,15 @@ app.post("/:id/schedule/commit", async (c) => {
     if (updateStmt && (businessResults[0]?.meta?.changes ?? 0) !== candidate.assignments.length) {
       return c.json({ message: "排期写入被并发改动，请重新预览" }, 409);
     }
-    // 伤停触发（spec 2026-12-05 §9.1 #16）：整季排期提交后同请求重算受影响场次
+    // 伤停触发（spec 2026-12-05 §9.1 #16）：整季排期提交后入队受影响场次的 matches scan
     if (updateStmt) {
-      await recalcInjuriesForMatches(
-        c.env.DB,
+      await enqueueSeasonInjuryScans(
+        c.env,
+        seasonId,
         candidate.assignments.map((a) => a.matchId),
         "season_commit",
-        { actorUserId: user.id },
+        user.id,
       );
-      await enqueueSeasonToplistsRebuilds(c.env, seasonId);
     }
     return c.json({
       ok: true,
@@ -652,14 +669,14 @@ app.post("/:id/schedule/restore/:rid", async (c) => {
       createdBy: user.name,
       actorUserId: user.id,
     });
-    // 伤停触发（§9.1 #17）：回滚改写的场次（含清空时刻的）都要重算窗口归属
-    await recalcInjuriesForMatches(
-      c.env.DB,
+    // 伤停触发（§9.1 #17）：回滚改写的场次（含清空时刻的）入队 matches scan
+    await enqueueSeasonInjuryScans(
+      c.env,
+      seasonId,
       [...result.restoredMatchIds, ...result.clearedMatchIds],
       "restore",
-      { actorUserId: user.id },
+      user.id,
     );
-    await enqueueSeasonToplistsRebuilds(c.env, seasonId);
     return c.json({
       ok: true,
       revision: result.revision,

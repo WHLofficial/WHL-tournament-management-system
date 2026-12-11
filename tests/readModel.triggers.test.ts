@@ -1051,7 +1051,7 @@ const patchKickoff = (
   );
 
 describe("读模型触发：开球时刻变更", () => {
-  it("窗口清空时刻成功入队 rebuild=toplists&tid=7，请求路径不调用 DO", async () => {
+  it("窗口清空时刻只入队 matches scan（tid=7），请求路径不调用 DO", async () => {
     const { env, sqlite } = freshEnv();
     seedWindow7(sqlite);
     const compute = stubCompute(env);
@@ -1066,12 +1066,19 @@ describe("读模型触发：开球时刻变更", () => {
     expect(res.status).toBe(200);
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
-    expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=toplists&tid=7", status: "pending" },
-    ]);
+    const queued = jobs(sqlite);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({ kind: "injury-recalc", status: "pending" });
+    expect(JSON.parse(queued[0].payload)).toMatchObject({
+      phase: "scan",
+      scope: "matches",
+      generation: 0,
+      trigger: "kickoff_clear",
+      readModelQueries: ["rebuild=toplists,stats&tid=7"],
+    });
   });
 
-  it("单场改期成功入队 rebuild=toplists&tid=7，请求路径不调用 DO", async () => {
+  it("单场改期只入队 matches scan（tid=7），请求路径不调用 DO", async () => {
     const { env, sqlite } = freshEnv();
     seedWindow7(sqlite);
     const compute = stubCompute(env);
@@ -1086,12 +1093,18 @@ describe("读模型触发：开球时刻变更", () => {
     expect(res.status).toBe(200);
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
-    expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=toplists&tid=7", status: "pending" },
-    ]);
+    const queued = jobs(sqlite);
+    expect(queued).toHaveLength(1);
+    expect(queued[0].kind).toBe("injury-recalc");
+    expect(JSON.parse(queued[0].payload)).toMatchObject({
+      scope: "matches",
+      trigger: "kickoff_patch",
+      matchIds: [800],
+      readModelQueries: ["rebuild=toplists,stats&tid=7"],
+    });
   });
 
-  it("单场清空时刻成功入队 rebuild=toplists&tid=7", async () => {
+  it("单场清空时刻只入队 matches scan（tid=7）", async () => {
     const { env, sqlite } = freshEnv();
     seedWindow7(sqlite);
     stubCompute(env);
@@ -1100,9 +1113,15 @@ describe("读模型触发：开球时刻变更", () => {
     const res = await patchKickoff(env, 801, {}, ctx);
     expect(res.status).toBe(200);
     expect(ctx.waitUntil).not.toHaveBeenCalled();
-    expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=toplists&tid=7", status: "pending" },
-    ]);
+    const queued = jobs(sqlite);
+    expect(queued).toHaveLength(1);
+    expect(queued[0].kind).toBe("injury-recalc");
+    expect(JSON.parse(queued[0].payload)).toMatchObject({
+      scope: "matches",
+      trigger: "kickoff_clear",
+      matchIds: [801],
+      readModelQueries: ["rebuild=toplists,stats&tid=7"],
+    });
   });
 
   it("单场改期参数非法 400，不入队", async () => {
@@ -1133,8 +1152,8 @@ describe("读模型触发：开球时刻变更", () => {
       expect(res.status).toBe(200);
       expect(jobs(sqlite)).toEqual([]);
       expect(errSpy).toHaveBeenCalledTimes(1);
-      expect(errSpy).toHaveBeenCalledWith("read-model enqueue failed:", "模拟入队失败");
-      // 场次时刻本身照常落库：只有读模型入队失败
+      expect(errSpy).toHaveBeenCalledWith("injury scan enqueue failed:", "模拟入队失败");
+      // 场次时刻本身照常落库：只有 scan 入队失败
       expect(
         sqlGet<{ kickoff_time: string }>(sqlite, "SELECT kickoff_time FROM match WHERE id = 800")!
           .kickoff_time,
@@ -1144,8 +1163,8 @@ describe("读模型触发：开球时刻变更", () => {
     }
   });
 
-  it("赛季提交按受影响赛事分别入队 toplists（13/14）", async () => {
-    // 赛季路由的 :id 是赛季 id，toplists 的 tid 是赛事 id：不能拿赛季 id 当 tid 入队。
+  it("赛季提交跨赛事时入队 active 读模型重建的 matches scan", async () => {
+    // 赛季路由的 :id 是赛季 id，读模型的 tid 是赛事 id：多赛事不能拿赛季 id 当 tid。
     const { sqlite } = fullSeasonEnv();
     const env = routeEnvOf(sqlite);
     const compute = stubCompute(env);
@@ -1167,9 +1186,13 @@ describe("读模型触发：开球时刻变更", () => {
     expect(res.status).toBe(200);
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
-    expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=toplists&tid=13", status: "pending" },
-      { kind: "read-model", payload: "rebuild=toplists&tid=14", status: "pending" },
-    ]);
+    const queued = jobs(sqlite);
+    expect(queued).toHaveLength(1);
+    expect(queued[0].kind).toBe("injury-recalc");
+    expect(JSON.parse(queued[0].payload)).toMatchObject({
+      scope: "matches",
+      trigger: "season_commit",
+      readModelQueries: ["rebuild=active&kinds=standings,toplists,stats"],
+    });
   });
 });

@@ -219,7 +219,10 @@ function normalizeDescriptor(input: InjuryRecalcDescriptor): InjuryRecalcDescrip
   if (typedScope === "stage" && descriptor.stageId === undefined) throw payloadError("stage 缺少 stageId");
   if (typedScope === "tournament") {
     if (descriptor.tournamentId === undefined) throw payloadError("tournament 缺少 tournamentId");
-    if (descriptor.trigger !== "archive" && descriptor.stageId === undefined) {
+    // 归档/删除赛事没有 stage 维度：这两种 trigger 用 tournamentId 作身份，不要求 stageId。
+    const tournamentWide =
+      descriptor.trigger === "archive" || descriptor.trigger === "tournament_archive";
+    if (!tournamentWide && descriptor.stageId === undefined) {
       throw payloadError("tournament 缺少 stageId");
     }
   }
@@ -426,7 +429,7 @@ export async function resolveInjuryScope(
 }
 
 export async function enqueueInjuryRecalcScan(
-  env: Bindings,
+  env: Pick<Bindings, "DB">,
   descriptor: InjuryRecalcDescriptor,
 ): Promise<void> {
   const normalized = normalizeDescriptor(descriptor);

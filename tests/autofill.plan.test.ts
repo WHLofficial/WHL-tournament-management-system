@@ -5,6 +5,9 @@ import { buildStandingsChainStmts, buildStandingsForStagesStmts } from "../worke
 import { runStageRebuildGuard } from "../worker/lib/rebuild-guard";
 import { auditStmt } from "../worker/lib/audit";
 import { buildAutoFillPlan } from "../worker/routes/admin/schedule";
+import { processBackgroundJobs } from "../worker/lib/background-jobs";
+import { createJobHandlers } from "../worker/lib/job-handlers";
+import type { Bindings } from "../worker/env";
 
 const ISO = "2026-03-01T00:00:00Z";
 type Env = Record<string, unknown>;
@@ -294,6 +297,20 @@ function countInjuryRecalc(sqlite: DatabaseSync) {
   return sqlite.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'injury_recalc'").get();
 }
 
+async function drainInjuryJobs(env: Env, sqlite: DatabaseSync) {
+  const run = () =>
+    processBackgroundJobs(env.DB as unknown as D1Database, createJobHandlers(env as unknown as Bindings), {
+      onlyKinds: ["injury-recalc"],
+    });
+  for (let i = 0; i < 20; i += 1) {
+    const pending = sqlite
+      .prepare("SELECT COUNT(*) AS n FROM background_job WHERE kind = 'injury-recalc' AND status = 'pending'")
+      .get() as { n: number };
+    if (pending.n === 0) return;
+    await run();
+  }
+}
+
 describe("runStageRebuildGuard：重建后伤停重算", () => {
   let warnSpy: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
@@ -304,7 +321,7 @@ describe("runStageRebuildGuard：重建后伤停重算", () => {
     warnSpy.mockRestore();
   });
 
-  it("重建前快照留住离队球队的伤停登记：只为快照里的 (team 93, season 9) 重算一次", async () => {
+  it("重建前快照留住离队球队的伤停登记：按快照 id 入队 stage scan，消费后重算一次", async () => {
     const { env, sqlite } = s9InjuryEnv();
     await guardRejudge(env); // 首轮生成 91/92；91 的旧名册是 900-903
     seedInjury(sqlite);
@@ -317,6 +334,21 @@ describe("runStageRebuildGuard：重建后伤停重算", () => {
       { autoFill: buildAutoFillPlan }
     );
     expect(res.replacedStageIds).toEqual([91, 92]);
+    // 快照在重建前拍下：91 的旧名册含 team 93，92 没有 93 的伤停
+    expect(res.replacedStages).toEqual([
+      { stageId: 91, injuryIds: [1] },
+      { stageId: 92, injuryIds: [] },
+    ]);
+    // 请求内不重算；每个被替换阶段一条 stage scan
+    expect(countInjuryRecalc(sqlite)).toEqual({ n: 0 });
+    const queued = sqlite
+      .prepare("SELECT payload FROM background_job WHERE kind = 'injury-recalc' ORDER BY id")
+      .all() as unknown as Array<{ payload: string }>;
+    expect(queued.map((row) => JSON.parse(row.payload))).toMatchObject([
+      { scope: "stage", stageId: 91, trigger: "bracket_change", injuryIds: [1] },
+      { scope: "stage", stageId: 92, trigger: "bracket_change", injuryIds: [] },
+    ]);
+    await drainInjuryJobs(env, sqlite);
     expect(countInjuryRecalc(sqlite)).toEqual({ n: 1 });
     // 钉住实际效果：窗口内仍在 93 的下游待赛（9200）被记为自动缺阵
     expect(sqlite.prepare("SELECT match_id FROM injury_miss WHERE injury_id = 1").all()).toEqual([
@@ -356,9 +388,11 @@ describe("runStageRebuildGuard：重建后伤停重算", () => {
       { autoFill: buildAutoFillPlan }
     );
     expect(res.replacedStageIds).toEqual([91, 92]);
-    // 主写入 + 首段榜 + 重建 + 失败的 restat + 重试首段榜 + 伤停重算 + 销账。
-    // 重试时 restat 为空（本次没重建任何阶段），所以第 6 次是 recalc、第 7 次才是销账。
-    expect(calls).toBe(7);
+    // 主写入 + 首段榜 + 重建 + 失败的 restat + 重试首段榜 + 销账。
+    // 伤停重算改走后台 scan，不再占一次 batch。
+    expect(calls).toBe(6);
+    expect(countInjuryRecalc(sqlite)).toEqual({ n: 0 });
+    await drainInjuryJobs(env, sqlite);
     expect(countInjuryRecalc(sqlite)).toEqual({ n: 1 });
   });
 

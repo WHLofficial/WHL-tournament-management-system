@@ -295,8 +295,56 @@ export async function recalcInjuriesForPlayers(
 }
 
 /**
- * 按赛事重算（赛事归档，§9.1 #18）：赛季优先取 round_window.tournament_id，
+ * 赛事内的 (team, season) 实体：赛季优先取 round_window.tournament_id，
  * 没有再退到 stage_round_window 的映射；球队从 entry 取——即使还没有 match 行也能找到登记。
+ */
+export async function entityKeysForTournament(
+  db: D1Database,
+  tournamentId: number,
+): Promise<{ keys: EntityKey[]; hasSeason: boolean }> {
+  let seasonIds = (
+    await db
+      .prepare("SELECT DISTINCT season_id FROM round_window WHERE tournament_id = ?")
+      .bind(tournamentId)
+      .all<{ season_id: number | null }>()
+  ).results
+    ?.map((r) => r.season_id)
+    .filter((id): id is number => id != null) ?? [];
+  if (seasonIds.length === 0) {
+    seasonIds =
+      (
+        await db
+          .prepare(
+            `SELECT DISTINCT rw.season_id AS season_id
+               FROM stage s
+               JOIN stage_round_window srw ON srw.stage_id = s.id
+               JOIN round_window rw ON rw.id = srw.window_id
+              WHERE s.tournament_id = ?`,
+          )
+          .bind(tournamentId)
+          .all<{ season_id: number | null }>()
+      ).results
+        ?.map((r) => r.season_id)
+        .filter((id): id is number => id != null) ?? [];
+  }
+  if (seasonIds.length === 0) return { keys: [], hasSeason: false };
+  const teamIds =
+    (
+      await db
+        .prepare("SELECT DISTINCT team_id FROM entry WHERE tournament_id = ?")
+        .bind(tournamentId)
+        .all<{ team_id: number }>()
+    ).results?.map((r) => r.team_id) ?? [];
+  return {
+    keys: dedupeKeys(
+      teamIds.flatMap((teamId) => seasonIds.map((seasonId) => ({ teamId, seasonId }))),
+    ),
+    hasSeason: true,
+  };
+}
+
+/**
+ * 按赛事重算（赛事归档，§9.1 #18）。
  */
 export async function recalcInjuriesForTournament(
   db: D1Database,
@@ -305,45 +353,11 @@ export async function recalcInjuriesForTournament(
   opts: RecalcOptions = {},
 ): Promise<TriggerRunResult> {
   try {
-    let seasonIds = (
-      await db
-        .prepare("SELECT DISTINCT season_id FROM round_window WHERE tournament_id = ?")
-        .bind(tournamentId)
-        .all<{ season_id: number | null }>()
-    ).results
-      ?.map((r) => r.season_id)
-      .filter((id): id is number => id != null) ?? [];
-    if (seasonIds.length === 0) {
-      seasonIds =
-        (
-          await db
-            .prepare(
-              `SELECT DISTINCT rw.season_id AS season_id
-                 FROM stage s
-                 JOIN stage_round_window srw ON srw.stage_id = s.id
-                 JOIN round_window rw ON rw.id = srw.window_id
-                WHERE s.tournament_id = ?`,
-            )
-            .bind(tournamentId)
-            .all<{ season_id: number | null }>()
-        ).results
-          ?.map((r) => r.season_id)
-          .filter((id): id is number => id != null) ?? [];
-    }
-    if (seasonIds.length === 0) {
+    const { keys, hasSeason } = await entityKeysForTournament(db, tournamentId);
+    if (!hasSeason) {
       console.warn(`[injury] trigger=${trigger} tournament=${tournamentId} 解析不出赛季，跳过（cron 兜底）`);
       return { ...EMPTY_RESULT, unresolved: 1 };
     }
-    const teamIds =
-      (
-        await db
-          .prepare("SELECT DISTINCT team_id FROM entry WHERE tournament_id = ?")
-          .bind(tournamentId)
-          .all<{ team_id: number }>()
-      ).results?.map((r) => r.team_id) ?? [];
-    const keys = dedupeKeys(
-      teamIds.flatMap((teamId) => seasonIds.map((seasonId) => ({ teamId, seasonId }))),
-    );
     // 归档是赛季关闭的信号：先冻结展示队快照，再重算（冻结失败不阻断归档重算）。
     try {
       await freezeSeasonEndInjuries(db, keys);
@@ -355,6 +369,23 @@ export async function recalcInjuriesForTournament(
   } catch (err) {
     console.error(`[injury] trigger=${trigger} tournament=${tournamentId} 失败（不阻断）`, err);
     return { ...EMPTY_RESULT };
+  }
+}
+
+/**
+ * 删除/归档前的伤停快照（T6b2）：只解析 id，不重算。
+ * 失败返回空数组——快照是派生数据，不能挡住赛事删除。
+ */
+export async function snapshotTournamentInjuries(
+  db: D1Database,
+  tournamentId: number,
+): Promise<number[]> {
+  try {
+    const { keys } = await entityKeysForTournament(db, tournamentId);
+    return await injuryIdsForEntities(db, keys);
+  } catch (err) {
+    console.warn(`[injury] snapshot tournament=${tournamentId} 失败（不阻断删除/归档）`, err);
+    return [];
   }
 }
 
