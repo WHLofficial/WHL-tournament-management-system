@@ -1,4 +1,9 @@
-// 赛季级排期管理端接口（S1 总览/版本 + S3 五端点）。
+// 赛季级排期管理端接口（S1 总览/版本 + S3 五端点 + 赛季元数据）。
+//
+// 赛季元数据（赛季跟随 Club，0049）：
+//   GET    /seasons                              赛季列表（Club 绑定状态 + 赛事数）
+//   PATCH  /seasons/:id                          改 weeks（settled 只读，不低已有窗口最大周次）
+//   POST   /seasons/sync                         手动兜底同步 Club 赛季（cron 同源）
 //
 // 设计 docs/design-season-scheduler.md §5：
 //   GET    /seasons/:id/schedule                 赛季总览（S1，含 pins 钉子）
@@ -55,6 +60,7 @@ import {
   type SeasonPinInput,
 } from "../../lib/schedulePins";
 import { enqueueMatchesInjuryScans } from "../../lib/injury-scan-triggers";
+import { syncClubSeasonFromApi } from "../../lib/seasonSync";
 import type { Bindings } from "../../env";
 
 const app = new Hono<AppEnv>();
@@ -260,6 +266,83 @@ function mergeSeasonPlacements(
   return [...byMatch.values()].sort((a, b) => a.matchId - b.matchId);
 }
 
+
+// GET /seasons —— 赛季列表（管理端赛季页）：Club 绑定状态 + 本赛季赛事数。
+// 只读；status 只由每小时同步写，不在这里暴露手工改状态的入口。
+app.get("/", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT s.id, s.name, s.weeks, s.status, s.club_season, s.club_synced_at,
+            (SELECT COUNT(*) FROM tournament t WHERE t.season_id = s.id) AS tournament_count
+       FROM season s
+      ORDER BY s.id DESC`
+  ).all<{
+    id: number;
+    name: string;
+    weeks: number;
+    status: string;
+    club_season: number | null;
+    club_synced_at: string | null;
+    tournament_count: number;
+  }>();
+  return c.json({
+    seasons: results.map((r) => ({
+      id: r.id,
+      name: r.name,
+      weeks: r.weeks,
+      status: r.status,
+      clubSeason: r.club_season,
+      clubSyncedAt: r.club_synced_at,
+      tournamentCount: r.tournament_count,
+    })),
+  });
+});
+
+// POST /seasons/sync —— 手动兜底同步 Club 赛季（与每小时 cron 同一套 lib）。
+// 未配置 CLUB_API_BASE 返回 200 + skipped，管理端按「未配置」提示；网络/格式错误归 502。
+app.post("/sync", async (c) => {
+  try {
+    const result = await syncClubSeasonFromApi(c.env);
+    if (result.skipped === "no-club") {
+      return c.json({ ...result, message: "未配置 CLUB_API_BASE" });
+    }
+    return c.json(result);
+  } catch (err) {
+    console.warn("season_sync_failed", err);
+    return c.json({ message: "俱乐部平台暂不可用" }, 502);
+  }
+});
+
+// PATCH /seasons/:id —— 改赛季周数（1..52）。
+// settled 后只读；weeks 不能低于已有窗口的最大周次，否则窗口会悬在赛季外。
+app.patch("/:id", async (c) => {
+  const seasonId = parseSeasonId(c.req.param("id"));
+  if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
+  const body = await readJsonBody(c);
+  if (body == null) return c.json({ message: "请求体不是合法 JSON" }, 400);
+  const weeks = body.weeks;
+  if (typeof weeks !== "number" || !Number.isInteger(weeks) || weeks < 1 || weeks > 52) {
+    return c.json({ message: "weeks 要是 1–52 的整数" }, 400);
+  }
+
+  const season = await c.env.DB.prepare("SELECT id, status FROM season WHERE id = ?")
+    .bind(seasonId)
+    .first<{ id: number; status: string }>();
+  if (!season) return seasonNotFound(c);
+  if (season.status === "settled") return c.json({ message: "赛季已结算，只读" }, 409);
+
+  const maxRow = await c.env.DB.prepare(
+    "SELECT MAX(week) AS max_week FROM round_window WHERE season_id = ?"
+  )
+    .bind(seasonId)
+    .first<{ max_week: number | null }>();
+  const maxWeek = maxRow?.max_week ?? 0;
+  if (weeks < maxWeek) {
+    return c.json({ message: `不能小于已有窗口的最大周次（第 ${maxWeek} 周）` }, 409);
+  }
+
+  await c.env.DB.prepare("UPDATE season SET weeks = ? WHERE id = ?").bind(weeks, seasonId).run();
+  return c.json({ ok: true });
+});
 
 // GET /seasons/current —— 当前赛季（取最新 season 行）。
 // 入口页只拿 id/name/weeks，不拉总览；S10 启用后不会再把用户送到 season 1。

@@ -227,11 +227,11 @@ describe("runHourlyCron 并发", () => {
     expect(enqueueInjuryRecalcScan).toHaveBeenCalledTimes(1);
   });
 
-  it("源码不再内联 sweep，且仍等待 sync/sweep/account/heal/recover 五个成员", () => {
+  it("源码不再内联 sweep，且仍等待 sync/sweep/account/heal/recover/season 六个成员", () => {
     const src = readFileSync("worker/lib/cron-jobs.ts", "utf8");
     expect(src).not.toContain("sweepInjuryLifecycle");
     expect(src).toContain("enqueueInjuryRecalcScan");
-    expect(src).toContain("Promise.allSettled([sync, sweep, account, heal, recover])");
+    expect(src).toContain("Promise.allSettled([sync, sweep, account, heal, recover, season])");
   });
 });
 

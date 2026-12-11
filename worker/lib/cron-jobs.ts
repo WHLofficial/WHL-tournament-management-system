@@ -8,6 +8,7 @@ import { freezeClosedSeasonInjuries } from "./injuryLifecycle";
 import { buildAutoFillPlan } from "../routes/admin/schedule";
 import { enqueueReadModelRebuildSafe } from "./read-model";
 import { enqueueInjuryRecalcScan } from "./injury-recalc";
+import { syncClubSeasonFromApi } from "./seasonSync";
 
 const ACTIVE_READ_MODEL = "rebuild=active&kinds=standings,toplists,stats";
 
@@ -53,6 +54,10 @@ export async function runHourlyCron(env: Bindings): Promise<void> {
   const account = runAccountMirror(env);
   const heal = healPendingRebuilds(env, { autoFill: buildAutoFillPlan });
   const recover = recoverScheduleJobs(env);
+  // 赛季跟随 Club：失败只记日志，不阻塞名册同步/读模型重建；下一小时整点会重试。
+  const season = syncClubSeasonFromApi(env).catch((err) => {
+    console.warn("season_sync_failed", err);
+  });
 
   const sweep = frozen
     .then(async () => {
@@ -87,5 +92,5 @@ export async function runHourlyCron(env: Bindings): Promise<void> {
     })
     .catch((err) => console.error("cron_sweep_failed", errText(err)));
 
-  await Promise.allSettled([sync, sweep, account, heal, recover]);
+  await Promise.allSettled([sync, sweep, account, heal, recover, season]);
 }
