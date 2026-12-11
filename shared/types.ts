@@ -28,6 +28,16 @@ export type CompetitionType =
   | "champions_cup"
   | "super_cup"
   | "qualifying";
+export const COMPETITION_TYPES = [
+  "league_premier",
+  "league_second",
+  "champions_cup",
+  "super_cup",
+  "qualifying",
+] as const satisfies readonly CompetitionType[];
+export function isCompetitionType(v: unknown): v is CompetitionType {
+  return typeof v === "string" && (COMPETITION_TYPES as readonly string[]).includes(v);
+}
 export type StageKind = "elim" | "round_robin" | "group" | "qualifier";
 /**
  * 淘汰赛型阶段：有对阵树、没有积分榜。资格赛按树形淘汰推进，和 elim 同属一类；
@@ -882,10 +892,12 @@ export interface TournamentDTO {
   createdAt: string;
   entryCount: number;
   coverUrl: string | null;
-  /** 所属赛季；历史赛事/未回填时缺省或 null（DTO 映射在后续任务补齐） */
+  /** 所属赛季；历史赛事/未回填时为 null */
   seasonId?: number | null;
   /** 赛事类型；未指定时缺省或 null */
   competitionType?: CompetitionType | null;
+  /** 所属赛季名（仅列表接口带，随 seasonId 一起 JOIN 出来） */
+  seasonName?: string | null;
 }
 
 export interface EntryDTO {

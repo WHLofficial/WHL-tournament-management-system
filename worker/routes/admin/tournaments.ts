@@ -2,7 +2,9 @@ import { Hono } from "hono";
 import type { AppEnv, Bindings } from "../../env";
 import {
   DEFAULT_TOURNAMENT_CONFIG,
+  isCompetitionType,
   isKnockoutKind,
+  type CompetitionType,
   type DeductionDTO,
   type EntryDTO,
   type PlayerDTO,
@@ -77,8 +79,10 @@ const app = new Hono<AppEnv>();
 app.get("/", async (c) => {
   const rows = await c.env.DB.prepare(
     `SELECT t.id, t.name, t.description, t.format, t.status, t.created_at, t.cover_key,
+       t.season_id, t.competition_type, s.name AS season_name,
        (SELECT COUNT(*) FROM entry e WHERE e.tournament_id = t.id) AS entry_count
-     FROM tournament t ORDER BY t.created_at DESC`
+     FROM tournament t LEFT JOIN season s ON s.id = t.season_id
+     ORDER BY t.created_at DESC`
   ).all<{
     id: number;
     name: string;
@@ -88,6 +92,9 @@ app.get("/", async (c) => {
     created_at: string;
     entry_count: number;
     cover_key: string | null;
+    season_id: number | null;
+    competition_type: CompetitionType | null;
+    season_name: string | null;
   }>();
   const tournaments: TournamentDTO[] = rows.results.map((r) => ({
     id: r.id,
@@ -98,13 +105,22 @@ app.get("/", async (c) => {
     createdAt: r.created_at,
     entryCount: r.entry_count,
     coverUrl: mediaUrl(r.cover_key),
+    seasonId: r.season_id,
+    competitionType: r.competition_type,
+    seasonName: r.season_name,
   }));
   return c.json({ tournaments });
 });
 
 app.post("/", async (c) => {
   const body = await c.req
-    .json<{ name?: string; description?: string; format?: string }>()
+    .json<{
+      name?: string;
+      description?: string;
+      format?: string;
+      seasonId?: unknown;
+      competitionType?: unknown;
+    }>()
     .catch(() => null);
   const name = body?.name?.trim();
   const format = body?.format as TournamentDTO["format"] | undefined;
@@ -114,16 +130,42 @@ app.post("/", async (c) => {
   if (!format || (format !== "custom" && !(format in DEFAULT_TOURNAMENT_CONFIG))) {
     return c.json({ message: "赛制不合法" }, 400);
   }
+  // 赛季归属：赛季与类型要么都给、要么都不给；历史赛事可继续无归属
+  const hasSeason = body?.seasonId !== undefined && body.seasonId !== null;
+  const hasType =
+    body?.competitionType !== undefined && body.competitionType !== null;
+  if (hasSeason !== hasType) {
+    return c.json({ message: "所属赛季与赛事类型必须同时指定" }, 400);
+  }
+  let seasonId: number | null = null;
+  let competitionType: CompetitionType | null = null;
+  if (hasSeason && hasType) {
+    const sid = body!.seasonId;
+    if (typeof sid !== "number" || !Number.isInteger(sid) || sid <= 0) {
+      return c.json({ message: "所属赛季不合法" }, 400);
+    }
+    const season = await c.env.DB.prepare("SELECT id FROM season WHERE id = ?")
+      .bind(sid)
+      .first();
+    if (!season) return c.json({ message: "赛季不存在" }, 400);
+    if (!isCompetitionType(body!.competitionType)) {
+      return c.json({ message: "赛事类型不合法" }, 400);
+    }
+    seasonId = sid;
+    competitionType = body!.competitionType;
+  }
   const cfg = DEFAULT_TOURNAMENT_CONFIG[format] ?? {};
   const r = await c.env.DB.prepare(
-    "INSERT INTO tournament (org_id, name, description, format, status, config_json, created_by) VALUES (1, ?, ?, ?, 'draft', ?, ?)"
+    "INSERT INTO tournament (org_id, name, description, format, status, config_json, created_by, season_id, competition_type) VALUES (1, ?, ?, ?, 'draft', ?, ?, ?, ?)"
   )
     .bind(
       name,
       body?.description?.trim() || null,
       format,
       JSON.stringify(cfg),
-      c.get("user")!.id
+      c.get("user")!.id,
+      seasonId,
+      competitionType
     )
     .run();
   const tid = Number(r.meta.last_row_id);
@@ -416,6 +458,8 @@ app.patch("/:id", async (c) => {
       config_json?: Record<string, unknown>;
       tiebreakers?: unknown;
       rankZones?: unknown;
+      seasonId?: unknown;
+      competitionType?: unknown;
     }>()
     .catch(() => null);
   if (body?.name !== undefined) {
@@ -492,6 +536,48 @@ app.patch("/:id", async (c) => {
     if ((upd.meta.changes ?? 0) > 0) {
       await enqueueReadModelRebuildSafe(c.env, `rebuild=standings&tid=${id}`);
     }
+  }
+  // 赛季归属：只更新提交的列；seasonId=null 允许解绑，类型校验口径同创建
+  const hasSeasonField = body !== null && "seasonId" in body;
+  const hasTypeField = body !== null && "competitionType" in body;
+  if (hasSeasonField || hasTypeField) {
+    const exists = await c.env.DB.prepare("SELECT id FROM tournament WHERE id = ?")
+      .bind(id)
+      .first();
+    if (!exists) return c.json({ message: "赛事不存在" }, 404);
+    const stmts: D1PreparedStatement[] = [];
+    if (hasSeasonField) {
+      const raw = body.seasonId;
+      if (raw === null) {
+        stmts.push(
+          c.env.DB.prepare("UPDATE tournament SET season_id = NULL WHERE id = ?").bind(id)
+        );
+      } else {
+        if (typeof raw !== "number" || !Number.isInteger(raw) || raw <= 0) {
+          return c.json({ message: "所属赛季不合法" }, 400);
+        }
+        const season = await c.env.DB.prepare("SELECT id FROM season WHERE id = ?")
+          .bind(raw)
+          .first();
+        if (!season) return c.json({ message: "赛季不存在" }, 400);
+        stmts.push(
+          c.env.DB.prepare("UPDATE tournament SET season_id = ? WHERE id = ?").bind(raw, id)
+        );
+      }
+    }
+    if (hasTypeField) {
+      const raw = body.competitionType;
+      if (raw !== null && !isCompetitionType(raw)) {
+        return c.json({ message: "赛事类型不合法" }, 400);
+      }
+      stmts.push(
+        c.env.DB.prepare("UPDATE tournament SET competition_type = ? WHERE id = ?").bind(
+          raw,
+          id
+        )
+      );
+    }
+    if (stmts.length > 0) await c.env.DB.batch(stmts);
   }
   return c.json({ ok: true });
 });
