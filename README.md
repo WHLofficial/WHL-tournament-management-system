@@ -41,4 +41,9 @@ npm run build     # 生产构建
 
 ## 当前版本
 
-**v5.19.0** —— 阶段自动回填 P0：改判后未排期的下游阶段自动重建、阶段页回填提示、重建结果返回与审计、重建后伤停重算、建阶段区间重叠/空洞校验。完整条目见 [VERSIONS.md](VERSIONS.md)。
+**v5.22.0** —— 终场异步 + 伤停分片：终场/改判改为 202 + `finish_job` 阶段机（每 alarm 一个 phase，预算 28 查询/25s），伤停重算改 scan→chunk（每 chunk 2 条），读模型在任务终态入队；新增 `stage_settling` 409 闸门与后台结算 UI。完整条目见 [VERSIONS.md](VERSIONS.md)。
+
+## 当前分支状态
+
+- 分支 `feat/finish-injury-async`：完成 Finish Async + Injury Sharding（迁移 `0047_finish_job.sql`、`0048_injury_recalc_scope.sql`）。公开 standings/toplists/stats/report 读 D1 读模型；请求路径不再执行终场重建、伤停重算或赛程生成。
+- 残余：`cron-hourly` 的全量预热仍可能超过 Free 的 50 查询/次上限，留给下一阶段拆分。

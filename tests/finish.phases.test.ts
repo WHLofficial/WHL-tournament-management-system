@@ -178,6 +178,8 @@ type JobRecord = {
   injury_ids_json: string | null;
   injuries_deferred: number;
   read_model_pending: number;
+  last_query_count: number | null;
+  last_elapsed_ms: number | null;
   cron_enqueued_at: string | null;
 };
 
@@ -638,5 +640,82 @@ describe("handler 注册", () => {
 
     expect(jobRow(sqlite).phase).toBe("standings");
     expect(count(sqlite, "SELECT COUNT(*) AS n FROM standing WHERE stage_id = 70")).toBe(4);
+  });
+});
+
+// T8 Free canary：小组终场是最容易踩「非 elim 但分组」差异的一条链。用 handler 逐 alarm
+// 推进到 done，同时钉住每个 checkpoint 的 query/elapsed 预算与战报落库。
+describe("Free canary（T8）", () => {
+  it("小组终场：handler 逐 phase 到 done，group 榜隔离，query ≤28、elapsed ≤25s，战报落库", async () => {
+    const { sqlite, db } = seedBase();
+    addStage(sqlite, 70, "group", 1, { group_count: 2, group_size: 2, qualify_per_group: 1 });
+    const g = sqlite.prepare('INSERT INTO "group" (id, stage_id, name, sort_order) VALUES (?, 70, ?, ?)');
+    g.run(900, "A", 1);
+    g.run(901, "B", 2);
+    const setGroup = sqlite.prepare("UPDATE entry SET group_id = ? WHERE id = ?");
+    setGroup.run(900, 500);
+    setGroup.run(900, 501);
+    setGroup.run(901, 502);
+    setGroup.run(901, 503);
+    addMatch(sqlite, {
+      id: 800,
+      stageId: 70,
+      slot: 1,
+      home: 500,
+      away: 501,
+      status: "finished",
+      scoreHome: 2,
+      scoreAway: 1,
+      winner: 500,
+    });
+    addMatch(sqlite, { id: 801, stageId: 70, slot: 2, home: 502, away: 503 });
+    addJob(sqlite, { stageId: 70, phase: "standings", lastOrigin: "finish", lastActorUserId: 1 });
+    addTriggerMatch(sqlite, 70, 1, 800);
+    addWindow(sqlite, 70);
+
+    const handlers = createJobHandlers(testEnv(db));
+    const phases: string[] = [];
+    for (let i = 0; i < 12 && jobRow(sqlite).status !== "done"; i++) {
+      const job = jobRow(sqlite);
+      phases.push(job.phase);
+      await handlers.finish(`70:${job.generation}:${job.phase}`);
+      const after = jobRow(sqlite);
+      expect(after.status, `phase ${job.phase}`).not.toBe("failed");
+      expect(after.last_query_count, `phase ${job.phase} queries`).toBeLessThanOrEqual(28);
+      expect(after.last_elapsed_ms, `phase ${job.phase} elapsed`).toBeLessThanOrEqual(25_000);
+    }
+
+    expect(phases).toEqual(["standings", "autofill", "reports", "cron"]);
+    expect(jobRow(sqlite)).toMatchObject({
+      status: "done",
+      phase: "done",
+      injuries_deferred: 1,
+      read_model_pending: 1,
+    });
+    expect(
+      sqlAll<{ group_id: number; entry_id: number }>(
+        sqlite,
+        "SELECT group_id, entry_id FROM standing WHERE stage_id = 70 ORDER BY group_id, entry_id",
+      ),
+    ).toEqual([
+      { group_id: 900, entry_id: 500 },
+      { group_id: 900, entry_id: 501 },
+      { group_id: 901, entry_id: 502 },
+      { group_id: 901, entry_id: 503 },
+    ]);
+    const report = sqlGet<{ body: string }>(
+      sqlite,
+      "SELECT body FROM public_read_model WHERE kind = 'report' AND model_key = '800'",
+    );
+    expect(report).toBeTruthy();
+    expect((JSON.parse(String(report!.body)) as { report: { matchId: number } }).report.matchId).toBe(800);
+    // cron 只排伤停 scan 与 standings/stats；toplists 由伤停 scope 完成后再排。
+    expect(jobs(sqlite).map((j) => [j.kind, j.payload])).toEqual([
+      ["finish", "70:1:autofill"],
+      ["finish", "70:1:reports"],
+      ["finish", "70:1:cron"],
+      ["injury-recalc", expect.stringContaining('"phase":"scan"')],
+      ["read-model", "rebuild=standings,stats&tid=7"],
+    ]);
   });
 });
