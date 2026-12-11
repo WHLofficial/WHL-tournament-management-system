@@ -3,6 +3,7 @@
 // preview / commit / publish / restore 操作，以及赛季级 useSeasonSchedule hook。
 // 页面（SeasonSchedulePage）与赛历/宽屏两个视图都从这里拿数据。
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { CompetitionType, SeasonStatus } from "../../../shared/types";
 import { ApiError, api } from "../../api";
 
 // —— 后端 DTO（worker/routes/admin/kickoffSeason.ts 的响应形状）——
@@ -663,5 +664,176 @@ export function useSeasonSchedule(seasonId: number) {
     setPin,
     clearPin,
     explain,
+  };
+}
+
+// —— 赛季工作台 / 赛历编辑器（设计稿 §7.0–7.3；worker/routes/admin/kickoffSeason.ts 的响应形状）——
+// 与排期数据层分开：这里只管「赛季生命周期 + 窗口」，不碰 placement/版本。
+
+export type SeasonAdminDto = {
+  id: number;
+  name: string;
+  weeks: number;
+  status: SeasonStatus;
+  /** Club 侧赛季号；未同步/历史赛季为 null */
+  clubSeason: number | null;
+  /** Club 同步时间（ISO）；从没同步过为 null */
+  clubSyncedAt: string | null;
+  tournamentCount: number;
+};
+
+/** 状态文案与 worker 的 SeasonStatus 一一对应；settled 只读由页面和路由双重兜底 */
+export const SEASON_STATUS_TEXT: Record<SeasonStatus, string> = {
+  preparing: "备赛期",
+  running: "进行中",
+  settled: "已结算",
+};
+
+/** 赛事类型文案：与「S9 | 顶级联赛」的既有命名习惯一致（同 AdminTournaments 的 COMPETITION_LABEL） */
+export const COMPETITION_TYPE_TEXT: Record<CompetitionType, string> = {
+  league_premier: "顶级联赛",
+  league_second: "次级联赛",
+  champions_cup: "冠军杯",
+  super_cup: "超级杯",
+  qualifying: "资格赛",
+};
+
+/** GET /:id/windows 的单窗口；used = 有版本引用 / 快照 / 已写死时刻（windowIsUsed 同口径） */
+export type SeasonWindowDto = {
+  id: number;
+  tournamentId: number;
+  tournamentName: string;
+  competitionType: CompetitionType | null;
+  stream: string;
+  round: number;
+  leg: number | null;
+  week: number;
+  dayStart: number;
+  dayEnd: number;
+  /** 日期级的时刻覆盖（后端 JSON 解析后的对象）；null = 用赛事默认时刻 */
+  slotOverride: unknown;
+  lockedAt: string | null;
+  used: boolean;
+  matchCount: number;
+  scheduledCount: number;
+  assignmentCount: number;
+  stageCount: number;
+};
+
+/** GET /:id/windows 按赛事分组；只包含已有窗口的赛事 */
+export type SeasonTournamentWindowsDto = {
+  tournamentId: number;
+  tournamentName: string;
+  competitionType: CompetitionType | null;
+  windows: SeasonWindowDto[];
+};
+
+export type SeasonWindowsDto = {
+  season: { id: number; name: string; weeks: number; status: SeasonStatus };
+  tournaments: SeasonTournamentWindowsDto[];
+};
+
+/** POST /seasons/sync 的响应（SeasonSyncResult + 未配置 Club 时的 200 message） */
+export type SeasonSyncResponseDto = {
+  skipped?: "no-club" | "no-club-season" | "settled-without-tour-season";
+  createdSeason?: number;
+  updatedSeasons: number;
+  adoptedTournamentIds: number[];
+  issues: string[];
+  message?: string;
+};
+
+/** 同步结果的一句话反馈：优先后端 message，不然按 skipped/createdSeason 讲清楚做了什么 */
+export function seasonSyncSummary(r: SeasonSyncResponseDto): string {
+  if (r.message) return r.message;
+  if (r.skipped === "no-club-season") return "俱乐部平台没有可用赛季，本次未同步";
+  if (r.skipped === "settled-without-tour-season")
+    return "最新赛季已结算且没有可回填的赛事，本次未创建新赛季";
+  if (r.createdSeason) return `已创建 S${r.createdSeason}，更新 ${r.updatedSeasons} 个赛季`;
+  if (r.updatedSeasons > 0) return `已同步 ${r.updatedSeasons} 个赛季`;
+  return "没有需要同步的变更";
+}
+
+/**
+ * 赛季工作台数据：赛季列表（状态条下拉 + 克隆来源）与当前赛季的窗口。
+ * 窗口按需拉（编辑器打开时调 loadWindows），不在每次进页面时多打一发请求。
+ * 赛季列表失败只让状态条静默降级，不把整页拖进错误态——排期总览才是页面主体。
+ */
+export function useSeasonAdmin(seasonId: number) {
+  const [seasons, setSeasons] = useState<SeasonAdminDto[]>([]);
+  const [windows, setWindows] = useState<SeasonWindowsDto | null>(null);
+  const [windowsLoading, setWindowsLoading] = useState(false);
+  const [windowsError, setWindowsError] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const seasonIdRef = useRef(seasonId);
+  useEffect(() => {
+    seasonIdRef.current = seasonId;
+  }, [seasonId]);
+
+  const loadSeasons = useCallback(async () => {
+    try {
+      const body = await api<{ seasons?: SeasonAdminDto[] }>("/api/admin/seasons");
+      setSeasons(Array.isArray(body?.seasons) ? body.seasons : []);
+    } catch {
+      // 状态条是增强信息：拿不到就退化成「只有同步/无下拉」，页面其余部分照常
+      setSeasons([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSeasons();
+  }, [loadSeasons]);
+
+  // 切赛季清掉旧窗口，避免编辑器先闪一眼上一季的窗口
+  useEffect(() => {
+    setWindows(null);
+    setWindowsError(null);
+  }, [seasonId]);
+
+  const loadWindows = useCallback(async () => {
+    const requested = seasonId;
+    setWindowsLoading(true);
+    setWindowsError(null);
+    try {
+      const body = await api<SeasonWindowsDto>(`/api/admin/seasons/${requested}/windows`);
+      if (seasonIdRef.current !== requested) return;
+      setWindows({
+        season: body.season,
+        tournaments: Array.isArray(body.tournaments) ? body.tournaments : [],
+      });
+    } catch (e) {
+      if (seasonIdRef.current !== requested) return;
+      setWindowsError(e instanceof Error ? e.message : "加载赛历窗口失败");
+    } finally {
+      if (seasonIdRef.current === requested) setWindowsLoading(false);
+    }
+  }, [seasonId]);
+
+  const sync = useCallback(async () => {
+    setSyncing(true);
+    try {
+      // 手动兜底与 cron 同源：15s 默认超时不够 Club 慢响应，放宽到 60s
+      const result = await api<SeasonSyncResponseDto>("/api/admin/seasons/sync", {
+        method: "POST",
+        timeoutMs: 60_000,
+      });
+      await loadSeasons();
+      return result;
+    } finally {
+      setSyncing(false);
+    }
+  }, [loadSeasons]);
+
+  const current = seasons.find((s) => s.id === seasonId) ?? null;
+  return {
+    seasons,
+    current,
+    windows,
+    windowsLoading,
+    windowsError,
+    syncing,
+    loadSeasons,
+    loadWindows,
+    sync,
   };
 }

@@ -5548,6 +5548,7 @@ button.add-stage {
   body:has(.cal-view) .app-footer,
   body:has(.cal-view) .season-head-actions,
   body:has(.cal-view) .season-rule-drawer,
+  body:has(.cal-view) .calendar-editor,
   body:has(.cal-view) .season-breadcrumb,
   body:has(.cal-view) .cal-phase-strip,
   body:has(.cal-view) .cal-mobile-note,
@@ -8450,4 +8451,173 @@ button.injury-kpi-action:hover {
 @media (max-width: 360px) {
   .injury-primary { width: 100%; justify-content: center; }
   .injury-page-head { flex-wrap: wrap; }
+}
+
+/* ---------- 赛季工作台状态条 + 赛历编辑器（任务 7，design-season-scheduler-ui.md §7.0–7.3） ----------
+   状态条是排期页标题下的常驻信息带；编辑器是右侧抽屉，沿用 .season-rule-drawer 的骨架，
+   但因为要放表格放宽到 920px。色值继续只走页面级 token。 */
+
+.season-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.season-status-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.season-status-name { font-family: var(--font-display); font-size: 18px; font-weight: 600; }
+.season-status-state {
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.season-status-state.is-preparing { background: #fbf3d9; border-color: #e4cf92; color: #7a5a12; }
+.season-status-state.is-running { background: #e7f3ea; border-color: #a5cfb2; color: #1c6b3a; }
+.season-status-state.is-settled { background: #eeece6; border-color: #cfccc2; color: #5c5c5c; }
+.season-status-sync { font-size: 12px; color: var(--muted); }
+.season-status-readonly { font-size: 12px; color: var(--hard); }
+.season-status-error { flex-basis: 100%; margin: 0; color: var(--hard); font-size: 12px; line-height: 1.5; }
+.season-status-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.season-status-select {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--paper);
+  font-size: 12px;
+}
+
+.calendar-editor {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 49;
+  width: min(920px, 100vw);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px 24px;
+  background: var(--paper);
+  border-left: 1px solid var(--line-strong);
+  box-shadow: -16px 0 48px rgba(10, 61, 36, 0.16);
+  overflow-y: auto;
+}
+.cal-editor-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.cal-editor-head h2 { margin: 0 0 4px; font-family: var(--font-display); font-size: 22px; }
+.cal-editor-head p { margin: 0; font-size: 12px; line-height: 1.5; }
+.cal-editor-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.cal-editor-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.cal-editor-hint .cal-editor-link { margin-left: 4px; }
+.cal-editor-error { margin: 0; color: var(--hard); font-size: 12px; line-height: 1.5; }
+.cal-editor-notice { margin: 0; color: #1c6b3a; font-size: 12px; line-height: 1.5; }
+.cal-editor-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.cal-editor-empty {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  padding: 22px 18px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  text-align: center;
+}
+.cal-editor-empty h3 { margin: 0; }
+.cal-editor-empty p { margin: 0; max-width: 540px; }
+.cal-editor-empty-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 4px; }
+
+.cal-editor-group { display: grid; gap: 6px; }
+.cal-editor-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.cal-editor-group-head h3 { margin: 0; font-family: var(--font-display); font-size: 16px; }
+.cal-editor-group-head span { font-size: 12px; }
+.cal-editor-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.cal-editor-table th,
+.cal-editor-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+.cal-editor-table th { font-size: 12px; font-weight: 600; color: var(--muted); }
+.cal-editor-table input[type="number"] {
+  width: 62px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--paper);
+  font-size: 13px;
+}
+.cal-editor-table input:disabled { background: #f1efe9; color: #6c6c6c; }
+.cal-editor-days { white-space: nowrap; }
+.cal-editor-days input[type="number"] { width: 54px; }
+.cal-editor-state { font-size: 12px; }
+.cal-editor-state.is-locked { color: #8a6d1a; }
+.cal-editor-row-actions { white-space: nowrap; }
+.cal-editor-row-actions .btn {
+  min-height: 0;
+  margin-right: 4px;
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+.cal-editor-panel {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  background: #fcfbf6;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.cal-editor-panel h3 { margin: 0; font-family: var(--font-display); font-size: 16px; }
+.cal-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px 12px;
+}
+.cal-editor-field { display: grid; gap: 4px; font-size: 12px; }
+.cal-editor-field input,
+.cal-editor-field select {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--paper);
+  font-size: 13px;
+}
+.cal-editor-panel-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.cal-editor-preview { margin: 0; font-size: 12px; color: #1c6b3a; }
+.cal-editor-map { display: grid; gap: 3px; margin: 0; padding-left: 18px; font-size: 12px; }
+.cal-editor-map .is-missing { color: var(--hard); }
+
+@media (max-width: 768px) {
+  .calendar-editor { width: 100vw; padding: 12px 12px 20px; }
+  .cal-editor-table { font-size: 12px; }
+  .cal-editor-table th,
+  .cal-editor-table td { padding: 4px 5px; }
+  .cal-editor-table input[type="number"] { width: 54px; }
+  .cal-editor-row-actions .btn { margin-right: 2px; padding: 4px 6px; }
 }

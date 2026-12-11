@@ -10,7 +10,9 @@ import { api } from "../../api";
 import {
   revisionStatusText,
   seasonNumberFromName,
+  seasonSyncSummary,
   tournamentRows,
+  useSeasonAdmin,
   useSeasonSchedule,
   violationsBySegment,
   type RevisionDto,
@@ -19,6 +21,8 @@ import {
 import { buildLanes, CalendarView } from "./CalendarView";
 import { boardMinWidth, BoardView, ExplainPanel, PinDialog, ProposalSheet } from "./BoardView";
 import { SeasonRulesDrawer } from "./SeasonRulesDrawer";
+import { SeasonStatusBar } from "./SeasonStatusBar";
+import { CalendarEditor } from "./CalendarEditor";
 
 type View = "calendar" | "board";
 
@@ -76,6 +80,7 @@ export function SeasonSchedulePage() {
   // seasonId 来自路由参数；非法 / 缺失时按 1（本地默认赛季）处理。
   const parsed = Number(params.seasonId);
   const seasonId = Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   // ≤768 移动端矩阵放不下也不做横向扫周：view 一律按赛历渲染（URL 参数不动，桌面不受影响）
   const isMobile = useMediaQuery("(max-width: 768px)");
@@ -102,6 +107,41 @@ export function SeasonSchedulePage() {
     clearPin,
     explain,
   } = useSeasonSchedule(seasonId);
+  // 状态条 + 赛历编辑器：赛季列表随页面加载，窗口只在编辑器打开时拉（见 useSeasonAdmin）
+  const admin = useSeasonAdmin(seasonId);
+  const [calendarEditorOpen, setCalendarEditorOpen] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const settled = admin.current?.status === "settled";
+
+  // 切赛季：关掉旧赛季的编辑器与同步错误，避免把 S9 的抽屉留在 S10 上
+  useEffect(() => {
+    setCalendarEditorOpen(false);
+    setSyncError(null);
+  }, [seasonId]);
+
+  const onSync = () => {
+    setSyncError(null);
+    void admin
+      .sync()
+      .then(async (result) => {
+        const issueNote = result.issues.length > 0 ? `；${result.issues.length} 条提示` : "";
+        setMsg(seasonSyncSummary(result) + issueNote);
+        await refresh();
+      })
+      .catch((e) => setSyncError(e instanceof Error ? e.message : "同步失败"));
+  };
+
+  const openCalendarEditor = () => {
+    setMsg(null);
+    setCalendarEditorOpen(true);
+    void admin.loadWindows();
+  };
+  const editorSeason = admin.windows?.season ?? {
+    id: seasonId,
+    name: overview?.season.name ?? `赛季 ${seasonId}`,
+    weeks: overview?.season.weeks ?? 31,
+    status: admin.current?.status ?? ("preparing" as const),
+  };
   const rows = useMemo(() => tournamentRows(overview), [overview]);
   const lanes = useMemo(() => buildLanes(overview), [overview]);
   const violBySeg = useMemo(() => violationsBySegment(overview), [overview]);
@@ -282,12 +322,18 @@ export function SeasonSchedulePage() {
               </button>
             )}
           </div>
+          {!settled && (
+            <button className="btn primary" type="button" onClick={openCalendarEditor}>
+              编辑赛历
+            </button>
+          )}
           <button
             className="btn ghost"
             type="button"
             onClick={() => {
               setMsg(null);
               clearRuleImpact();
+              setCalendarEditorOpen(false);
               setRulesOpen(true);
             }}
           >
@@ -318,6 +364,18 @@ export function SeasonSchedulePage() {
           )}
         </div>
       </header>
+
+      {/* 工作台状态条：赛季生命周期 / 最后同步 / 切换赛季 / 立即同步；列表拉失败时整条隐藏 */}
+      {admin.seasons.length > 0 && (
+        <SeasonStatusBar
+          current={admin.current}
+          seasons={admin.seasons}
+          onSelect={(id) => navigate(`/admin/seasons/${id}/schedule`)}
+          onSync={onSync}
+          syncing={admin.syncing}
+          error={syncError}
+        />
+      )}
 
       {msg && <p className="muted">{msg}</p>}
 
@@ -456,6 +514,21 @@ export function SeasonSchedulePage() {
             />
           )}
         </>
+      )}
+
+      {calendarEditorOpen && (
+        <CalendarEditor
+          season={editorSeason}
+          rows={admin.windows?.tournaments ?? []}
+          seasons={admin.seasons}
+          loading={admin.windowsLoading}
+          error={admin.windowsError}
+          onClose={() => setCalendarEditorOpen(false)}
+          onSaved={async () => {
+            await admin.loadWindows();
+            await refresh();
+          }}
+        />
       )}
 
       <SeasonRulesDrawer
