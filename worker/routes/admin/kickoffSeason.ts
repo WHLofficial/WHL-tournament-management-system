@@ -4,6 +4,10 @@
 //   GET    /seasons                              赛季列表（Club 绑定状态 + 赛事数）
 //   PATCH  /seasons/:id                          改 weeks（settled 只读，不低已有窗口最大周次）
 //   POST   /seasons/sync                         手动兜底同步 Club 赛季（cron 同源）
+//   GET    /seasons/:id/windows                  赛历窗口（按赛事分组，带占用状态）
+//   POST   /seasons/:id/windows                  新增窗口（写后重算阶段映射）
+//   PATCH  /seasons/:id/windows/:windowId        只改周次/起止天/时刻覆盖（键不可变）
+//   DELETE /seasons/:id/windows/:windowId        删窗口（阶段映射级联）
 //
 // 设计 docs/design-season-scheduler.md §5：
 //   GET    /seasons/:id/schedule                 赛季总览（S1，含 pins 钉子）
@@ -60,6 +64,18 @@ import {
   type SeasonPinInput,
 } from "../../lib/schedulePins";
 import { enqueueMatchesInjuryScans } from "../../lib/injury-scan-triggers";
+import {
+  isWindowStream,
+  loadWindowStages,
+  remapWindowSql,
+  validateWindowInput,
+  windowIsUsed,
+  windowListSql,
+  windowUsedSql,
+  WINDOW_STREAMS,
+  type SeasonWindowInput,
+  type WindowUsageRow,
+} from "../../lib/seasonWindows";
 import { syncClubSeasonFromApi } from "../../lib/seasonSync";
 import type { Bindings } from "../../env";
 
@@ -267,6 +283,164 @@ function mergeSeasonPlacements(
 }
 
 
+// ---- 赛历窗口：写入口径 ------------------------------------------------------
+// 窗口键（赛事/stream/round/leg）创建后不可变：PATCH 只改 week/dayStart/dayEnd/
+// slotOverride，要换键就删了重建（映射表以键为锚，换键会让排期版本失效）。
+// 守卫顺序见 docs/superpowers/specs/2026-12-11-season-follow-and-calendar-design.md §6.4。
+// used（窗口已占用）= 已排期版本引用 / 窗口快照 / 映射场次已写死开球时刻；
+// 只有 matchCount 不算占用（窗口存在但场次还没排，正是编辑器要改的对象）。
+
+/** 窗口 id 与赛季 id 同一口径（正整数）。 */
+function parseWindowId(raw: string): number | null {
+  return parseSeasonId(raw);
+}
+
+type SeasonWindowRow = {
+  id: number;
+  tournament_id: number;
+  stream: string;
+  round: number;
+  leg: number | null;
+  week: number;
+  day_start: number;
+  day_end: number;
+  slot_override: string | null;
+  locked_at: string | null;
+  season_weeks: number;
+  season_status: string;
+};
+
+type SeasonWindowListRow = WindowUsageRow & {
+  id: number;
+  tournament_id: number;
+  tournament_name: string;
+  competition_type: string | null;
+  stream: string;
+  round: number;
+  leg: number | null;
+  week: number;
+  day_start: number;
+  day_end: number;
+  slot_override: string | null;
+  locked_at: string | null;
+};
+
+/** slot_override：接受 {day, slots:[{time, cap}]}；null/undefined 表示清空。 */
+function parseSlotOverrideField(
+  raw: unknown
+): { ok: true; value: string | null } | { ok: false; message: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, message: "slotOverride 要是 {day, slots} 对象" };
+  }
+  const { day, slots } = raw as { day?: unknown; slots?: unknown };
+  if (typeof day !== "number" || !Number.isInteger(day) || day < 1 || day > 7) {
+    return { ok: false, message: "slotOverride.day 要是 1–7 的整数" };
+  }
+  if (!Array.isArray(slots) || slots.length === 0) {
+    return { ok: false, message: "slotOverride.slots 要是非空数组" };
+  }
+  const clean: Array<{ time: string; cap: number }> = [];
+  for (const item of slots) {
+    const slot = item as { time?: unknown; cap?: unknown } | null;
+    if (slot == null || typeof slot.time !== "string" || !PIN_TIME.test(slot.time)) {
+      return { ok: false, message: "slotOverride.slots[].time 要是 HH:MM" };
+    }
+    if (typeof slot.cap !== "number" || !Number.isInteger(slot.cap) || slot.cap <= 0) {
+      return { ok: false, message: "slotOverride.slots[].cap 要是正整数" };
+    }
+    clean.push({ time: slot.time, cap: slot.cap });
+  }
+  return { ok: true, value: JSON.stringify({ day, slots: clean }) };
+}
+
+/** 落库值 → 响应值：坏 JSON / 旧版裸数组按 null 处理（读侧容错，与 kickoff.ts 同口径）。 */
+function slotOverrideDto(raw: string | null): unknown {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) || !parsed || typeof parsed !== "object") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function parseWindowCreateBody(
+  body: Record<string, unknown>
+):
+  | { ok: true; input: SeasonWindowInput; slotOverride: string | null }
+  | { ok: false; message: string } {
+  const { tournamentId, stream, round, leg, week, dayStart, dayEnd } = body;
+  if (typeof tournamentId !== "number" || !Number.isInteger(tournamentId)) {
+    return { ok: false, message: "tournamentId 要是正整数" };
+  }
+  if (!isWindowStream(stream)) {
+    return { ok: false, message: `stream 只能是 ${WINDOW_STREAMS.join("/")}` };
+  }
+  if (typeof round !== "number" || !Number.isInteger(round)) {
+    return { ok: false, message: "round 要是不小于 0 的整数" };
+  }
+  if (leg != null && (typeof leg !== "number" || (leg !== 1 && leg !== 2))) {
+    return { ok: false, message: "leg 只能是 1 或 2" };
+  }
+  if (typeof week !== "number" || !Number.isInteger(week)) {
+    return { ok: false, message: "week 要是整数" };
+  }
+  if (typeof dayStart !== "number" || !Number.isInteger(dayStart)) {
+    return { ok: false, message: "dayStart 要是整数" };
+  }
+  if (typeof dayEnd !== "number" || !Number.isInteger(dayEnd)) {
+    return { ok: false, message: "dayEnd 要是整数" };
+  }
+  const override = parseSlotOverrideField(body.slotOverride);
+  if (!override.ok) return { ok: false, message: override.message };
+  return {
+    ok: true,
+    input: { tournamentId, stream, round, leg: leg ?? null, week, dayStart, dayEnd },
+    slotOverride: override.value,
+  };
+}
+
+function seasonWindowDto(row: SeasonWindowListRow) {
+  return {
+    id: row.id,
+    tournamentId: row.tournament_id,
+    tournamentName: row.tournament_name,
+    competitionType: row.competition_type,
+    stream: row.stream,
+    round: row.round,
+    leg: row.leg,
+    week: row.week,
+    dayStart: row.day_start,
+    dayEnd: row.day_end,
+    slotOverride: slotOverrideDto(row.slot_override),
+    lockedAt: row.locked_at,
+    used: windowIsUsed(row),
+    matchCount: row.match_count,
+    scheduledCount: row.scheduled_count,
+    assignmentCount: row.assignment_count,
+    stageCount: row.stage_count,
+  };
+}
+
+/** 写后回读单窗口（复用列表 SQL，窗口数小，避免第二份列定义漂移）。 */
+async function readSeasonWindowDto(db: D1Database, seasonId: number, windowId: number) {
+  const { results } = await db.prepare(windowListSql(seasonId)).all<SeasonWindowListRow>();
+  const row = (results ?? []).find((r) => r.id === windowId);
+  return row ? seasonWindowDto(row) : null;
+}
+
+/** ux_round_window 撞唯一键（同赛事同 stream/round/leg）。 */
+function windowUniqueConflict(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    err.message.includes("UNIQUE constraint failed") &&
+    err.message.includes("round_window")
+  );
+}
+
+
 // GET /seasons —— 赛季列表（管理端赛季页）：Club 绑定状态 + 本赛季赛事数。
 // 只读；status 只由每小时同步写，不在这里暴露手工改状态的入口。
 app.get("/", async (c) => {
@@ -342,6 +516,217 @@ app.patch("/:id", async (c) => {
 
   await c.env.DB.prepare("UPDATE season SET weeks = ? WHERE id = ?").bind(weeks, seasonId).run();
   return c.json({ ok: true });
+});
+
+// GET /seasons/:id/windows —— 赛历编辑器数据源：按赛事分组的窗口，附占用状态。
+// 分组外壳照 brief，窗口字段照 §6.3；used/matchCount 供 UI 置灰与提示。
+app.get("/:id/windows", async (c) => {
+  const seasonId = parseSeasonId(c.req.param("id"));
+  if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
+  const season = await c.env.DB.prepare("SELECT id, name, weeks, status FROM season WHERE id = ?")
+    .bind(seasonId)
+    .first<{ id: number; name: string; weeks: number; status: string }>();
+  if (!season) return seasonNotFound(c);
+
+  const { results } = await c.env.DB.prepare(windowListSql(seasonId)).all<SeasonWindowListRow>();
+  const tournaments: Array<{
+    tournamentId: number;
+    tournamentName: string;
+    competitionType: string | null;
+    windows: ReturnType<typeof seasonWindowDto>[];
+  }> = [];
+  let group: (typeof tournaments)[number] | null = null;
+  for (const row of results ?? []) {
+    if (!group || group.tournamentId !== row.tournament_id) {
+      group = {
+        tournamentId: row.tournament_id,
+        tournamentName: row.tournament_name,
+        competitionType: row.competition_type,
+        windows: [],
+      };
+      tournaments.push(group);
+    }
+    group.windows.push(seasonWindowDto(row));
+  }
+  return c.json({
+    season: { id: season.id, name: season.name, weeks: season.weeks, status: season.status },
+    tournaments,
+  });
+});
+
+// POST /seasons/:id/windows —— 新增窗口。
+// settled 只读；赛事必须属于本赛季；写成功后按当前阶段集合重算映射（INSERT OR IGNORE）。
+// 唯一键冲突回 409：同赛事同 stream/round/leg 已有窗口，UI 应提示改现有窗口。
+app.post("/:id/windows", async (c) => {
+  const seasonId = parseSeasonId(c.req.param("id"));
+  if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
+  const body = await readJsonBody(c);
+  if (body == null) return c.json({ message: "请求体不是合法 JSON" }, 400);
+  const parsed = parseWindowCreateBody(body);
+  if (!parsed.ok) return c.json({ message: parsed.message }, 400);
+
+  const season = await c.env.DB.prepare("SELECT id, weeks, status FROM season WHERE id = ?")
+    .bind(seasonId)
+    .first<{ id: number; weeks: number; status: string }>();
+  if (!season) return seasonNotFound(c);
+  if (season.status === "settled") return c.json({ message: "赛季已结算，赛历只读" }, 409);
+
+  const tournament = await c.env.DB.prepare("SELECT id, season_id FROM tournament WHERE id = ?")
+    .bind(parsed.input.tournamentId)
+    .first<{ id: number; season_id: number | null }>();
+  if (!tournament) return c.json({ message: "赛事不存在" }, 404);
+  if (tournament.season_id !== seasonId) return c.json({ message: "赛事不属于该赛季" }, 409);
+
+  const guard = validateWindowInput(parsed.input, season.weeks);
+  if (!guard.ok) return c.json({ message: guard.message }, 400);
+
+  const stages = await loadWindowStages(c.env.DB, parsed.input.tournamentId);
+  let windowId: number;
+  try {
+    const results = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO round_window
+           (season_id, tournament_id, stream, round, leg, week, day_start, day_end, slot_override, locked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+      ).bind(
+        seasonId,
+        parsed.input.tournamentId,
+        parsed.input.stream,
+        parsed.input.round,
+        parsed.input.leg,
+        parsed.input.week,
+        parsed.input.dayStart,
+        parsed.input.dayEnd,
+        parsed.slotOverride
+      ),
+      ...remapWindowSql(parsed.input.tournamentId, stages).map((sql) => c.env.DB.prepare(sql)),
+    ]);
+    windowId = Number(results[0]?.meta.last_row_id ?? 0);
+  } catch (err) {
+    if (windowUniqueConflict(err)) {
+      return c.json({ message: "同一赛事同一轮次/回合的窗口已存在" }, 409);
+    }
+    throw err;
+  }
+
+  return c.json({ ok: true, window: await readSeasonWindowDto(c.env.DB, seasonId, windowId) });
+});
+
+// PATCH /seasons/:id/windows/:windowId —— 只改周次/起止天/时刻覆盖。
+// stream/round/leg/tournamentId 出现在 body 且与现值不同 → 400（键不可变）。
+// 守卫顺序：结算 → 锁定 → 已有排期 → 值域；写后删旧映射并按当前阶段重建。
+app.patch("/:id/windows/:windowId", async (c) => {
+  const seasonId = parseSeasonId(c.req.param("id"));
+  const windowId = parseWindowId(c.req.param("windowId"));
+  if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
+  if (windowId == null) return c.json({ message: "window id 不合法" }, 400);
+  const body = await readJsonBody(c);
+  if (body == null) return c.json({ message: "请求体不是合法 JSON" }, 400);
+
+  const row = await c.env.DB.prepare(
+    `SELECT rw.id, rw.tournament_id, rw.stream, rw.round, rw.leg, rw.week,
+            rw.day_start, rw.day_end, rw.slot_override, rw.locked_at,
+            s.weeks AS season_weeks, s.status AS season_status
+       FROM round_window rw
+       JOIN season s ON s.id = rw.season_id
+      WHERE rw.id = ? AND rw.season_id = ?`
+  )
+    .bind(windowId, seasonId)
+    .first<SeasonWindowRow>();
+  if (!row) return c.json({ message: "窗口不存在" }, 404);
+  if (row.season_status === "settled") return c.json({ message: "赛季已结算，赛历只读" }, 409);
+  if (row.locked_at) return c.json({ message: "窗口已锁定，先解锁再修改" }, 409);
+
+  const immutable: Record<string, unknown> = {
+    tournamentId: row.tournament_id,
+    stream: row.stream,
+    round: row.round,
+    leg: row.leg,
+  };
+  for (const [key, current] of Object.entries(immutable)) {
+    if (body[key] !== undefined && body[key] !== current) {
+      return c.json({ message: `${key} 不可修改，请删除后重建窗口` }, 400);
+    }
+  }
+
+  const hasWeek = body.week !== undefined;
+  const hasDayStart = body.dayStart !== undefined;
+  const hasDayEnd = body.dayEnd !== undefined;
+  const hasOverride = body.slotOverride !== undefined;
+  if (!hasWeek && !hasDayStart && !hasDayEnd && !hasOverride) {
+    return c.json({ message: "没有要修改的字段" }, 400);
+  }
+  if (hasWeek && (typeof body.week !== "number" || !Number.isInteger(body.week))) {
+    return c.json({ message: "week 要是整数" }, 400);
+  }
+  if (hasDayStart && (typeof body.dayStart !== "number" || !Number.isInteger(body.dayStart))) {
+    return c.json({ message: "dayStart 要是整数" }, 400);
+  }
+  if (hasDayEnd && (typeof body.dayEnd !== "number" || !Number.isInteger(body.dayEnd))) {
+    return c.json({ message: "dayEnd 要是整数" }, 400);
+  }
+  let slotOverride = row.slot_override;
+  if (hasOverride) {
+    const parsed = parseSlotOverrideField(body.slotOverride);
+    if (!parsed.ok) return c.json({ message: parsed.message }, 400);
+    slotOverride = parsed.value;
+  }
+
+  const usage = await c.env.DB.prepare(windowUsedSql(windowId)).first<WindowUsageRow>();
+  if (!usage) return c.json({ message: "窗口不存在" }, 404);
+  if (windowIsUsed(usage)) return c.json({ message: "窗口已有排期，先清除排期" }, 409);
+
+  const input: SeasonWindowInput = {
+    tournamentId: row.tournament_id,
+    stream: row.stream as SeasonWindowInput["stream"],
+    round: row.round,
+    leg: row.leg,
+    week: hasWeek ? (body.week as number) : row.week,
+    dayStart: hasDayStart ? (body.dayStart as number) : row.day_start,
+    dayEnd: hasDayEnd ? (body.dayEnd as number) : row.day_end,
+  };
+  const guard = validateWindowInput(input, row.season_weeks);
+  if (!guard.ok) return c.json({ message: guard.message }, 400);
+
+  const stages = await loadWindowStages(c.env.DB, row.tournament_id);
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE round_window SET week = ?, day_start = ?, day_end = ?, slot_override = ?
+        WHERE id = ? AND season_id = ?`
+    ).bind(input.week, input.dayStart, input.dayEnd, slotOverride, windowId, seasonId),
+    ...remapWindowSql(row.tournament_id, stages, windowId).map((sql) => c.env.DB.prepare(sql)),
+  ]);
+  return c.json({ ok: true, window: await readSeasonWindowDto(c.env.DB, seasonId, windowId) });
+});
+
+// DELETE /seasons/:id/windows/:windowId —— 删窗口。
+// 阶段映射由 0039 的 ON DELETE CASCADE 收尾；已结算/已锁定/已有排期一律拒绝。
+app.delete("/:id/windows/:windowId", async (c) => {
+  const seasonId = parseSeasonId(c.req.param("id"));
+  const windowId = parseWindowId(c.req.param("windowId"));
+  if (seasonId == null) return c.json({ message: "season id 不合法" }, 400);
+  if (windowId == null) return c.json({ message: "window id 不合法" }, 400);
+
+  const row = await c.env.DB.prepare(
+    `SELECT rw.id, rw.locked_at, s.status AS season_status
+       FROM round_window rw
+       JOIN season s ON s.id = rw.season_id
+      WHERE rw.id = ? AND rw.season_id = ?`
+  )
+    .bind(windowId, seasonId)
+    .first<{ id: number; locked_at: string | null; season_status: string }>();
+  if (!row) return c.json({ message: "窗口不存在" }, 404);
+  if (row.season_status === "settled") return c.json({ message: "赛季已结算，赛历只读" }, 409);
+  if (row.locked_at) return c.json({ message: "窗口已锁定，先解锁再删除" }, 409);
+
+  const usage = await c.env.DB.prepare(windowUsedSql(windowId)).first<WindowUsageRow>();
+  if (!usage) return c.json({ message: "窗口不存在" }, 404);
+  if (windowIsUsed(usage)) return c.json({ message: "窗口已有排期，先清除排期" }, 409);
+
+  await c.env.DB.prepare("DELETE FROM round_window WHERE id = ? AND season_id = ?")
+    .bind(windowId, seasonId)
+    .run();
+  return c.json({ ok: true, deleted: windowId });
 });
 
 // GET /seasons/current —— 当前赛季（取最新 season 行）。
