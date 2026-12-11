@@ -13,6 +13,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import app from "../worker/index";
 import { applyMigrations, createTestD1, createTestKV, sqlAll, sqlGet } from "./d1";
+import { drainFinish } from "./finishDrain";
 
 type Env = Record<string, unknown>;
 
@@ -129,7 +130,8 @@ async function shoot(env: Env, matchId: number, home: number, away: number) {
     { method: "POST", headers: AUTH, body: JSON.stringify({ scoreHome: home, scoreAway: away }) },
     env
   );
-  expect(res.status).toBe(200);
+  expect(res.status).toBe(202);
+  await drainFinish(env, matchId);
 }
 
 async function boards(env: Env, tid = 8): Promise<StageBoard[]> {

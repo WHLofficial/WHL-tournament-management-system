@@ -14,6 +14,7 @@ import { processBackgroundJobs } from "../worker/lib/background-jobs";
 import { createJobHandlers } from "../worker/lib/job-handlers";
 import type { Bindings } from "../worker/env";
 import { applyMigrations, createTestDb, createTestD1, createTestKV, sqlAll, sqlGet } from "./d1";
+import { drainFinish } from "./finishDrain";
 
 const ISO = "2026-01-01T00:00:00Z";
 const AUTH = { Cookie: "whl_session=tok-admin", "Content-Type": "application/json" };
@@ -1106,7 +1107,8 @@ describe("名次取人（takeRangePool）", () => {
     const target = skipLast > 0 ? ids.slice(0, ids.length - skipLast) : ids;
     for (const m of target) {
       const res = await finish(env, m.id, { scoreHome: 1, scoreAway: 0 });
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(202);
+      await drainFinish(env, m.id);
     }
   };
 

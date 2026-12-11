@@ -10,6 +10,7 @@ import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import { applyMigrations, createTestD1, createTestKV, sqlAll, sqlGet } from "./d1";
+import { drainFinish } from "./finishDrain";
 
 type Env = Record<string, unknown>;
 
@@ -136,10 +137,11 @@ const finish = (env: Env, matchId: number, body: Record<string, unknown>): Promi
 const patch = (env: Env, path: string, body: unknown) =>
   app.request(path, { method: "PATCH", headers: AUTH, body: JSON.stringify(body) }, env);
 
-// 报分并断言成功，省掉每个用例的 status 检查噪音
+// 报分并断言受理，随后把后台终场阶段跑完——榜的最终状态在 drain 之后才可断言
 async function shoot(env: Env, matchId: number, home: number, away: number, extra: Record<string, unknown> = {}) {
   const res = await finish(env, matchId, { scoreHome: home, scoreAway: away, ...extra });
-  expect(res.status).toBe(200);
+  expect(res.status).toBe(202);
+  await drainFinish(env, matchId);
 }
 
 async function boards(env: Env, tid = 8): Promise<StageBoard[]> {
@@ -255,14 +257,16 @@ describe("积分榜重建：幂等与作用域", () => {
     expect(dbRow(sqlite, 603, 80)).toMatchObject({ played: 0, pts: 0 });
   });
 
-  it("淘汰阶段不产出积分榜；从未报分的阶段不出现在榜单里", async () => {
+  it("淘汰阶段不产出积分榜；下游积分阶段随终场重算补出零行榜", async () => {
     const { env, sqlite } = freshEnv();
     await shoot(env, addMatch(sqlite, 80, 600, 601), 1, 0);
     await shoot(env, addMatch(sqlite, 82, 600, 601), 1, 0); // 淘汰赛：赢了也不产生 standing
 
-    // 榜单读的是 standing 快照表（readStandings），没重建过的阶段 83 直接缺席
-    expect((await boards(env)).map((s) => s.stageId)).toEqual([80]);
-    expect(dbRow(sqlite, 600, 83)).toBeUndefined();
+    // 榜单读的是 standing 快照表：淘汰阶段 82 无榜；它后面的积分阶段 83
+    // 由终场背景的 standings phase 一并重算（带入链要求下游跟着上游重算），
+    // 虽然还没报分，也补出全员零行的榜
+    expect((await boards(env)).map((s) => s.stageId)).toEqual([80, 83]);
+    expect(dbRow(sqlite, 600, 83)).toMatchObject({ played: 0, pts: 0, gf: 0, ga: 0 });
   });
 });
 

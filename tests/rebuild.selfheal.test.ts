@@ -4,15 +4,19 @@
 // 的半截状态——2026-10-15 的 match 193 就是这样丢的，事后只能靠人工比对 fin/played 才发现。
 // 这里钉四件事：
 //   1) 协议：主写入与欠账标记同批；后续处理全部成功才销账；失败降级留标记（attempts/last_error）
-//   2) 三个出口：瞬时失败就地重试一次；AdvancerError 原样抛给调用方（回滚终场 + 清标记）；
+//   2) 三个出口：瞬时失败就地重试一次；AdvancerError 原样抛给调用方；
 //      cron（healPendingRebuilds）按阶段补跑，一小时内自己收敛
-//   3) 六个写入点接的是同一个守卫，且报分链把降级如实回报成 standingsPending
+//   3) 六个写入点接的是同一个守卫；终场报分已改为 202 受理，后续阶段由 finish_job
+//      驱动（本文件用 drainFinish 推完），晋级冲突落成任务终态而不是回滚请求
 //   4) 体检：pending 是硬信号、mismatches 是软信号；carried_played 记「带入当时的场次数」，
 //      源阶段继续开打不会把带入榜误报成对不上（对账假阳性的主要来源）
 import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
+import type { Bindings } from "../worker/env";
+import { runFinishJob } from "../worker/lib/finish-job-runner";
 import { applyMigrations, createTestD1, createTestKV, sqlAll, sqlGet } from "./d1";
+import { drainFinish } from "./finishDrain";
 import {
   findStandingsMismatches,
   healPendingRebuilds,
@@ -253,42 +257,54 @@ describe("重算守卫：写入协议", () => {
   });
 });
 
-describe("报分链：降级如实回报 + cron 自愈", () => {
-  it("正常路径：终场落库、榜重算、无欠账，响应形状与从前逐字相同", async () => {
+describe("报分链：202 受理 + 后台阶段收敛", () => {
+  it("正常路径：202 受理，drain 后终场落库、榜重算、任务 done", async () => {
     const { env, sqlite } = freshEnv();
     const res = await finish(env, 800, { scoreHome: 2, scoreAway: 0 });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, winner: 500, regenerated: false });
-    expect(standingOf(sqlite, 70, 500)).toMatchObject({ played: 1, pts: 3 });
-    expect(pendingRows(sqlite)).toEqual([]);
-  });
-
-  it("后续处理连续失败 → 200 + standingsPending，随后 cron 补跑自愈", async () => {
-    const { env, sqlite } = freshEnv();
-    const flaky = flakyEnv(env, (c) => (c === 2 || c === 3 ? new Error("模拟终场第二段失败") : null));
-    const res = await finish(flaky, 800, { scoreHome: 2, scoreAway: 0 });
-    expect(res.status).toBe(200);
-    // 比分已记录，但榜没跟上——如实说，不谎报成功
-    expect(await res.json()).toEqual({
+    expect(res.status).toBe(202);
+    expect(await res.json()).toMatchObject({
       ok: true,
-      winner: 500,
-      regenerated: false,
-      standingsPending: true,
+      accepted: true,
+      finish: { stageId: 70, generation: 1, status: "pending", phase: "standings", winner: 500 },
     });
-    expect(sqlGet<{ status: string }>(sqlite, "SELECT status FROM match WHERE id = 800")!.status).toBe("finished");
-    expect(standingsCount(sqlite, 70)).toBe(0);
-    expect(pendingRows(sqlite)).toEqual([
-      expect.objectContaining({ stage_id: 70, source: "scoring", attempts: 1 }),
-    ]);
-
-    // cron（每小时一次）拿同一份欠账补跑：榜补算出来、账销掉
-    const healed = await healPendingRebuilds(flaky, { autoFill: buildAutoFillPlan });
-    expect(healed).toEqual({ healed: 1, failed: 0 });
+    await drainFinish(env, 800);
     expect(standingOf(sqlite, 70, 500)).toMatchObject({ played: 1, pts: 3 });
     expect(pendingRows(sqlite)).toEqual([]);
+    expect(
+      sqlGet<{ status: string; phase: string }>(
+        sqlite,
+        "SELECT status, phase FROM finish_job WHERE stage_id = 70"
+      )
+    ).toEqual({ status: "done", phase: "done" });
   });
 
-  it("晋级冲突 409：终场回滚，且欠账标记一并清掉（这次写入不算数，不该留账）", async () => {
+  it("后续 phase 瞬时失败：重排当前阶段，drain 重试后收敛，不留欠账", async () => {
+    const { env, sqlite } = freshEnv();
+    // 第 1 批是终场受理；第 2 批（standings phase）失败一次，重排后重试成功
+    const flaky = flakyEnv(env, (c) => (c === 2 ? new Error("模拟终场第二段失败") : null));
+    const res = await finish(flaky, 800, { scoreHome: 2, scoreAway: 0 });
+    expect(res.status).toBe(202);
+
+    // 后台第一次执行 standings：批失败 → attempts 累加、任务退回 pending 等重试
+    await runFinishJob(flaky as unknown as Bindings, "70:1:standings");
+    expect(
+      sqlGet<{ status: string; phase: string; attempts: number }>(
+        sqlite,
+        "SELECT status, phase, attempts FROM finish_job WHERE stage_id = 70"
+      )
+    ).toMatchObject({ status: "pending", phase: "standings", attempts: 1 });
+    expect(standingsCount(sqlite, 70)).toBe(0);
+
+    // drain 继续消费重排后的 phase：榜补出来、任务收敛，不依赖 rebuild_pending
+    await drainFinish(flaky, 800);
+    expect(standingOf(sqlite, 70, 500)).toMatchObject({ played: 1, pts: 3 });
+    expect(pendingRows(sqlite)).toEqual([]);
+    expect(
+      sqlGet<{ status: string }>(sqlite, "SELECT status FROM finish_job WHERE stage_id = 70")
+    ).toEqual({ status: "done" });
+  });
+
+  it("晋级冲突：202 先落终场，drain 后任务 conflict、对阵不变、不自动重试", async () => {
     const { env, sqlite } = freshEnv();
     sqlite.prepare("DELETE FROM match WHERE stage_id = 72").run();
     const m = sqlite.prepare(
@@ -300,16 +316,49 @@ describe("报分链：降级如实回报 + cron 自愈", () => {
     m.run(822, 2, 1, 503, 502, "live", null, null);
 
     const res = await finish(env, 820, { scoreHome: 1, scoreAway: 0 });
-    expect(res.status).toBe(409);
-    expect((await res.json()).message).toBe("后续场次已开打，晋级对阵无法更新");
+    expect(res.status).toBe(202);
+    // 异步受理：终场先落库；冲突在后台阶段解决，不回滚请求
     expect(
       sqlGet<{ status: string; score_home: number | null }>(
         sqlite,
         "SELECT status, score_home FROM match WHERE id = 820"
       )
-    ).toMatchObject({ status: "pending", score_home: null });
-    expect(pendingRows(sqlite)).toEqual([]);
-    expect(sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM audit_log")!.n).toBe(0);
+    ).toMatchObject({ status: "finished", score_home: 1 });
+    expect(sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM audit_log")!.n).toBe(1);
+
+    await drainFinish(env, 820);
+
+    expect(
+      sqlGet<{ status: string; phase: string; last_error: string | null }>(
+        sqlite,
+        "SELECT status, phase, last_error FROM finish_job WHERE stage_id = 72"
+      )
+    ).toMatchObject({
+      status: "conflict",
+      phase: "advance",
+      last_error: "后续场次已开打，晋级对阵无法更新",
+    });
+    // 终场保留、下游对阵保持原样（bracket 不变）
+    expect(
+      sqlGet<{ status: string; winner_entry_id: number | null }>(
+        sqlite,
+        "SELECT status, winner_entry_id FROM match WHERE id = 820"
+      )
+    ).toMatchObject({ status: "finished", winner_entry_id: 500 });
+    expect(
+      sqlGet<{ home_entry_id: number; away_entry_id: number; status: string }>(
+        sqlite,
+        "SELECT home_entry_id, away_entry_id, status FROM match WHERE id = 822"
+      )
+    ).toEqual({ home_entry_id: 503, away_entry_id: 502, status: "live" });
+    // conflict 是终态：再 drain 也不会重试
+    await drainFinish(env, 820);
+    expect(
+      sqlGet<{ status: string; phase: string }>(
+        sqlite,
+        "SELECT status, phase FROM finish_job WHERE stage_id = 72"
+      )
+    ).toEqual({ status: "conflict", phase: "advance" });
   });
 
   it("cron 兜底：单个阶段失败不影响其它欠账，扫库异常不抛出", async () => {
@@ -405,7 +454,8 @@ describe("体检与一键重算", () => {
   it("对账：榜与完赛场次对不上会被指出；正常的榜不误报", async () => {
     const { env, sqlite } = freshEnv();
     const ok = await finish(env, 800, { scoreHome: 2, scoreAway: 0 });
-    expect(ok.status).toBe(200);
+    expect(ok.status).toBe(202);
+    await drainFinish(env, 800);
     expect(await findStandingsMismatches(env.DB as D1Database, 7)).toEqual([]);
 
     // 制造脱账：新完赛一场却不重算（正是 193 事故的现场）
