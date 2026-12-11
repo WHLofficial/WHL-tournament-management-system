@@ -291,11 +291,13 @@ export function planWindowClone(input: {
   };
 }
 
-/** 批量窗口插入；参数顺序 seasonId, tournamentId, stream, round, leg, week, dayStart, dayEnd, slotOverride。 */
+/** 批量窗口插入；参数顺序 seasonId, tournamentId, stream, round, leg, week, dayStart, dayEnd, slotOverride, seasonId。
+ * 末尾的 seasonId 用于 SQL 级 settled 守卫，避免「预检通过后整点同步把赛季结算」的并发写入。 */
 export function windowInsertSql(): string {
   return `INSERT OR IGNORE INTO round_window
             (season_id, tournament_id, stream, round, leg, week, day_start, day_end, slot_override, locked_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`;
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL
+           WHERE (SELECT status FROM season WHERE id = ?) <> 'settled'`;
 }
 
 export type GenerateWindowsPlanInput = {

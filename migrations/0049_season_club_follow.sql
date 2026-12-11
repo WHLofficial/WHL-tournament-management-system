@@ -26,6 +26,7 @@ UPDATE season
    SET club_season = CAST(substr(name, 2) AS INTEGER)
  WHERE club_season IS NULL
    AND name GLOB 'S[0-9]*'
+   AND name = 'S' || CAST(substr(name, 2) AS INTEGER)
    AND CAST(substr(name, 2) AS INTEGER) > 0;
 
 -- 只有 S9 已开赛：状态对齐 Club 的 running，并记一次同步时间。

@@ -10,6 +10,9 @@ function before47() {
   db.prepare("INSERT INTO user (id,name,email,password_hash,role,locked,must_change_pw) VALUES (1,'管理员','','x','admin',0,0)").run();
   db.prepare("INSERT INTO season (id,name,weeks) VALUES (1,'S9',31)").run();
   db.prepare("INSERT INTO season (id,name,weeks) VALUES (2,'S8',31)").run();
+  // 非严格 S<整数> 的名字不能被回填成 9/1，否则部分唯一索引会撞车。
+  db.prepare("INSERT INTO season (id,name,weeks) VALUES (3,'S9 附加赛',31)").run();
+  db.prepare("INSERT INTO season (id,name,weeks) VALUES (4,'S01',31)").run();
   db.prepare("INSERT INTO tournament (id,org_id,name,format,status,created_by) VALUES (1,1,'S9 | 顶级联赛','round_robin','running',1)").run();
   db.prepare("INSERT INTO tournament (id,org_id,name,format,status,created_by) VALUES (2,1,'S9 | 次级联赛','round_robin','running',1)").run();
   db.prepare("INSERT INTO tournament (id,org_id,name,format,status,created_by) VALUES (3,1,'S9 | 冠军杯','group_knockout','running',1)").run();
@@ -35,6 +38,9 @@ it("backfills S9 and leaves future-season draft unbound", () => {
     status: "preparing",
     club_synced_at: null,
   });
+  // 只认严格 S<十进制整数>：S9 附加赛 / S01 不绑定 Club 赛季。
+  expect(db.prepare("SELECT club_season FROM season WHERE id=3").get()).toEqual({ club_season: null });
+  expect(db.prepare("SELECT club_season FROM season WHERE id=4").get()).toEqual({ club_season: null });
   expect(db.prepare("SELECT season_id,competition_type FROM tournament WHERE id=1").get()).toEqual({ season_id: 1, competition_type: "league_premier" });
   expect(db.prepare("SELECT season_id,competition_type FROM tournament WHERE id=2").get()).toEqual({ season_id: 1, competition_type: "league_second" });
   expect(db.prepare("SELECT season_id,competition_type FROM tournament WHERE id=3").get()).toEqual({ season_id: 1, competition_type: "champions_cup" });

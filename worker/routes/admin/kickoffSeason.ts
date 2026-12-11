@@ -625,7 +625,8 @@ app.post("/:id/windows", async (c) => {
       c.env.DB.prepare(
         `INSERT INTO round_window
            (season_id, tournament_id, stream, round, leg, week, day_start, day_end, slot_override, locked_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL
+          WHERE (SELECT status FROM season WHERE id = ?) <> 'settled'`
       ).bind(
         seasonId,
         parsed.input.tournamentId,
@@ -635,10 +636,14 @@ app.post("/:id/windows", async (c) => {
         parsed.input.week,
         parsed.input.dayStart,
         parsed.input.dayEnd,
-        parsed.slotOverride
+        parsed.slotOverride,
+        seasonId
       ),
       ...remapWindowSql(parsed.input.tournamentId, stages).map((sql) => c.env.DB.prepare(sql)),
     ]);
+    if ((results[0]?.meta.changes ?? 0) === 0) {
+      return c.json({ message: "赛季已结算，赛历只读" }, 409);
+    }
     windowId = Number(results[0]?.meta.last_row_id ?? 0);
   } catch (err) {
     if (windowUniqueConflict(err)) {
@@ -878,7 +883,8 @@ app.post("/:id/windows/clone", async (c) => {
           row.week,
           row.dayStart,
           row.dayEnd,
-          row.slotOverride
+          row.slotOverride,
+          seasonId
         )
       );
     }
@@ -899,6 +905,14 @@ app.post("/:id/windows/clone", async (c) => {
     created = results
       .slice(0, inserts.length)
       .reduce((sum, result) => sum + (result.meta.changes ?? 0), 0);
+  }
+  if (created === 0 && inserts.length > 0) {
+    const current = await c.env.DB.prepare("SELECT status FROM season WHERE id = ?")
+      .bind(seasonId)
+      .first<{ status: string }>();
+    if (current?.status === "settled") {
+      return c.json({ message: "赛季已结算，赛历只读" }, 409);
+    }
   }
 
   return c.json({ ok: true, created, skipped: inserts.length - created, missing: [] });
@@ -992,7 +1006,8 @@ app.post("/:id/windows/generate", async (c) => {
       row.week,
       row.dayStart,
       row.dayEnd,
-      null
+      null,
+      seasonId
     )
   );
   const results = await c.env.DB.batch([
@@ -1002,6 +1017,14 @@ app.post("/:id/windows/generate", async (c) => {
   const created = results
     .slice(0, inserts.length)
     .reduce((sum, result) => sum + (result.meta.changes ?? 0), 0);
+  if (created === 0 && inserts.length > 0) {
+    const current = await c.env.DB.prepare("SELECT status FROM season WHERE id = ?")
+      .bind(seasonId)
+      .first<{ status: string }>();
+    if (current?.status === "settled") {
+      return c.json({ message: "赛季已结算，赛历只读" }, 409);
+    }
+  }
   return c.json({ ok: true, created, skipped: inserts.length - created });
 });
 

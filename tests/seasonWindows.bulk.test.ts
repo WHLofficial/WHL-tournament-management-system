@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { applyMigrations, createTestD1, createTestKV, sqlAll, sqlGet } from "./d1";
 import { call, post } from "./seasonFollow.fixtures";
+import { windowInsertSql } from "../worker/lib/seasonWindows";
 
 type Env = Record<string, unknown>;
 
@@ -158,6 +159,16 @@ const windowCount = (sqlite: DatabaseSync, where = "1=1", ...params: Array<strin
   sqlGet<{ n: number }>(sqlite, `SELECT COUNT(*) AS n FROM round_window WHERE ${where}`, ...params)!.n;
 
 describe("窗口克隆", () => {
+  it("SQL 守卫拒绝向已结算赛季插入窗口", () => {
+    const { sqlite } = freshSeasonEnvWithS10();
+    sqlite.prepare("UPDATE season SET status = 'settled' WHERE id = 2").run();
+    const result = sqlite
+      .prepare(windowInsertSql())
+      .run(2, 201, "league", 98, null, 5, 6, 7, null, 2);
+    expect(result.changes).toBe(0);
+    expect(windowCount(sqlite, "season_id = 2")).toBe(0);
+  });
+
   it("缺目标类型的赛事时整体拒绝，不写任何行", async () => {
     const { env, sqlite } = freshSeasonEnvWithS10();
     const res = await clone(env, 2, 1);
