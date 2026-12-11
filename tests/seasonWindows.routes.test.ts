@@ -61,6 +61,27 @@ function seedStage(
     );
 }
 
+/**
+ * 模拟「路由预检读完之后、受守卫的写入执行之前」发生的并发占用：
+ * 包装 env.DB.prepare，第一次看到匹配的写语句时先插入占用数据，再交给真实执行。
+ */
+function raceBeforeWrite(env: Env, sql: RegExp, before: () => void): void {
+  const db = env.DB as D1Database;
+  let fired = false;
+  env.DB = new Proxy(db, {
+    get(target, prop) {
+      if (prop !== "prepare") return Reflect.get(target, prop) as unknown;
+      return (text: string) => {
+        if (!fired && sql.test(text)) {
+          fired = true;
+          before();
+        }
+        return target.prepare(text);
+      };
+    },
+  });
+}
+
 describe("赛历窗口 CRUD", () => {
   it("新增窗口后把窗口映射到赛事阶段", async () => {
     const { env, sqlite } = freshSeasonEnv();
@@ -390,5 +411,151 @@ describe("赛历窗口 CRUD", () => {
     expect((await patchWindow(env, 999, { week: 6 })).status).toBe(404);
     expect((await deleteWindow(env, 999)).status).toBe(404);
     expect((await postWindow(env, { ...LEAGUE, tournamentId: 999 })).status).toBe(404);
+  });
+
+  it("路由参数只认纯数字 id（1e3 / 带空格 / 小数都不是数字）", async () => {
+    const { env } = freshSeasonEnv();
+    for (const path of [
+      "/api/admin/seasons/1e3/windows",
+      "/api/admin/seasons/%201%20/windows",
+      "/api/admin/seasons/1.5/windows",
+    ]) {
+      expect((await call(env, path)).status, path).toBe(400);
+    }
+    expect(
+      (await call(env, "/api/admin/seasons/1/windows/1e3", { method: "DELETE" })).status
+    ).toBe(400);
+    const patched = await call(env, "/api/admin/seasons/1/windows/%201%20", {
+      method: "PATCH",
+      body: JSON.stringify({ week: 6 }),
+    });
+    expect(patched.status).toBe(400);
+  });
+
+  it("slotOverride 原样落库并随 GET 返回", async () => {
+    const { env, sqlite } = freshSeasonEnv();
+    const override = { day: 2, slots: [{ time: "18:30", cap: 3 }, { time: "21:00", cap: 2 }] };
+    const res = await postWindow(env, { ...LEAGUE, slotOverride: override });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.window.slotOverride).toEqual(override);
+    expect(
+      JSON.parse(
+        sqlGet<{ slot_override: string }>(
+          sqlite,
+          "SELECT slot_override FROM round_window WHERE id = ?",
+          body.window.id
+        )!.slot_override
+      )
+    ).toEqual(override);
+
+    const list = await (await call(env, BASE)).json();
+    const row = list.tournaments[0].windows.find((w: { id: number }) => w.id === body.window.id);
+    expect(row.slotOverride).toEqual(override);
+  });
+
+  it("PATCH 改 slotOverride，null 清空", async () => {
+    const { env, sqlite } = freshSeasonEnv();
+    const created = await postWindow(env, LEAGUE);
+    const id = (await created.json()).window.id;
+    const override = { day: 3, slots: [{ time: "21:00", cap: 10 }] };
+
+    const set = await patchWindow(env, id, { slotOverride: override });
+    expect(set.status).toBe(200);
+    expect((await set.json()).window.slotOverride).toEqual(override);
+    expect(
+      sqlGet<{ slot_override: string | null }>(
+        sqlite,
+        "SELECT slot_override FROM round_window WHERE id = ?",
+        id
+      )!.slot_override
+    ).toBe(JSON.stringify(override));
+
+    const cleared = await patchWindow(env, id, { slotOverride: null });
+    expect(cleared.status).toBe(200);
+    expect((await cleared.json()).window.slotOverride).toBeNull();
+    expect(
+      sqlGet<{ slot_override: string | null }>(
+        sqlite,
+        "SELECT slot_override FROM round_window WHERE id = ?",
+        id
+      )
+    ).toEqual({ slot_override: null });
+  });
+
+  it("非法 slotOverride 一律 400 且不落库", async () => {
+    const { env, sqlite } = freshSeasonEnv();
+    const created = await postWindow(env, LEAGUE);
+    const id = (await created.json()).window.id;
+    const invalid: unknown[] = [
+      { day: 0, slots: [{ time: "18:30", cap: 1 }] },
+      { day: 8, slots: [{ time: "18:30", cap: 1 }] },
+      { day: 2, slots: [] },
+      { day: 2, slots: [{ time: "24:00", cap: 1 }] },
+      { day: 2, slots: [{ time: "9:00", cap: 1 }] },
+      { day: 2, slots: [{ time: "18:30", cap: 0 }] },
+      { day: 2, slots: [{ time: "18:30", cap: 1.5 }] },
+    ];
+    let round = 4;
+    for (const slotOverride of invalid) {
+      const create = await postWindow(env, { ...LEAGUE, round: round++, week: 6, slotOverride });
+      expect(create.status, JSON.stringify(slotOverride)).toBe(400);
+      const patchRes = await patchWindow(env, id, { slotOverride });
+      expect(patchRes.status, JSON.stringify(slotOverride)).toBe(400);
+    }
+    expect(windowCount(sqlite, "tournament_id = 13 AND round BETWEEN 4 AND 10")).toBe(0);
+    expect(
+      sqlGet<{ slot_override: string | null }>(
+        sqlite,
+        "SELECT slot_override FROM round_window WHERE id = ?",
+        id
+      )
+    ).toEqual({ slot_override: null });
+  });
+
+  it("写守卫兜住预检后发生的占用（PATCH 不写库也不动映射）", async () => {
+    const { env, sqlite } = freshSeasonEnv();
+    const created = await postWindow(env, LEAGUE);
+    const id = (await created.json()).window.id;
+    raceBeforeWrite(env, /^\s*UPDATE\s+round_window/i, () => {
+      sqlite
+        .prepare(
+          `INSERT INTO match (id, stage_id, round, slot, kickoff_week, kickoff_day, kickoff_time)
+           VALUES (701, 13, 3, 1, 5, 6, '20:00')`
+        )
+        .run();
+    });
+
+    const res = await patchWindow(env, id, { week: 7 });
+    expect(res.status).toBe(409);
+    expect((await res.json()).message).toContain("排期");
+    expect(sqlGet<{ week: number }>(sqlite, "SELECT week FROM round_window WHERE id = ?", id)).toEqual({
+      week: 5,
+    });
+    expect(
+      sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM stage_round_window WHERE window_id = ?", id)!.n
+    ).toBe(1);
+  });
+
+  it("写守卫兜住预检后发生的占用（DELETE 不删窗口）", async () => {
+    const { env, sqlite } = freshSeasonEnv();
+    const created = await postWindow(env, LEAGUE);
+    const id = (await created.json()).window.id;
+    raceBeforeWrite(env, /^\s*DELETE\s+FROM\s+round_window/i, () => {
+      sqlite
+        .prepare(
+          `INSERT INTO match (id, stage_id, round, slot, kickoff_week, kickoff_day, kickoff_time)
+           VALUES (702, 13, 3, 1, 5, 6, '20:00')`
+        )
+        .run();
+    });
+
+    const res = await deleteWindow(env, id);
+    expect(res.status).toBe(409);
+    expect((await res.json()).message).toContain("排期");
+    expect(windowCount(sqlite, "id = ?", id)).toBe(1);
+    expect(
+      sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM stage_round_window WHERE window_id = ?", id)!.n
+    ).toBe(1);
   });
 });

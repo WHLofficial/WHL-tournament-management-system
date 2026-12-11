@@ -155,3 +155,37 @@ export function windowListSql(seasonId: number): string {
                     END,
                     rw.round, COALESCE(rw.leg, 0), rw.id`;
 }
+
+/**
+ * 写守卫的 SQL 条件（挂在 round_window 表上）：结算 / 锁定 / 已占用任一为真都不可写。
+ * 预检只负责给友好文案；真正的并发不变式在这里 —— 预检后有人公布窗口或提交排期时，
+ * UPDATE/DELETE 命中 0 行，路由回读后返回 409，而不是把改动写进去。
+ */
+const WINDOW_WRITE_GUARD = `locked_at IS NULL
+   AND NOT EXISTS (SELECT 1 FROM schedule_revision_assignment a WHERE a.segment_id = round_window.id)
+   AND NOT EXISTS (SELECT 1 FROM schedule_snapshot ss WHERE ss.window_id = round_window.id)
+   AND NOT EXISTS (
+     SELECT 1 FROM stage_round_window srw
+       JOIN match m ON m.stage_id = srw.stage_id
+                   AND m.round = srw.stage_round
+                   AND COALESCE(m.leg, 0) = srw.leg
+      WHERE srw.window_id = round_window.id AND m.kickoff_week IS NOT NULL
+   )
+   AND NOT EXISTS (
+     SELECT 1 FROM season s WHERE s.id = round_window.season_id AND s.status = 'settled'
+   )`;
+
+/** 受守卫的窗口更新；参数顺序 week, dayStart, dayEnd, slotOverride, windowId, seasonId。 */
+export function windowUpdateSql(): string {
+  return `UPDATE round_window
+             SET week = ?, day_start = ?, day_end = ?, slot_override = ?
+           WHERE id = ? AND season_id = ?
+             AND ${WINDOW_WRITE_GUARD}`;
+}
+
+/** 受守卫的窗口删除；参数顺序 windowId, seasonId。 */
+export function windowDeleteSql(): string {
+  return `DELETE FROM round_window
+           WHERE id = ? AND season_id = ?
+             AND ${WINDOW_WRITE_GUARD}`;
+}

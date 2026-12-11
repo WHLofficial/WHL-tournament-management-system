@@ -2,8 +2,8 @@
 //
 // 赛季元数据（赛季跟随 Club，0049）：
 //   GET    /seasons                              赛季列表（Club 绑定状态 + 赛事数）
-//   PATCH  /seasons/:id                          改 weeks（settled 只读，不低已有窗口最大周次）
 //   POST   /seasons/sync                         手动兜底同步 Club 赛季（cron 同源）
+//   PATCH  /seasons/:id                          改 weeks（settled 只读，不低已有窗口最大周次）
 //   GET    /seasons/:id/windows                  赛历窗口（按赛事分组，带占用状态）
 //   POST   /seasons/:id/windows                  新增窗口（写后重算阶段映射）
 //   PATCH  /seasons/:id/windows/:windowId        只改周次/起止天/时刻覆盖（键不可变）
@@ -69,8 +69,10 @@ import {
   loadWindowStages,
   remapWindowSql,
   validateWindowInput,
+  windowDeleteSql,
   windowIsUsed,
   windowListSql,
+  windowUpdateSql,
   windowUsedSql,
   WINDOW_STREAMS,
   type SeasonWindowInput,
@@ -135,9 +137,11 @@ function scopedCommitViolations(
   );
 }
 
+/** 路由参数 id：只认纯数字（1e3 / " 1 " / "1.5" 一律当非法，不能靠 Number 的宽松解析兜底）。 */
 function parseSeasonId(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
   const id = Number(raw);
-  return Number.isInteger(id) && id > 0 ? id : null;
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
 function seasonNotFound(c: Context<AppEnv>) {
@@ -436,8 +440,34 @@ function windowUniqueConflict(err: unknown): boolean {
   return (
     err instanceof Error &&
     err.message.includes("UNIQUE constraint failed") &&
-    err.message.includes("round_window")
+    err.message.includes("ux_round_window")
   );
+}
+
+/**
+ * 受守卫的写入命中 0 行时回读最新状态：窗口已被并发删除 → 404；
+ * 结算/锁定/占用 → 对应 409；都不是 → 通用并发 409。
+ */
+async function windowWriteConflict(
+  c: Context<AppEnv>,
+  seasonId: number,
+  windowId: number,
+  action: "修改" | "删除"
+) {
+  const row = await c.env.DB.prepare(
+    `SELECT rw.id, rw.locked_at, s.status AS season_status
+       FROM round_window rw
+       JOIN season s ON s.id = rw.season_id
+      WHERE rw.id = ? AND rw.season_id = ?`
+  )
+    .bind(windowId, seasonId)
+    .first<{ id: number; locked_at: string | null; season_status: string }>();
+  if (!row) return c.json({ message: "窗口不存在" }, 404);
+  if (row.season_status === "settled") return c.json({ message: "赛季已结算，赛历只读" }, 409);
+  if (row.locked_at) return c.json({ message: `窗口已锁定，先解锁再${action}` }, 409);
+  const usage = await c.env.DB.prepare(windowUsedSql(windowId)).first<WindowUsageRow>();
+  if (usage && windowIsUsed(usage)) return c.json({ message: "窗口已有排期，先清除排期" }, 409);
+  return c.json({ message: "窗口已被并发修改，请刷新后重试" }, 409);
 }
 
 
@@ -613,8 +643,10 @@ app.post("/:id/windows", async (c) => {
 });
 
 // PATCH /seasons/:id/windows/:windowId —— 只改周次/起止天/时刻覆盖。
-// stream/round/leg/tournamentId 出现在 body 且与现值不同 → 400（键不可变）。
-// 守卫顺序：结算 → 锁定 → 已有排期 → 值域；写后删旧映射并按当前阶段重建。
+// 预检顺序：结算 → 锁定 → 键不可变（stream/round/leg/tournamentId 不同即 400）→
+// 字段类型 → 已有排期 → 值域；预检只负责友好文案，不承担并发正确性。
+// 真正的写守卫在 windowUpdateSql 的 WHERE 里（结算/锁定/占用同条件）：预检后有人公布
+// 窗口或提交排期就命中 0 行 → 回读 409，不写库也不动映射。更新成功后才删旧映射并重建。
 app.patch("/:id/windows/:windowId", async (c) => {
   const seasonId = parseSeasonId(c.req.param("id"));
   const windowId = parseWindowId(c.req.param("windowId"));
@@ -689,18 +721,24 @@ app.patch("/:id/windows/:windowId", async (c) => {
   if (!guard.ok) return c.json({ message: guard.message }, 400);
 
   const stages = await loadWindowStages(c.env.DB, row.tournament_id);
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE round_window SET week = ?, day_start = ?, day_end = ?, slot_override = ?
-        WHERE id = ? AND season_id = ?`
-    ).bind(input.week, input.dayStart, input.dayEnd, slotOverride, windowId, seasonId),
-    ...remapWindowSql(row.tournament_id, stages, windowId).map((sql) => c.env.DB.prepare(sql)),
-  ]);
+  // 守卫写进 WHERE：命中 0 行说明预检之后有人公布/结算/提交了排期，回读给 409。
+  // 0 行时不能动映射表，所以更新与重映射分两步，更新确认命中后才重映射。
+  const updated = await c.env.DB.prepare(windowUpdateSql())
+    .bind(input.week, input.dayStart, input.dayEnd, slotOverride, windowId, seasonId)
+    .run();
+  if ((updated.meta.changes ?? 0) !== 1) {
+    return windowWriteConflict(c, seasonId, windowId, "修改");
+  }
+  const remap = remapWindowSql(row.tournament_id, stages, windowId);
+  if (remap.length > 0) {
+    await c.env.DB.batch(remap.map((sql) => c.env.DB.prepare(sql)));
+  }
   return c.json({ ok: true, window: await readSeasonWindowDto(c.env.DB, seasonId, windowId) });
 });
 
 // DELETE /seasons/:id/windows/:windowId —— 删窗口。
-// 阶段映射由 0039 的 ON DELETE CASCADE 收尾；已结算/已锁定/已有排期一律拒绝。
+// 预检（结算/锁定/占用）给友好文案；真正的守卫在 windowDeleteSql 的 WHERE 里，
+// 命中 0 行回读 409/404。阶段映射由 0039 的 ON DELETE CASCADE 收尾。
 app.delete("/:id/windows/:windowId", async (c) => {
   const seasonId = parseSeasonId(c.req.param("id"));
   const windowId = parseWindowId(c.req.param("windowId"));
@@ -723,9 +761,10 @@ app.delete("/:id/windows/:windowId", async (c) => {
   if (!usage) return c.json({ message: "窗口不存在" }, 404);
   if (windowIsUsed(usage)) return c.json({ message: "窗口已有排期，先清除排期" }, 409);
 
-  await c.env.DB.prepare("DELETE FROM round_window WHERE id = ? AND season_id = ?")
-    .bind(windowId, seasonId)
-    .run();
+  const deleted = await c.env.DB.prepare(windowDeleteSql()).bind(windowId, seasonId).run();
+  if ((deleted.meta.changes ?? 0) !== 1) {
+    return windowWriteConflict(c, seasonId, windowId, "删除");
+  }
   return c.json({ ok: true, deleted: windowId });
 });
 
