@@ -51,6 +51,8 @@ function fixture() {
     .run();
   sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (10, 1, '红队', ?)").run(ISO);
   sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (11, 1, '蓝队', ?)").run(ISO);
+  // 12 号队不在赛事条目里：injury 3 只能靠 current_team_id 命中，隔离该分支。
+  sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (12, 1, '黄队', ?)").run(ISO);
   insertPlayer(sqlite, { id: 100, teamId: 10, name: "张三" });
   insertPlayer(sqlite, { id: 101, teamId: 11, name: "李四" });
   insertPlayer(sqlite, { id: 102, teamId: 11, name: "王五" });
@@ -108,7 +110,7 @@ function fixture() {
   );
   insertInjury.run(1, 10, 100, 900, 9, 1, null);
   insertInjury.run(2, 11, 101, 901, 9, 1, null);
-  insertInjury.run(3, 11, 102, 902, 9, 1, 10);
+  insertInjury.run(3, 12, 102, 902, 9, 1, 10);
   insertInjury.run(4, 10, 103, 903, 8, 1, null);
   insertInjury.run(5, 10, 103, 904, 9, 0, null);
   return { sqlite, db };
@@ -196,6 +198,8 @@ function insertScope(
 function insertFinishJob(
   sqlite: DatabaseSync,
   overrides: {
+    stageId?: number;
+    tournamentId?: number;
     generation?: number;
     status?: string;
     injuriesDeferred?: number;
@@ -210,9 +214,11 @@ function insertFinishJob(
       `INSERT INTO finish_job (
          stage_id, tournament_id, generation, status, phase, injury_ids_json,
          injuries_deferred, read_model_pending, injury_recover_attempts, created_at, updated_at
-       ) VALUES (70, 7, ?, ?, 'done', ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, 'done', ?, ?, ?, ?, ?, ?)`,
     )
     .run(
+      overrides.stageId ?? 70,
+      overrides.tournamentId ?? 7,
       overrides.generation ?? 2,
       overrides.status ?? "done",
       overrides.injuryIdsJson === undefined ? "[1,2]" : overrides.injuryIdsJson,
@@ -359,6 +365,36 @@ function countingDb(base: D1Database): { db: D1Database; count: () => number } {
   return { db, count: () => count };
 }
 
+/** 记录单条语句最大 bind 参数个数：D1 单条语句上限 100 个参数。 */
+function bindCountingDb(base: D1Database): { db: D1Database; maxBind: () => number } {
+  let max = 0;
+  const db = new Proxy(base, {
+    get(target, prop) {
+      if (prop === "prepare") {
+        return (sql: string) => {
+          const wrap = (statement: D1PreparedStatement): D1PreparedStatement =>
+            new Proxy(statement, {
+              get(stmt, key) {
+                if (key === "bind") {
+                  return (...values: unknown[]) => {
+                    max = Math.max(max, values.length);
+                    return wrap(stmt.bind(...values));
+                  };
+                }
+                const value: unknown = Reflect.get(stmt, key, stmt);
+                return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(stmt) : value;
+              },
+            });
+          return wrap(target.prepare(sql));
+        };
+      }
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  }) as D1Database;
+  return { db, maxBind: () => max };
+}
+
 describe("resolveInjuryScope", () => {
   it("stage 按 team/current_team 找登记，跨赛季与 auto_expand=0 排除", async () => {
     const { db } = fixture();
@@ -366,16 +402,19 @@ describe("resolveInjuryScope", () => {
       ids: [1, 2, 3],
       scopeKey: "70",
     });
+    // injury 3 的 team_id 是赛事外的 12：只有 current_team_id=10 能命中它。
+    expect(await injuryIdsForEntities(db, [{ teamId: 11, seasonId: 9 }])).toEqual([2]);
+    expect(await injuryIdsForEntities(db, [{ teamId: 10, seasonId: 9 }])).toEqual([1, 3]);
   });
 
-  it("tournament 从条目取队、从窗口取赛季；archive 用 archive:<tid>:<gen>", async () => {
+  it("tournament 从条目取队、从窗口取赛季；archive 用 archive:<tid>", async () => {
     const { db } = fixture();
     expect(
       await resolveInjuryScope(db, descriptor({ scope: "tournament", stageId: 70, generation: 2, tournamentId: 7 })),
     ).toEqual({ ids: [1, 2, 3], scopeKey: "70:2" });
     expect(
       await resolveInjuryScope(db, descriptor({ scope: "tournament", generation: 0, tournamentId: 7, trigger: "archive" })),
-    ).toEqual({ ids: [1, 2, 3], scopeKey: "archive:7:0" });
+    ).toEqual({ ids: [1, 2, 3], scopeKey: "archive:7" });
   });
 
   it("players 用一条 json_each 查询；matches 按比赛解析队伍，key 带 m: 前缀", async () => {
@@ -400,12 +439,15 @@ describe("resolveInjuryScope", () => {
     expect(result.ids).toEqual([1, 3]);
   });
 
-  it("matches 每 200 条 id 一条查询：201 条发两次", async () => {
+  it("matches 每 200 条 id 一条查询：201 条发两次，单条 bind 不超过 D1 的 100 参数", async () => {
     const { db } = fixture();
     const counted = countingDb(db);
+    const probe = bindCountingDb(db);
     const ids = Array.from({ length: 201 }, (_, i) => 10_000 + i);
     expect(await entityKeysForMatchIds(counted.db, ids)).toEqual([]);
     expect(counted.count()).toBe(2);
+    expect(await entityKeysForMatchIds(probe.db, ids)).toEqual([]);
+    expect(probe.maxBind()).toBe(1);
   });
 
   it("sweep 只取 auto_expand=1，不受赛季限制", async () => {
@@ -499,6 +541,36 @@ describe("scan", () => {
     expect(scope.ids_json).toBe("[1,2,3]");
   });
 
+  it("pending 但 cursor>0：不重排 ids（cursor 是下标），只确保 chunk 在排队", async () => {
+    const { sqlite, db } = fixture();
+    const env = testEnv(db);
+    await scan(env, sqlite, descriptor({ scope: "players", playerIds: [990], injuryIds: [2, 3] }));
+    const id = scopeRows(sqlite)[0].id;
+    sqlite.prepare("UPDATE injury_recalc_scope SET cursor = 1 WHERE id = ?").run(id);
+
+    await scan(env, sqlite, descriptor({ scope: "players", playerIds: [990], injuryIds: [1] }));
+
+    expect(getScope(sqlite, id)).toMatchObject({ ids_json: "[2,3]", cursor: 1, status: "pending" });
+    expect(jobs(sqlite).filter((j) => j.payload.startsWith('{"phase":"chunk"'))).toHaveLength(1);
+  });
+
+  it("非 sweep 的 scan payload 可以省略 scopeKey（由解析结果生成）", async () => {
+    const { sqlite, db } = fixture();
+    const payload = JSON.stringify({
+      phase: "scan",
+      scope: "stage",
+      stageId: 70,
+      generation: 0,
+      trigger: "cron",
+      actorUserId: null,
+      readModelQueries: [],
+    });
+
+    await runInjuryRecalcJob(testEnv(db), payload);
+
+    expect(scopeRows(sqlite)[0]).toMatchObject({ scope: "stage", scope_key: "70", ids_json: "[1,2,3]" });
+  });
+
   it.each(["done", "failed"])("%s 的 scope 重扫重置游标与计数", async (status) => {
     const { sqlite, db } = fixture();
     const env = testEnv(db);
@@ -544,7 +616,7 @@ describe("scan", () => {
     expect(readModelJobs(sqlite).map((job) => job.payload)).toEqual(["rebuild=x"]);
   });
 
-  it("空 ids（tournament）清 finish 标志；有 pending scope 时不清", async () => {
+  it("空 ids（tournament）清 finish 标志并排读模型：不受其他 scope 影响", async () => {
     const { sqlite, db } = createTestDb();
     // 只需赛事/阶段/finish_job，不需要任何伤病行 → 解析结果为空。
     sqlite
@@ -573,13 +645,16 @@ describe("scan", () => {
       read_model_pending: 0,
     });
 
+    // 其他 scope 在跑时，空 ids 仍然清标志、排读模型（不再让别的 scope 的进度背锅）。
     sqlite.prepare("UPDATE finish_job SET injuries_deferred = 1, read_model_pending = 1").run();
     insertScope(sqlite, { scope: "tournament", scope_key: "70:2", generation: 2, status: "pending" });
+    insertScope(sqlite, { scope: "sweep", scope_key: "other", status: "running", ids: [1] });
     await scan(env, sqlite, d);
     expect(sqlGet(sqlite, "SELECT injuries_deferred, read_model_pending FROM finish_job WHERE stage_id = 70")).toEqual({
-      injuries_deferred: 1,
-      read_model_pending: 1,
+      injuries_deferred: 0,
+      read_model_pending: 0,
     });
+    expect(readModelJobs(sqlite).map((job) => job.payload)).toEqual(["rebuild=toplists&tid=7"]);
   });
 });
 
@@ -638,6 +713,109 @@ describe("chunk", () => {
     });
   });
 
+  it("tournament done 清 finish 标志：不因其他 scope 在跑而保留", async () => {
+    const { sqlite, db } = fixture();
+    insertFinishJob(sqlite);
+    insertScope(sqlite, { scope: "sweep", scope_key: "other", status: "pending", ids: [1] });
+    const id = insertScope(sqlite, {
+      scope: "tournament",
+      scope_key: "70:2",
+      generation: 2,
+      trigger: "finish",
+      ids: [999],
+      queries: ["rebuild=toplists&tid=7"],
+    });
+
+    await chunk(testEnv(db), id);
+
+    expect(getScope(sqlite, id)).toMatchObject({ status: "done", read_model_enqueued: 1 });
+    expect(sqlGet(sqlite, "SELECT injuries_deferred, read_model_pending FROM finish_job WHERE stage_id = 70")).toEqual({
+      injuries_deferred: 0,
+      read_model_pending: 0,
+    });
+  });
+
+  it("早先 chunk 的失败保留到终态：failed_count 累计、last_error 不清空", async () => {
+    const { sqlite, db } = fixture();
+    const id = insertScope(sqlite, {
+      scope: "sweep",
+      ids: [1, 2],
+      cursor: 1,
+      chunk_size: 1,
+      failed_count: 1,
+      last_error: "old_boom",
+      queries: ["rebuild=active"],
+    });
+
+    await chunk(testEnv(db), id);
+
+    expect(getScope(sqlite, id)).toMatchObject({
+      cursor: 2,
+      status: "failed",
+      failed_count: 1,
+      last_error: "old_boom",
+      read_model_enqueued: 1,
+    });
+    expect(readModelJobs(sqlite).map((j) => j.payload)).toEqual(["rebuild=active"]);
+  });
+
+  it("tournament 预算超限：原始 DB 落 failed、游标不动、last_error=query_budget_exceeded", async () => {
+    const { sqlite, db } = fixture();
+    insertFinishJob(sqlite);
+    const id = insertScope(sqlite, {
+      scope: "tournament",
+      scope_key: "70:2",
+      generation: 2,
+      trigger: "finish",
+      ids: [1],
+      chunk_size: 1,
+      queries: ["rebuild=toplists&tid=7"],
+    });
+
+    await expect(chunk(testEnv(failCoreReadWithBudget(db, 1)), id)).rejects.toThrow(/DB query budget exceeded/);
+
+    expect(getScope(sqlite, id)).toMatchObject({
+      status: "failed",
+      cursor: 0,
+      failed_count: 1,
+      last_error: "query_budget_exceeded",
+      read_model_enqueued: 0,
+    });
+    expect(readModelJobs(sqlite)).toHaveLength(0);
+    expect(sqlGet(sqlite, "SELECT injuries_deferred, read_model_pending FROM finish_job WHERE stage_id = 70")).toEqual({
+      injuries_deferred: 1,
+      read_model_pending: 1,
+    });
+  });
+
+  it("预算超限且 chunk_size>1：降为 1 原地重排，不记失败", async () => {
+    const { sqlite, db } = fixture();
+    const id = insertScope(sqlite, { ids: [1, 2], queries: ["rebuild=active"] });
+
+    await chunk(testEnv(failCoreReadWithBudget(db, 1)), id);
+
+    expect(getScope(sqlite, id)).toMatchObject({
+      chunk_size: 1,
+      cursor: 0,
+      status: "pending",
+      attempts: 0,
+      failed_count: 0,
+      read_model_enqueued: 0,
+    });
+    expect(jobs(sqlite).filter((j) => j.payload.startsWith('{"phase":"chunk"'))).toHaveLength(1);
+  });
+
+  it("未知 trigger 在 chunk 里窄化失败并记入 last_error", async () => {
+    const { sqlite, db } = fixture();
+    const id = insertScope(sqlite, { ids: [1], trigger: "bogus" });
+
+    await expect(chunk(testEnv(db), id)).rejects.toThrow(/unknown_injury_trigger/);
+
+    const scope = getScope(sqlite, id);
+    expect(scope.status).toBe("failed");
+    expect(scope.last_error).toMatch(/unknown_injury_trigger/);
+  });
+
   it("sweep 异常推进到下一条；终态 failed 仍入队读模型", async () => {
     const { sqlite, db } = fixture();
     const id = insertScope(sqlite, { ids: [1, 2], queries: ["rebuild=active"] });
@@ -657,20 +835,20 @@ describe("chunk", () => {
     expect(readModelJobs(sqlite).map((j) => j.payload)).toEqual(["rebuild=active"]);
   });
 
-  it("预算超限（非 tournament）：用原始 DB 落 failed，不把 scope 卡在 running", async () => {
+  it("预算超限（非 tournament，chunk_size=1）：用原始 DB 记失败并推进，不卡 running", async () => {
     const { sqlite, db } = fixture();
-    const id = insertScope(sqlite, { ids: [1, 2], queries: ["rebuild=active"] });
+    const id = insertScope(sqlite, { ids: [1], chunk_size: 1, queries: ["rebuild=active"] });
 
     await chunk(testEnv(failCoreReadWithBudget(db, 2)), id);
 
     const scope = getScope(sqlite, id);
     expect(scope).toMatchObject({
-      cursor: 2,
+      cursor: 1,
       status: "failed",
       failed_count: 1,
       read_model_enqueued: 1,
     });
-    expect(scope.last_error).toMatch(/DB query budget exceeded/);
+    expect(scope.last_error).toBe("query_budget_exceeded");
     expect(readModelJobs(sqlite).map((j) => j.payload)).toEqual(["rebuild=active"]);
   });
 
@@ -720,7 +898,14 @@ describe("chunk", () => {
   it("非法 payload 直接拒绝", async () => {
     const { db } = fixture();
     const env = testEnv(db);
-    for (const payload of ["", "not-json", '{"phase":"chunk","scopeId":0}', '{"phase":"nope"}', '{"phase":"scan","scope":"bogus"}']) {
+    for (const payload of [
+      "",
+      "not-json",
+      '{"phase":"chunk","scopeId":0}',
+      '{"phase":"nope"}',
+      '{"phase":"scan","scope":"bogus"}',
+      '{"phase":"scan","scope":"sweep","generation":0,"trigger":"cron","actorUserId":null,"readModelQueries":[]}',
+    ]) {
       await expect(runInjuryRecalcJob(env, payload)).rejects.toThrow(/invalid_injury_recalc_payload/);
     }
     await expect(
@@ -775,6 +960,40 @@ describe("recoverInjuryScopes", () => {
 
     expect(getScope(sqlite, id)).toMatchObject({ status: "done", read_model_enqueued: 1 });
     expect(readModelJobs(sqlite).map((j) => j.payload)).toEqual(["rebuild=active"]);
+  });
+
+  it("固定查询数：stale/lost/unqueued 各一个 batch（3 读 + 3 写）", async () => {
+    const { sqlite, db } = fixture();
+    for (let i = 0; i < 2; i += 1) {
+      insertScope(sqlite, {
+        scope: "stage",
+        scope_key: `stale:${i}`,
+        ids: [1, 2],
+        status: "running",
+        attempts: 0,
+        updated_at: STALE,
+      });
+    }
+    for (let i = 0; i < 3; i += 1) {
+      insertScope(sqlite, { scope: "stage", scope_key: `lost:${i}`, ids: [1, 2], status: "pending" });
+    }
+    for (let i = 0; i < 2; i += 1) {
+      insertScope(sqlite, {
+        scope: "sweep",
+        scope_key: `done:${i}`,
+        ids: [1, 2],
+        status: "done",
+        cursor: 2,
+        queries: [`rebuild=active&k=${i}`],
+      });
+    }
+    const counted = countingDb(db);
+
+    await recoverInjuryScopes(counted.db);
+
+    expect(counted.count()).toBe(6);
+    expect(jobs(sqlite).filter((j) => j.payload.startsWith('{"phase":"chunk"'))).toHaveLength(5);
+    expect(readModelJobs(sqlite)).toHaveLength(2);
   });
 
   it("finish deferred：无 scope/无排队 scan 才重建，排队期间不重复计数", async () => {
@@ -841,6 +1060,56 @@ describe("recoverInjuryScopes", () => {
     sqlite.prepare("UPDATE background_job SET status = 'failed' WHERE kind = 'injury-recalc'").run();
     await recoverFinishInjuryDeferred(db);
     expect(jobs(sqlite)).toHaveLength(before);
+  });
+
+  it("语义相同的 scan payload（键序不同）也算已排队：json 提取而不是 LIKE 前缀", async () => {
+    const { sqlite, db } = createTestDb();
+    sqlite
+      .prepare("INSERT INTO user (id, name, email, password_hash, role) VALUES (1, '管理员', '', 'x', 'admin')")
+      .run();
+    sqlite
+      .prepare("INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (7, 1, '联赛', 'round_robin', 'running', 1)")
+      .run();
+    sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (70, 7, 'round_robin', 1)").run();
+    insertFinishJob(sqlite);
+    sqlite
+      .prepare("INSERT INTO background_job (kind, payload, status) VALUES ('injury-recalc', ?, 'pending')")
+      .run(
+        '{"phase":"scan","scope":"tournament","generation":2,"stageId":70,"tournamentId":7,' +
+          '"trigger":"finish","actorUserId":null,"injuryIds":[1,2],"readModelQueries":["rebuild=toplists&tid=7"]}',
+      );
+
+    await recoverFinishInjuryDeferred(db);
+
+    expect(jobs(sqlite).filter((job) => job.kind === "injury-recalc")).toHaveLength(1);
+    expect(
+      sqlGet<{ injury_recover_attempts: number }>(
+        sqlite,
+        "SELECT injury_recover_attempts FROM finish_job WHERE stage_id = 70",
+      )?.injury_recover_attempts,
+    ).toBe(0);
+  });
+
+  it("固定查询数：多个 finish 重建只用一个 batch", async () => {
+    const { sqlite, db } = createTestDb();
+    sqlite
+      .prepare("INSERT INTO user (id, name, email, password_hash, role) VALUES (1, '管理员', '', 'x', 'admin')")
+      .run();
+    sqlite
+      .prepare("INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (7, 1, '联赛', 'round_robin', 'running', 1)")
+      .run();
+    for (const stageId of [70, 71, 72]) {
+      sqlite
+        .prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (?, 7, 'round_robin', 1)")
+        .run(stageId);
+      insertFinishJob(sqlite, { stageId });
+    }
+    const counted = countingDb(db);
+
+    await recoverFinishInjuryDeferred(counted.db);
+
+    expect(counted.count()).toBe(2);
+    expect(jobs(sqlite).filter((job) => job.kind === "injury-recalc" && job.status === "pending")).toHaveLength(3);
   });
 
   it("已有 scope（含 failed）或 read_model_pending=0 时不重建", async () => {

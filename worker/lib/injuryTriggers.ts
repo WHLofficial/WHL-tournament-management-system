@@ -37,7 +37,8 @@ export interface TriggerRunResult {
 
 const MAX_INJURIES_PER_TRIGGER = 50;
 const DEFAULT_TRIGGER_BUDGET_MS = 1500;
-const MATCH_ID_CHUNK = 200;
+/** 每条查询带上限；id 走 json_each 一个参数，不受 D1 的 100 个绑定参数上限约束。 */
+const MATCH_IDS_PER_QUERY = 200;
 
 const EMPTY_RESULT: TriggerRunResult = {
   injuries: 0,
@@ -92,12 +93,11 @@ export async function entityKeysForMatchIds(
 ): Promise<EntityKey[]> {
   const ids = [...new Set(matchIds.filter((id) => Number.isFinite(id)))];
   const keys: EntityKey[] = [];
-  for (let i = 0; i < ids.length; i += MATCH_ID_CHUNK) {
-    const chunk = ids.slice(i, i + MATCH_ID_CHUNK);
-    const placeholders = chunk.map(() => "?").join(",");
+  for (let i = 0; i < ids.length; i += MATCH_IDS_PER_QUERY) {
+    const chunk = ids.slice(i, i + MATCH_IDS_PER_QUERY);
     const rows = await db
-      .prepare(matchEntitySql(`m.id IN (${placeholders})`))
-      .bind(...chunk)
+      .prepare(matchEntitySql("m.id IN (SELECT value FROM json_each(?))"))
+      .bind(JSON.stringify(chunk))
       .all<MatchEntityRow>();
     keys.push(...keysOfRows(rows.results ?? [], unresolvedRef));
   }

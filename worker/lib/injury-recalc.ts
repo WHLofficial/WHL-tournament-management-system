@@ -21,7 +21,8 @@ export type InjuryRecalcScope = "sweep" | "stage" | "tournament" | "players" | "
 /** scan 任务的完整描述；chunk 只需要 scopeId（其余状态都落在 injury_recalc_scope）。 */
 export interface InjuryRecalcDescriptor {
   scope: InjuryRecalcScope;
-  scopeKey: string;
+  /** 仅 sweep 必填（cron 小时桶等外部身份）；其余 scope 由实体解析出 key。 */
+  scopeKey?: string;
   generation: number;
   trigger: string;
   actorUserId: number | null;
@@ -64,14 +65,59 @@ interface FinishDeferredRow {
 
 const SCOPES: readonly InjuryRecalcScope[] = ["sweep", "stage", "tournament", "players", "matches"];
 
+/**
+ * chunk 消费的是 scan 落库的 trigger 字符串。用 Record 把「认识的 trigger」钉成穷尽表：
+ * 以后 shared/types 的 InjuryTrigger 增删值会在这里编译报错，而不是默默把新值当旧值跑。
+ * T6 会把 finish / archive 并进 InjuryTrigger，本表的额外键不影响兼容。
+ */
+const REPLAY_TRIGGERS: Record<InjuryTrigger | "finish" | "archive", true> = {
+  manual: true,
+  create: true,
+  update: true,
+  schedule_generate: true,
+  schedule_add: true,
+  schedule_bulk: true,
+  schedule_delete: true,
+  schedule_clear: true,
+  stage_delete: true,
+  bracket_change: true,
+  group_move: true,
+  complete_double: true,
+  kickoff_commit: true,
+  kickoff_clear: true,
+  kickoff_patch: true,
+  kickoff_restore: true,
+  season_commit: true,
+  restore: true,
+  tournament_archive: true,
+  backfill_matches: true,
+  backfill: true,
+  player_transfer: true,
+  cron: true,
+  finish: true,
+  archive: true,
+};
+
+function narrowInjuryTrigger(value: string): InjuryTrigger {
+  if (!Object.prototype.hasOwnProperty.call(REPLAY_TRIGGERS, value)) {
+    throw new Error(`unknown_injury_trigger: ${value}`);
+  }
+  return value as InjuryTrigger;
+}
+
 /** 一个 chunk 的重算条数与查询预算（design §8.1：单请求最多 28 条）。 */
 const CHUNK_SIZE = 2;
 const CHUNK_QUERY_BUDGET = 28;
-const MAX_RECOVER_BATCH = 40;
 const MAX_SCOPE_ATTEMPTS = 3;
 const STALE_SCOPE_MS = 120_000;
 const MAX_LIST_LENGTH = 2000;
 const MAX_READ_MODEL_QUERIES = 10;
+/** 每次收尾最多带 3 条读模型查询（design §5.3），空 scope 与 chunk 共用。 */
+const MAX_ENQUEUED_READ_MODEL = 3;
+/** recover 的三段扫描各自固定 1 条读 + 1 条 batch，预算按 3 读 + 3 写钉死。 */
+const RECOVER_SCOPE_QUERY_BUDGET = 6;
+/** finish 重建：1 条读 + 1 条批量插入/计数更新。 */
+const RECOVER_FINISH_QUERY_BUDGET = 2;
 
 const SCOPE_COLUMNS = `id, scope, scope_key AS scopeKey, generation, ids_json AS idsJson,
   cursor, chunk_size AS chunkSize, status, attempts, failed_count AS failedCount,
@@ -136,8 +182,14 @@ function normalizeDescriptor(input: InjuryRecalcDescriptor): InjuryRecalcDescrip
     throw payloadError("scope");
   }
   const typedScope = scope as InjuryRecalcScope;
-  if (typeof input.scopeKey !== "string" || input.scopeKey.trim() === "" || input.scopeKey.length > 200) {
-    throw payloadError("scopeKey");
+  // sweep 的 scope_key 是外部身份（小时桶），必须显式给；其他 scope 由解析结果生成，
+  // design §4.2 的 payload 示例本来就不带 scopeKey。
+  if (typedScope === "sweep") {
+    if (typeof input.scopeKey !== "string" || input.scopeKey.trim() === "" || input.scopeKey.length > 200) {
+      throw payloadError("scopeKey");
+    }
+  } else if (input.scopeKey !== undefined) {
+    if (typeof input.scopeKey !== "string" || input.scopeKey.length > 200) throw payloadError("scopeKey");
   }
   if (!Number.isInteger(input.generation) || input.generation < 0) throw payloadError("generation");
   if (typeof input.trigger !== "string" || input.trigger.trim() === "" || input.trigger.length > 64) {
@@ -149,12 +201,12 @@ function normalizeDescriptor(input: InjuryRecalcDescriptor): InjuryRecalcDescrip
 
   const descriptor: InjuryRecalcDescriptor = {
     scope: typedScope,
-    scopeKey: input.scopeKey,
     generation: input.generation,
     trigger: input.trigger,
     actorUserId: input.actorUserId,
     readModelQueries: stringList(input.readModelQueries) ?? [],
   };
+  if (input.scopeKey !== undefined) descriptor.scopeKey = input.scopeKey;
   const injuryIds = intList(input.injuryIds, "injuryIds");
   if (injuryIds) descriptor.injuryIds = sortIds(injuryIds);
   if (input.stageId !== undefined) descriptor.stageId = input.stageId;
@@ -198,7 +250,7 @@ export function parseInjuryRecalcPayload(payload: string): ParsedPayload {
     phase: "scan",
     descriptor: normalizeDescriptor({
       scope: raw.scope as InjuryRecalcScope,
-      scopeKey: raw.scopeKey as string,
+      scopeKey: raw.scopeKey as string | undefined,
       generation: raw.generation as number,
       trigger: raw.trigger as string,
       actorUserId: (raw.actorUserId ?? null) as number | null,
@@ -217,11 +269,12 @@ function buildScanPayload(descriptor: InjuryRecalcDescriptor): string {
   const payload: Record<string, unknown> = {
     phase: "scan",
     scope: descriptor.scope,
-    scopeKey: descriptor.scopeKey,
-    generation: descriptor.generation,
-    trigger: descriptor.trigger,
-    actorUserId: descriptor.actorUserId,
   };
+  // 只有显式给了 scopeKey 才写：非 sweep 的 key 由运行侧解析生成（design §4.2 示例）。
+  if (descriptor.scopeKey !== undefined) payload.scopeKey = descriptor.scopeKey;
+  payload.generation = descriptor.generation;
+  payload.trigger = descriptor.trigger;
+  payload.actorUserId = descriptor.actorUserId;
   if (descriptor.injuryIds !== undefined) payload.injuryIds = [...descriptor.injuryIds];
   if (descriptor.stageId !== undefined) payload.stageId = descriptor.stageId;
   if (descriptor.tournamentId !== undefined) payload.tournamentId = descriptor.tournamentId;
@@ -277,16 +330,17 @@ async function scopeKeyFor(descriptor: InjuryRecalcDescriptor): Promise<string> 
     case "stage":
       return String(descriptor.stageId);
     case "tournament":
-      // 正常 finish 用 <stageId>:<generation>；整赛事归档没有 stage，退化为 archive:<tid>:<gen>。
+      // 正常 finish 用 <stageId>:<generation>；整赛事归档没有 stage，用 design/迁移注释里的
+      // archive:<tid>（归档没有 generation 语义）。
       return descriptor.stageId !== undefined
         ? `${descriptor.stageId}:${descriptor.generation}`
-        : `archive:${descriptor.tournamentId}:${descriptor.generation}`;
+        : `archive:${descriptor.tournamentId}`;
     case "players":
       return (await sha256Hex(sortIds(descriptor.playerIds ?? []).join(","))).slice(0, 16);
     case "matches":
       return `m:${(await sha256Hex(sortIds(descriptor.matchIds ?? []).join(","))).slice(0, 16)}`;
     case "sweep":
-      return descriptor.scopeKey;
+      return descriptor.scopeKey ?? "";
   }
 }
 
@@ -393,24 +447,6 @@ async function readScope(db: D1Database, scopeId: number): Promise<ScopeRow | nu
   return db.prepare(`SELECT ${SCOPE_COLUMNS} FROM injury_recalc_scope WHERE id = ?`).bind(scopeId).first<ScopeRow>();
 }
 
-async function hasActiveScope(db: D1Database): Promise<boolean> {
-  const row = await db
-    .prepare("SELECT 1 AS hit FROM injury_recalc_scope WHERE status IN ('pending','running') LIMIT 1")
-    .first<{ hit: number }>();
-  return row != null;
-}
-
-async function hasOtherPendingScope(db: D1Database, scopeId: number): Promise<boolean> {
-  const row = await db
-    .prepare(
-      `SELECT 1 AS hit FROM injury_recalc_scope
-        WHERE id <> ? AND status IN ('pending','running') LIMIT 1`,
-    )
-    .bind(scopeId)
-    .first<{ hit: number }>();
-  return row != null;
-}
-
 /** 空 scope 不落库：只把映射好的读模型重建排进去，并清掉 finish 的 deferred 标志。 */
 async function handleEmptyScope(
   db: D1Database,
@@ -418,11 +454,9 @@ async function handleEmptyScope(
   queries: string[],
 ): Promise<void> {
   const now = new Date().toISOString();
-  // 还有 scope 在跑时先不重建、也不清标志：由那个 scope 的终态统一收尾。
-  if (await hasActiveScope(db)) return;
-
+  // 空 ids 说明这个 scope 已经没有活要干：别的 scope 是否在跑与它的收尾无关。
   const statements: D1PreparedStatement[] = uniqueQueries(queries)
-    .slice(0, 3)
+    .slice(0, MAX_ENQUEUED_READ_MODEL)
     .map((query) => readModelStmt(db, query));
 
   // stage 的 generation 恒为 0，无法与 finish 的 generation 对齐，因此只有 finish 的
@@ -497,14 +531,34 @@ async function runScan(env: Bindings, descriptor: InjuryRecalcDescriptor): Promi
   }
 
   if (existing.status === "pending" || existing.status === "running") {
-    const mergedIds = sortIds([...parseIds(existing.idsJson), ...ids]);
     const mergedQueries = uniqueQueries([...parseQueries(existing.readModelQueriesJson), ...queries]);
+    if (existing.cursor > 0) {
+      // cursor 是 ids_json 的下标：已经跑过半程后重排 ids 会让重算错位。只补查询与 chunk。
+      await env.DB.batch([
+        env.DB
+          .prepare(
+            `UPDATE injury_recalc_scope
+                SET read_model_queries_json = ?, "trigger" = ?, actor_user_id = ?, updated_at = ?
+              WHERE id = ?`,
+          )
+          .bind(
+            JSON.stringify(mergedQueries),
+            descriptor.trigger,
+            descriptor.actorUserId,
+            now,
+            existing.id,
+          ),
+        chunkJobStmt(env.DB, existing.id),
+      ]);
+      return;
+    }
+    const mergedIds = sortIds([...parseIds(existing.idsJson), ...ids]);
     await env.DB.batch([
       env.DB
         .prepare(
           `UPDATE injury_recalc_scope
               SET ids_json = ?, read_model_queries_json = ?, "trigger" = ?, actor_user_id = ?, updated_at = ?
-            WHERE id = ?`,
+            WHERE id = ? AND status IN ('pending','running')`,
         )
         .bind(
           JSON.stringify(mergedIds),
@@ -601,6 +655,22 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
   if (!row) return;
   if (row.status === "done" || row.status === "failed") return;
 
+  let trigger: InjuryTrigger;
+  try {
+    trigger = narrowInjuryTrigger(row.trigger);
+  } catch (err) {
+    // trigger 是 scan 落库的字符串。未知值说明写入侧与执行侧版本不一致，不能当业务失败吞掉。
+    await env.DB
+      .prepare(
+        `UPDATE injury_recalc_scope
+            SET status = 'failed', attempts = ?, failed_count = ?, last_error = ?, updated_at = ?
+          WHERE id = ?`,
+      )
+      .bind(row.attempts + 1, row.failedCount + 1, errorMessage(err), new Date().toISOString(), scopeId)
+      .run();
+    throw err;
+  }
+
   const ids = parseIds(row.idsJson);
   const total = ids.length;
   const size = Math.max(1, row.chunkSize);
@@ -610,7 +680,9 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
   let lastSkippedCode = row.lastSkippedCode;
   let lastError: string | null = null;
   let failFast = false;
+  let downgrade = false;
   let budgetExceeded = false;
+  let tournamentBudgetError: DbQueryBudgetExceeded | null = null;
 
   // 领走本段：running 让 recoverInjuryScopes 能发现中途挂掉的 chunk。
   const startedAtIso = new Date().toISOString();
@@ -620,12 +692,12 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
     .run();
 
   const slice = ids.slice(cursor, cursor + size);
-  for (const injuryId of slice) {
+  for (let i = 0; i < slice.length; i += 1) {
     try {
       const outcome = await recalcInjuryLifecycle(
         budget.db,
-        injuryId,
-        row.trigger as InjuryTrigger,
+        slice[i],
+        trigger,
         new Date().toISOString(),
         { actorUserId: row.actorUserId ?? undefined, budgetMs: Infinity },
       );
@@ -634,9 +706,30 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
         lastSkippedCode = outcome.code;
       }
     } catch (err) {
-      // tournament（finish/archive）一条失败就停；其他 scope 记一次失败后继续，避免卡住整轮。
-      if (err instanceof DbQueryBudgetExceeded && row.scope === "tournament") throw err;
-      if (err instanceof DbQueryBudgetExceeded) budgetExceeded = true;
+      if (err instanceof DbQueryBudgetExceeded) {
+        budgetExceeded = true;
+        // design §8：预算不够时先把本段缩到 1 条原地重排；缩到 1 还超才是真失败。
+        // 已处理过的条目不能重复跑，所以降级时游标要前进。
+        if (size > 1 && i > 0) {
+          downgrade = true;
+          cursor += i;
+          break;
+        }
+        if (row.scope === "tournament") {
+          // tournament（finish/archive）一条失败就整段停：游标留在本段起点。
+          tournamentBudgetError = err;
+          break;
+        }
+        if (size > 1) {
+          downgrade = true;
+          break;
+        }
+        failed += 1;
+        lastError = "query_budget_exceeded";
+        // 游标由循环后的统一推进处理（本段只有 1 条）。
+        continue;
+      }
+      // 非预算异常：tournament 一条失败就整段停；其他 scope 记一次失败后继续，避免卡住整轮。
       failed += 1;
       lastError = errorMessage(err);
       if (row.scope === "tournament") {
@@ -645,13 +738,49 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
       }
     }
   }
-  if (!failFast) cursor += slice.length;
+  if (!failFast && !downgrade && tournamentBudgetError === null) cursor += slice.length;
 
   const now = new Date().toISOString();
   const queryCount = budget.used() + 1; // 收尾 batch 自身也算一条
   const elapsed = Date.now() - startedAt;
   // 预算已超时 wrapper 会把收尾 batch 也拒掉：失败记账必须走原始 DB，否则 scope 永远停在 running。
   const checkpointDb = budgetExceeded ? env.DB : budget.db;
+
+  if (tournamentBudgetError) {
+    // 预算错误在 checkpoint 之前抛出会留下 running scope（recover 兜不住）：先记失败再抛。
+    await env.DB.batch([
+      checkpointStmt(env.DB, scopeId, {
+        cursor: row.cursor,
+        status: "failed",
+        attempts: row.attempts + 1,
+        failedCount: row.failedCount + 1,
+        skippedCount: row.skippedCount + skipped,
+        lastSkippedCode,
+        lastError: "query_budget_exceeded",
+        lastQueryCount: queryCount,
+        lastElapsedMs: elapsed,
+        readModelEnqueued: 0,
+        updatedAt: now,
+      }),
+    ]);
+    throw tournamentBudgetError;
+  }
+
+  if (downgrade) {
+    // 缩到 1 条原地重排：不算失败、不动 attempts，也不碰 finish 标志与读模型。
+    await env.DB.batch([
+      env.DB
+        .prepare(
+          `UPDATE injury_recalc_scope
+              SET chunk_size = 1, cursor = ?, status = 'pending', skipped_count = ?,
+                  last_skipped_code = ?, updated_at = ?
+            WHERE id = ?`,
+        )
+        .bind(cursor, row.skippedCount + skipped, lastSkippedCode, now, scopeId),
+      chunkJobStmt(env.DB, scopeId),
+    ]);
+    return;
+  }
 
   if (failFast) {
     // 联赛级 scope 一条失败就整段停：游标留在本段起点，finish 的标志与读模型都不动。
@@ -674,8 +803,10 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
   }
 
   const exhausted = cursor >= total;
+  // 前面 chunk 的失败也要算进终态：否则最后一小段干净收尾会把 failed 洗成 done。
+  const failedTotal = row.failedCount + failed;
   const status: "pending" | "done" | "failed" = exhausted
-    ? failed > 0
+    ? failedTotal > 0
       ? "failed"
       : "done"
     : "pending";
@@ -686,11 +817,13 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
     checkpointStmt(checkpointDb, scopeId, {
       cursor,
       status,
-      attempts: failed > 0 ? row.attempts + 1 : 0,
-      failedCount: row.failedCount + failed,
+      // 失败的 scope 至少留一次 attempts 痕迹；本 chunk 干净时不清掉前一轮的次数。
+      attempts: failedTotal > 0 ? Math.max(row.attempts, 1) : 0,
+      failedCount: failedTotal,
       skippedCount: row.skippedCount + skipped,
       lastSkippedCode,
-      lastError,
+      // 本 chunk 没报错时保留上一段的错误，别让终态看起来是干净完成。
+      lastError: lastError ?? row.lastError,
       lastQueryCount: queryCount,
       lastElapsedMs: elapsed,
       readModelEnqueued: enqueueReadModel ? 1 : 0,
@@ -701,12 +834,14 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
   if (status === "pending") {
     statements.push(chunkJobStmt(checkpointDb, scopeId));
   } else if (enqueueReadModel) {
-    for (const query of parseQueries(row.readModelQueriesJson).slice(0, 3)) {
+    for (const query of parseQueries(row.readModelQueriesJson).slice(0, MAX_ENQUEUED_READ_MODEL)) {
       statements.push(readModelStmt(checkpointDb, query));
     }
   }
 
-  if (clearTarget && enqueueReadModel && !(await hasOtherPendingScope(checkpointDb, scopeId))) {
+  if (clearTarget && enqueueReadModel) {
+    // 本 scope 已终态：finish 的 deferred 标志只属于这个 scope，其他 scope 在跑与它无关。
+    // 清标志与读模型入队同一 batch，避免“标志已清、读模型没排上”的窗口。
     statements.push(
       checkpointDb
         .prepare(
@@ -734,7 +869,8 @@ export async function runInjuryRecalcJob(env: Bindings, payload: string): Promis
  * 以及 done 但读模型还没排上的 scope（design §5.3）。
  */
 export async function recoverInjuryScopes(db: D1Database): Promise<void> {
-  const budget = budgetedD1(db, MAX_RECOVER_BATCH * 2);
+  // 三段扫描各 1 条读 + 1 条 batch：行数再多也不再逐行开销，cron 的查询数固定。
+  const budget = budgetedD1(db, RECOVER_SCOPE_QUERY_BUDGET);
   const now = new Date().toISOString();
   const staleBefore = new Date(Date.now() - STALE_SCOPE_MS).toISOString();
 
@@ -751,30 +887,33 @@ export async function recoverInjuryScopes(db: D1Database): Promise<void> {
     )
     .bind(staleBefore)
     .all<ScopeRow>();
-
+  const staleStatements: D1PreparedStatement[] = [];
   for (const row of stale.results ?? []) {
     const attempts = row.attempts + 1;
     if (attempts >= MAX_SCOPE_ATTEMPTS) {
-      await budget.db
-        .prepare(
-          `UPDATE injury_recalc_scope
-              SET status = 'failed', attempts = ?, last_error = ?, updated_at = ?
-            WHERE id = ?`,
-        )
-        .bind(attempts, "stale_scope_retry_exhausted", now, row.id)
-        .run();
+      staleStatements.push(
+        budget.db
+          .prepare(
+            `UPDATE injury_recalc_scope
+                SET status = 'failed', attempts = ?, last_error = ?, updated_at = ?
+              WHERE id = ?`,
+          )
+          .bind(attempts, "stale_scope_retry_exhausted", now, row.id),
+      );
     } else {
-      await budget.db
-        .prepare(
-          `UPDATE injury_recalc_scope
-              SET status = 'pending', attempts = ?, updated_at = ?
-            WHERE id = ?`,
-        )
-        .bind(attempts, now, row.id)
-        .run();
-      await enqueueBackgroundJob(budget.db, "injury-recalc", chunkPayload(row.id));
+      staleStatements.push(
+        budget.db
+          .prepare(
+            `UPDATE injury_recalc_scope
+                SET status = 'pending', attempts = ?, updated_at = ?
+              WHERE id = ?`,
+          )
+          .bind(attempts, now, row.id),
+        chunkJobStmt(budget.db, row.id),
+      );
     }
   }
+  if (staleStatements.length > 0) await budget.db.batch(staleStatements);
 
   const lost = await budget.db
     .prepare(
@@ -788,9 +927,8 @@ export async function recoverInjuryScopes(db: D1Database): Promise<void> {
         ORDER BY s.id LIMIT 10`,
     )
     .all<ScopeRow>();
-  for (const row of lost.results ?? []) {
-    await enqueueBackgroundJob(budget.db, "injury-recalc", chunkPayload(row.id));
-  }
+  const lostStatements = (lost.results ?? []).map((row) => chunkJobStmt(budget.db, row.id));
+  if (lostStatements.length > 0) await budget.db.batch(lostStatements);
 
   const unqueued = await budget.db
     .prepare(
@@ -799,17 +937,18 @@ export async function recoverInjuryScopes(db: D1Database): Promise<void> {
         ORDER BY id LIMIT 2`,
     )
     .all<ScopeRow>();
+  const unqueuedStatements: D1PreparedStatement[] = [];
   for (const row of unqueued.results ?? []) {
-    const statements = parseQueries(row.readModelQueriesJson)
-      .slice(0, 3)
-      .map((query) => readModelStmt(budget.db, query));
-    statements.push(
+    for (const query of parseQueries(row.readModelQueriesJson).slice(0, MAX_ENQUEUED_READ_MODEL)) {
+      unqueuedStatements.push(readModelStmt(budget.db, query));
+    }
+    unqueuedStatements.push(
       budget.db
         .prepare("UPDATE injury_recalc_scope SET read_model_enqueued = 1, updated_at = ? WHERE id = ?")
         .bind(now, row.id),
     );
-    await budget.db.batch(statements);
   }
+  if (unqueuedStatements.length > 0) await budget.db.batch(unqueuedStatements);
 }
 
 /**
@@ -818,7 +957,7 @@ export async function recoverInjuryScopes(db: D1Database): Promise<void> {
  * tournament scope；新 generation 会自然重试，旧 scope（任何状态）都算已处理。
  */
 export async function recoverFinishInjuryDeferred(db: D1Database): Promise<void> {
-  const budget = budgetedD1(db, MAX_RECOVER_BATCH + 1);
+  const budget = budgetedD1(db, RECOVER_FINISH_QUERY_BUDGET);
   const now = new Date().toISOString();
   const rows = await budget.db
     .prepare(
@@ -834,18 +973,21 @@ export async function recoverFinishInjuryDeferred(db: D1Database): Promise<void>
                  WHERE s.scope = 'tournament'
                    AND s.scope_key = CAST(fj.stage_id AS TEXT) || ':' || CAST(fj.generation AS TEXT))
           AND NOT EXISTS (
+                -- 按语义字段判断是否已有排队 scan：payload 键序/是否带 scopeKey 都不影响。
+                -- 不用 LIKE：pattern 超过 50 字节会被 D1 拒绝（LIKE or GLOB pattern too complex）。
                 SELECT 1 FROM background_job j
                  WHERE j.kind = 'injury-recalc'
                    AND j.status IN ('pending','running')
-                   AND j.payload LIKE (
-                         '{"phase":"scan","scope":"tournament","scopeKey":"'
-                         || CAST(fj.stage_id AS TEXT) || ':' || CAST(fj.generation AS TEXT)
-                         || '","generation":' || CAST(fj.generation AS TEXT) || ',%'))
+                   AND json_extract(j.payload, '$.phase') = 'scan'
+                   AND json_extract(j.payload, '$.scope') = 'tournament'
+                   AND json_extract(j.payload, '$.stageId') = fj.stage_id
+                   AND json_extract(j.payload, '$.generation') = fj.generation)
         ORDER BY fj.updated_at, fj.stage_id
         LIMIT 20`,
     )
     .all<FinishDeferredRow>();
 
+  const statements: D1PreparedStatement[] = [];
   for (const row of rows.results ?? []) {
     const scopeKey = `${row.stageId}:${row.generation}`;
     const payload = buildScanPayload(
@@ -861,7 +1003,7 @@ export async function recoverFinishInjuryDeferred(db: D1Database): Promise<void>
         readModelQueries: [`rebuild=toplists&tid=${row.tournamentId}`],
       }),
     );
-    await budget.db.batch([
+    statements.push(
       budget.db
         .prepare("INSERT OR IGNORE INTO background_job (kind, payload) VALUES ('injury-recalc', ?)")
         .bind(payload),
@@ -871,6 +1013,8 @@ export async function recoverFinishInjuryDeferred(db: D1Database): Promise<void>
             WHERE stage_id = ? AND generation = ?`,
         )
         .bind(now, row.stageId, row.generation),
-    ]);
+    );
   }
+  // 重建与计数同一 batch：排队期间 cron 再跑也不会重复加 attempts。
+  if (statements.length > 0) await budget.db.batch(statements);
 }
