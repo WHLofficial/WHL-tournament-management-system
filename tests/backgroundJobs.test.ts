@@ -7,6 +7,9 @@
 //   4) 超时判死：只动超时的 running 行（pending、刚起的 running、已完成的 done 都不碰）
 //   5) 过滤参数：onlyKinds 是白名单（[] 表示一条都不跑，不能 fail open）；
 //      excludeKinds 是黑名单（[] 等价于不过滤）
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { createTestDb, sqlAll } from "./d1";
 import {
@@ -16,6 +19,8 @@ import {
   reapStaleBackgroundJobs,
   runJobRunnerRound,
 } from "../worker/lib/background-jobs";
+import { reapStaleFinishJobs } from "../worker/lib/finish-jobs";
+import { recoverFinishInjuryDeferred, recoverInjuryScopes } from "../worker/lib/injury-recalc";
 
 type JobRow = {
   id: number;
@@ -288,94 +293,273 @@ describe("processBackgroundJobs 过滤参数", () => {
   });
 });
 
-// 一次 alarm 的 CPU 预算（DO 默认 30s）不能被 schedule 与 cron-hourly 同时吃掉：
-// cron-hourly 自带 20s sweep，schedule 的 16/20 队非对称搜索最坏可到 19.2/26.3s
-//（独立 reviewer 2026-12-09 固定时钟探针），最坏情况下两者叠加会超过 30s CPU
-//（alarm 被杀后 finally 的续挂也跑不到）。
-describe("runJobRunnerRound 两阶段调度", () => {
-  const handlers = (seen: string[]) => ({
-    "cron-hourly": async () => {
-      seen.push("cron-hourly");
-    },
-    "read-model": async (payload: string) => {
-      seen.push(`read-model:${payload}`);
-    },
-    schedule: async (payload: string) => {
-      seen.push(`schedule:${payload}`);
-    },
-  });
+// 一次 alarm 的 CPU 预算（DO 默认 30s）必须优先给重任务，且每轮最多一条：
+// cron-hourly 自带 20s sweep，schedule 的 16/20 队非对称搜索最坏可到 19.2/26.3s，
+// finish phase 墙钟 25s（PHASE_TIME_BUDGET_MS）。两条重任务同轮叠加必超 30s CPU，
+// alarm 被杀后 finally 的续挂也跑不到。调度顺序：
+//   1) cron-hourly 待办 → 只跑 1 条 cron 就结束（cron handler 自己会排 read-model）
+//   2) 否则按入队顺序（created_at/id FIFO）最多领 1 条 heavy，再跑 1 条 read-model
+//   3) 没有 heavy 才把本轮的 10 条额度全部给 read-model
+// 记录每轮实际跑了哪些任务/载荷；kind 前缀 + payload。
+const runnerHandlers = (seen: string[]) => ({
+  "cron-hourly": async (payload: string) => {
+    seen.push(`cron-hourly:${payload}`);
+  },
+  "read-model": async (payload: string) => {
+    seen.push(`read-model:${payload}`);
+  },
+  finish: async (payload: string) => {
+    seen.push(`finish:${payload}`);
+  },
+  "injury-recalc": async (payload: string) => {
+    seen.push(`injury-recalc:${payload}`);
+  },
+  schedule: async (payload: string) => {
+    seen.push(`schedule:${payload}`);
+  },
+});
 
-  const statusOf = (sqlite: ReturnType<typeof createTestDb>["sqlite"]) =>
+describe("runJobRunnerRound 重任务优先级", () => {
+  const statusByPayload = (sqlite: ReturnType<typeof createTestDb>["sqlite"]) =>
     Object.fromEntries(
-      sqlAll<{ kind: string; status: string }>(sqlite, "SELECT kind, status FROM background_job ORDER BY id").map(
-        (r) => [r.kind, r.status]
-      )
+      sqlAll<{ payload: string; status: string }>(
+        sqlite,
+        "SELECT payload, status FROM background_job ORDER BY id"
+      ).map((r) => [r.payload, r.status])
     );
 
-  it("cron-hourly 与 schedule 同轮待办：只跑 cron-hourly/read-model，schedule 留到下一轮", async () => {
+  it("cron-hourly 待办：整轮只跑 1 条 cron，finish 与 read-model 留到下一轮", async () => {
     const { db, sqlite } = createTestDb();
     await enqueueBackgroundJob(db, "cron-hourly", "hourly");
-    await enqueueBackgroundJob(db, "schedule", "9");
+    await enqueueBackgroundJob(db, "finish", "70:1:standings");
     await enqueueBackgroundJob(db, "read-model", "rebuild=stats");
     const seen: string[] = [];
 
-    const counts = await runJobRunnerRound(db, handlers(seen));
+    const first = await runJobRunnerRound(db, runnerHandlers(seen));
 
-    expect(seen.sort()).toEqual(["cron-hourly", "read-model:rebuild=stats"]);
-    expect(counts).toEqual({ claimed: 2, done: 2, failed: 0 });
-    expect(statusOf(sqlite)).toEqual({
-      "cron-hourly": "done",
-      "read-model": "done",
-      schedule: "pending",
+    expect(seen).toEqual(["cron-hourly:hourly"]);
+    expect(first).toEqual({ claimed: 1, done: 1, failed: 0 });
+    expect(statusByPayload(sqlite)).toEqual({
+      hourly: "done",
+      "70:1:standings": "pending",
+      "rebuild=stats": "pending",
+    });
+
+    const second = await runJobRunnerRound(db, runnerHandlers(seen));
+
+    // cron 已消费完：本轮按 FIFO 领 finish，再补一条 read-model
+    expect(seen).toEqual([
+      "cron-hourly:hourly",
+      "finish:70:1:standings",
+      "read-model:rebuild=stats",
+    ]);
+    expect(second).toEqual({ claimed: 2, done: 2, failed: 0 });
+    expect(statusByPayload(sqlite)).toEqual({
+      hourly: "done",
+      "70:1:standings": "done",
+      "rebuild=stats": "done",
     });
   });
 
-  it("cron-hourly 已消费完的下一轮：schedule 补跑并置 done", async () => {
+  it("三类重任务同轮待办：只领最早入队的一条，随后跑 1 条 read-model", async () => {
     const { db, sqlite } = createTestDb();
-    await enqueueBackgroundJob(db, "cron-hourly", "hourly");
-    await enqueueBackgroundJob(db, "schedule", "9");
-    const seen: string[] = [];
-
-    await runJobRunnerRound(db, handlers(seen));
-    expect(statusOf(sqlite).schedule).toBe("pending");
-
-    const second = await runJobRunnerRound(db, handlers(seen));
-    expect(seen).toContain("schedule:9");
-    expect(second.claimed).toBe(1);
-    expect(statusOf(sqlite)).toEqual({ "cron-hourly": "done", schedule: "done" });
-  });
-
-  it("没有 cron-hourly 时 schedule 与 read-model 都跑（schedule 最多一条）", async () => {
-    const { db, sqlite } = createTestDb();
-    await enqueueBackgroundJob(db, "schedule", "9");
+    const at = (minute: number) => `2026-12-11T10:${String(minute).padStart(2, "0")}:00.000Z`;
+    sqlite
+      .prepare("INSERT INTO background_job (kind, payload, created_at) VALUES ('finish', ?, ?)")
+      .run("70:1:standings", at(1));
+    sqlite
+      .prepare("INSERT INTO background_job (kind, payload, created_at) VALUES ('injury-recalc', ?, ?)")
+      .run('{"phase":"chunk","scopeId":7}', at(2));
+    sqlite
+      .prepare("INSERT INTO background_job (kind, payload, created_at) VALUES ('schedule', ?, ?)")
+      .run("9", at(3));
     await enqueueBackgroundJob(db, "read-model", "rebuild=stats");
     const seen: string[] = [];
 
-    const counts = await runJobRunnerRound(db, handlers(seen));
+    const first = await runJobRunnerRound(db, runnerHandlers(seen));
 
-    expect(seen.sort()).toEqual(["read-model:rebuild=stats", "schedule:9"]);
-    expect(counts).toEqual({ claimed: 2, done: 2, failed: 0 });
-    expect(statusOf(sqlite)).toEqual({ schedule: "done", "read-model": "done" });
+    expect(seen).toEqual(["finish:70:1:standings", "read-model:rebuild=stats"]);
+    expect(first).toEqual({ claimed: 2, done: 2, failed: 0 });
+    expect(statusByPayload(sqlite)).toEqual({
+      "70:1:standings": "done",
+      '{"phase":"chunk","scopeId":7}': "pending",
+      "9": "pending",
+      "rebuild=stats": "done",
+    });
+
+    await runJobRunnerRound(db, runnerHandlers(seen));
+    await runJobRunnerRound(db, runnerHandlers(seen));
+
+    // 每轮最多一条 heavy：第二、三轮依次消费 injury-recalc 与 schedule
+    expect(seen).toEqual([
+      "finish:70:1:standings",
+      "read-model:rebuild=stats",
+      'injury-recalc:{"phase":"chunk","scopeId":7}',
+      "schedule:9",
+    ]);
+    expect(statusByPayload(sqlite)).toEqual({
+      "70:1:standings": "done",
+      '{"phase":"chunk","scopeId":7}': "done",
+      "9": "done",
+      "rebuild=stats": "done",
+    });
   });
 
-  it("两条 schedule 待办：每轮只跑一条，另一条保持 pending", async () => {
+  it("两条 schedule 待办：每轮只跑一条 + 一条 read-model，下一轮补第二条", async () => {
     const { db, sqlite } = createTestDb();
     await enqueueBackgroundJob(db, "schedule", "9");
     await enqueueBackgroundJob(db, "schedule", "10");
+    await enqueueBackgroundJob(db, "read-model", "rebuild=stats");
     const seen: string[] = [];
 
-    const counts = await runJobRunnerRound(db, handlers(seen));
+    const first = await runJobRunnerRound(db, runnerHandlers(seen));
 
-    expect(seen).toEqual(["schedule:9"]); // 先入先出，只领一条
-    expect(counts).toEqual({ claimed: 1, done: 1, failed: 0 });
-    const rows = sqlAll<{ payload: string; status: string }>(
-      sqlite,
-      "SELECT payload, status FROM background_job ORDER BY id"
-    );
-    expect(rows).toEqual([
-      { payload: "9", status: "done" },
-      { payload: "10", status: "pending" },
+    expect(seen).toEqual(["schedule:9", "read-model:rebuild=stats"]);
+    expect(first).toEqual({ claimed: 2, done: 2, failed: 0 });
+    expect(statusByPayload(sqlite)).toEqual({
+      "9": "done",
+      "10": "pending",
+      "rebuild=stats": "done",
+    });
+
+    const second = await runJobRunnerRound(db, runnerHandlers(seen));
+
+    expect(seen).toEqual(["schedule:9", "read-model:rebuild=stats", "schedule:10"]);
+    expect(second).toEqual({ claimed: 1, done: 1, failed: 0 });
+    expect(statusByPayload(sqlite)).toEqual({
+      "9": "done",
+      "10": "done",
+      "rebuild=stats": "done",
+    });
+  });
+
+  it("injury-recalc + read-model：heavy 与一条 read-model 同轮消费", async () => {
+    const { db, sqlite } = createTestDb();
+    await enqueueBackgroundJob(db, "injury-recalc", '{"phase":"chunk","scopeId":7}');
+    await enqueueBackgroundJob(db, "read-model", "rebuild=stats");
+    const seen: string[] = [];
+
+    const counts = await runJobRunnerRound(db, runnerHandlers(seen));
+
+    expect(seen).toEqual([
+      'injury-recalc:{"phase":"chunk","scopeId":7}',
+      "read-model:rebuild=stats",
     ]);
+    expect(counts).toEqual({ claimed: 2, done: 2, failed: 0 });
+    expect(statusByPayload(sqlite)).toEqual({
+      '{"phase":"chunk","scopeId":7}': "done",
+      "rebuild=stats": "done",
+    });
+  });
+
+  it("没有 heavy：本轮 10 条额度全部给 read-model，剩余留到下一轮", async () => {
+    const { db, sqlite } = createTestDb();
+    for (let i = 0; i < 12; i += 1) {
+      await enqueueBackgroundJob(db, "read-model", `rebuild=r${i}`);
+    }
+    const seen: string[] = [];
+
+    const counts = await runJobRunnerRound(db, runnerHandlers(seen));
+
+    expect(seen).toHaveLength(10);
+    expect(seen[0]).toBe("read-model:rebuild=r0");
+    expect(seen[9]).toBe("read-model:rebuild=r9");
+    expect(counts).toEqual({ claimed: 10, done: 10, failed: 0 });
+    expect(
+      sqlAll<{ payload: string }>(
+        sqlite,
+        "SELECT payload FROM background_job WHERE status = 'pending' ORDER BY id"
+      )
+    ).toEqual([{ payload: "rebuild=r10" }, { payload: "rebuild=r11" }]);
+
+    const rest = await runJobRunnerRound(db, runnerHandlers(seen));
+    expect(rest).toEqual({ claimed: 2, done: 2, failed: 0 });
+  });
+});
+
+/** 按 D1 计费口径统计查询数：first/all/run/raw 各 1，batch 整批 1。 */
+function countingDb(base: D1Database): { db: D1Database; count: () => number } {
+  let count = 0;
+  const wrap = (statement: D1PreparedStatement): D1PreparedStatement =>
+    new Proxy(statement, {
+      get(target, prop) {
+        if (prop === "bind") return (...values: unknown[]) => wrap(target.bind(...values));
+        if (prop === "__exec") {
+          return (Reflect.get(target, prop, target) as (...a: unknown[]) => unknown).bind(target);
+        }
+        const value: unknown = Reflect.get(target, prop, target);
+        if (["first", "all", "run", "raw"].includes(String(prop))) {
+          return (...args: unknown[]) => {
+            count += 1;
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        }
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+  const db = new Proxy(base, {
+    get(target, prop) {
+      if (prop === "prepare") return (sql: string) => wrap(target.prepare(sql));
+      if (prop === "batch") {
+        return (statements: D1PreparedStatement[]) => {
+          count += 1;
+          return target.batch(statements);
+        };
+      }
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  }) as D1Database;
+  return { db, count: () => count };
+}
+
+describe("alarm 固定查询数", () => {
+  it("reaper + 一轮 heavy/read-model + 两项恢复 ≤20；叠加 28 条 phase 预算 ≤48", async () => {
+    const { db } = createTestDb();
+    await enqueueBackgroundJob(db, "finish", "70:1:standings");
+    await enqueueBackgroundJob(db, "read-model", "rebuild=stats");
+    const counted = countingDb(db);
+    const seen: string[] = [];
+    const cutoff = "2026-12-11T12:00:00.000Z";
+
+    await reapStaleBackgroundJobs(counted.db, cutoff);
+    const counts = await runJobRunnerRound(counted.db, runnerHandlers(seen));
+    await reapStaleFinishJobs(counted.db, cutoff);
+    await recoverInjuryScopes(counted.db);
+    await recoverFinishInjuryDeferred(counted.db);
+
+    expect(counts).toEqual({ claimed: 2, done: 2, failed: 0 });
+    // 固定开销：后台 reaper 1 + cron 探测 1 + heavy 3 + read-model 3 + finish reaper 1
+    // + 恢复 3~4 + finish deferred 1~2 = 14~15 条；预算 20 留出余量。
+    expect(counted.count()).toBeLessThanOrEqual(20);
+    expect(counted.count() + 28).toBeLessThanOrEqual(48);
+  });
+});
+
+// 请求路径只做一次 INSERT / 一次批量写并 202；重任务只由 JobRunnerDO 的 alarm 消费。
+// 任何一处 waitUntil(run*) 都会把重计算塞回请求生命周期（Free 的 CPU 预算很小）。
+describe("请求路径不 waitUntil 重任务", () => {
+  it("worker 源码里没有 waitUntil(runFinishJob/runInjuryRecalcJob/runScheduleJob)", () => {
+    const root = fileURLToPath(new URL("../worker/", import.meta.url));
+    const files: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith(".ts")) files.push(full);
+      }
+    };
+    walk(root);
+
+    const forbidden = [
+      "waitUntil(runFinishJob",
+      "waitUntil(runInjuryRecalcJob",
+      "waitUntil(runScheduleJob",
+    ];
+    for (const file of files) {
+      const src = readFileSync(file, "utf8");
+      for (const pattern of forbidden) expect(src, file).not.toContain(pattern);
+    }
   });
 });
 

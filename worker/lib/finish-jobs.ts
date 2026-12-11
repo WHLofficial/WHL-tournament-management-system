@@ -170,3 +170,23 @@ export function buildFinishCheckpointStmt(
     )
     .bind(...bindings);
 }
+
+/**
+ * 超时判死：alarm 中途崩掉/被杀时任务行会停在 running，之后每次 alarm 的幂等检查
+ * （status='running' 即跳过）都会永远放过它。这里按 updated_at 兜底置 failed。
+ * 只动 running 行——pending 是排队中的正常状态，不能误杀；也不删行，保留现场。
+ */
+export async function reapStaleFinishJobs(
+  db: D1Database,
+  staleBeforeIso: string,
+): Promise<number> {
+  const r = await db
+    .prepare(
+      `UPDATE finish_job
+       SET status = 'failed', last_error = 'stale', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+       WHERE status = 'running' AND updated_at < ?`,
+    )
+    .bind(staleBeforeIso)
+    .run();
+  return r.meta.changes ?? 0;
+}

@@ -151,35 +151,41 @@ export async function processBackgroundJobs(
 }
 
 /**
- * JobRunnerDO 一轮 alarm 的调度：先跑非 schedule，且 cron-hourly 待办时整轮不碰 schedule。
+ * JobRunnerDO 一轮 alarm 的调度：重任务一轮最多一条，余下预算先给 read-model。
  *
- * DO 每次 alarm 的 CPU 预算只有 30s。cron-hourly 自带的 sweep 预算 20s，
- * schedule 的非对称搜索可到 19.2s（16 队）/26.3s（20 队），最坏情况下两者叠加会超过
- * 30s 被平台杀掉；
- * alarm 被杀时 finally 里的续挂也跑不到，执行器就此停摆。因此：
- * 1. 本轮开始前只要还有 pending 的 cron-hourly，就整轮不碰 schedule（留到下一轮，10s 后再来）；
- * 2. 每轮最多跑一条 schedule，给读模型与超时清理留余量。
+ * DO 每次 alarm 的 CPU 预算只有 30s（wall time 同样有限）。重任务最坏耗时：
+ * cron-hourly 自带 20s sweep，schedule 非对称搜索 19.2s（16 队）/26.3s（20 队），
+ * finish phase 墙钟 25s。任意两条重任务同轮叠加都会超预算，alarm 被杀后 finally 里的
+ * 续挂也跑不到，执行器就此停摆。因此按优先级分三段：
+ * 1. 有 pending 的 cron-hourly：本轮只跑这一条，其余任务 10s 后的下一轮再来；
+ * 2. 否则按 FIFO（background_job.id 由入队顺序单调递增）最多领一条
+ *    finish / injury-recalc / schedule，再补一条 read-model；
+ * 3. 没有重任务时才把本轮额度（默认 10）全部给 read-model。
  */
 export async function runJobRunnerRound(
   db: D1Database,
   handlers: Record<string, BackgroundJobHandler>,
   opts?: { limit?: number }
 ): Promise<BackgroundJobCounts> {
-  const cronPending = await db
-    .prepare("SELECT id FROM background_job WHERE kind = 'cron-hourly' AND status = 'pending' LIMIT 1")
-    .first<{ id: number }>();
-
-  const main = await processBackgroundJobs(db, handlers, {
-    limit: opts?.limit ?? 10,
-    excludeKinds: ["schedule"],
+  // cron-hourly 的 sweep 自己会排 read-model，本轮不再追加。
+  const cron = await processBackgroundJobs(db, handlers, {
+    limit: 1,
+    onlyKinds: ["cron-hourly"],
   });
-  if (cronPending) return main;
+  if (cron.claimed > 0) return cron;
 
-  const schedule = await processBackgroundJobs(db, handlers, { limit: 1, onlyKinds: ["schedule"] });
+  const heavy = await processBackgroundJobs(db, handlers, {
+    limit: 1,
+    onlyKinds: ["finish", "injury-recalc", "schedule"],
+  });
+  const readModel = await processBackgroundJobs(db, handlers, {
+    limit: heavy.claimed > 0 ? 1 : opts?.limit ?? 10,
+    onlyKinds: ["read-model"],
+  });
   return {
-    claimed: main.claimed + schedule.claimed,
-    done: main.done + schedule.done,
-    failed: main.failed + schedule.failed,
+    claimed: heavy.claimed + readModel.claimed,
+    done: heavy.done + readModel.done,
+    failed: heavy.failed + readModel.failed,
   };
 }
 
