@@ -350,17 +350,22 @@ export interface BackfillSummary {
   failed: number;
   /** 未配置 CLUB_API_BASE，整轮跳过 */
   skipped: boolean;
+  /** 本批最后一个被选中的球员 id（失败也算，空批为 null）；调用方用它推进 afterId 续跑 */
+  lastId: number | null;
 }
 
 /**
  * 每小时回填：`history_synced_at IS NULL` 的球员，按 id 升序每轮最多 40 人、并发 5、
  * 全局 60 秒 deadline。失败的人标记保持 NULL，下一轮自动重试。
+ *
+ * 游标语义：`afterId` 只取 id 更大的球员；`skip` 在截断前生效（不占名额）；
+ * 返回的 `lastId` 是最后一个被选中的人，即使他失败也照常推进，避免整批卡在同一人上。
  */
 export async function runHistoryBackfill(
   env: Bindings,
-  opts: { skip?: Set<number>; limit?: number; deadlineMs?: number } = {},
+  opts: { skip?: Set<number>; limit?: number; deadlineMs?: number; afterId?: number } = {},
 ): Promise<BackfillSummary> {
-  const out: BackfillSummary = { attempted: 0, succeeded: 0, failed: 0, skipped: false };
+  const out: BackfillSummary = { attempted: 0, succeeded: 0, failed: 0, skipped: false, lastId: null };
   const base = env.CLUB_API_BASE;
   if (!base) {
     console.log("[history-backfill] 未配置 CLUB_API_BASE，跳过");
@@ -370,14 +375,17 @@ export async function runHistoryBackfill(
 
   const limit = opts.limit ?? BACKFILL_BATCH;
   const deadline = Date.now() + (opts.deadlineMs ?? BACKFILL_DEADLINE_MS);
-  const rows = await env.DB.prepare("SELECT id FROM player WHERE history_synced_at IS NULL ORDER BY id").all<{
-    id: number;
-  }>();
+  const rows = await env.DB.prepare(
+    "SELECT id FROM player WHERE history_synced_at IS NULL AND id > ? ORDER BY id",
+  )
+    .bind(opts.afterId ?? 0)
+    .all<{ id: number }>();
   const ids = rows.results
     .map((r) => r.id)
     .filter((id) => !opts.skip?.has(id))
     .slice(0, limit);
   if (ids.length === 0) return out;
+  out.lastId = ids[ids.length - 1];
 
   const teams = await env.DB.prepare("SELECT id FROM team").all<{ id: number }>();
   const knownTeams = new Set(teams.results.map((t) => t.id));
