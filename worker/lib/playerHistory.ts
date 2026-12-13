@@ -345,12 +345,17 @@ export async function rebuildPlayerHistory(
 }
 
 export interface BackfillSummary {
+  /** 本批选中的人数（skip 之后、limit 截断后的 ids.length） */
+  selected: number;
   attempted: number;
   succeeded: number;
   failed: number;
   /** 未配置 CLUB_API_BASE，整轮跳过 */
   skipped: boolean;
-  /** 本批最后一个被选中的球员 id（失败也算，空批为 null）；调用方用它推进 afterId 续跑 */
+  /**
+   * 本批最后一个被选中的球员 id，仅当整批都被执行过才非空（失败也算执行）；
+   * deadline 截断导致有人没开始时为 null，调用方必须从同一游标重来，不能跳过未执行的人。
+   */
   lastId: number | null;
 }
 
@@ -358,14 +363,22 @@ export interface BackfillSummary {
  * 每小时回填：`history_synced_at IS NULL` 的球员，按 id 升序每轮最多 40 人、并发 5、
  * 全局 60 秒 deadline。失败的人标记保持 NULL，下一轮自动重试。
  *
- * 游标语义：`afterId` 只取 id 更大的球员；`skip` 在截断前生效（不占名额）；
- * 返回的 `lastId` 是最后一个被选中的人，即使他失败也照常推进，避免整批卡在同一人上。
+ * 游标语义：`afterId` 只取 id 更大的球员；`skip` 在截断前生效（不占名额）。
+ * `lastId` 只在整批都执行过时是本批最后一个被选中的人（失败也算，避免整批卡在同一人上）；
+ * deadline 提前截断时 `lastId` 为 null，调用方从同一游标重来，已成功的人自然被标记过滤。
  */
 export async function runHistoryBackfill(
   env: Bindings,
   opts: { skip?: Set<number>; limit?: number; deadlineMs?: number; afterId?: number } = {},
 ): Promise<BackfillSummary> {
-  const out: BackfillSummary = { attempted: 0, succeeded: 0, failed: 0, skipped: false, lastId: null };
+  const out: BackfillSummary = {
+    selected: 0,
+    attempted: 0,
+    succeeded: 0,
+    failed: 0,
+    skipped: false,
+    lastId: null,
+  };
   const base = env.CLUB_API_BASE;
   if (!base) {
     console.log("[history-backfill] 未配置 CLUB_API_BASE，跳过");
@@ -385,7 +398,7 @@ export async function runHistoryBackfill(
     .filter((id) => !opts.skip?.has(id))
     .slice(0, limit);
   if (ids.length === 0) return out;
-  out.lastId = ids[ids.length - 1];
+  out.selected = ids.length;
 
   const teams = await env.DB.prepare("SELECT id FROM team").all<{ id: number }>();
   const knownTeams = new Set(teams.results.map((t) => t.id));
@@ -422,5 +435,7 @@ export async function runHistoryBackfill(
     }
   };
   await Promise.all(Array.from({ length: Math.min(BACKFILL_CONCURRENCY, ids.length) }, () => work()));
+  // 只有整批都执行过才推进游标：deadline 截断时留空，调用方从同一游标重来
+  out.lastId = out.attempted === ids.length ? ids[ids.length - 1] : null;
   return out;
 }

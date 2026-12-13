@@ -1,5 +1,6 @@
-// 履历回填的游标语义：afterId 只取 id 更大的人，skip 在 slice 前生效，
-// lastId 是本批最后一个被选中的人（失败也算，游标照常推进）。
+// 履历回填的游标语义：afterId 只取 id 更大的人，skip 在 slice 前生效。
+// lastId 只在整批都被执行过时才是本批最后一个被选中的人（失败也算）；
+// deadline 提前截断时 lastId 为 null，调用方从同一游标重来，绝不跳过没执行过的人。
 // Task 5 的整点任务靠 lastId 跨轮续跑，这里钉死「选谁、选几个、下一轮从哪继续」。
 //
 // 选中集合用 fetch 到访的球员 id 断言：测试库里两个人并发写会撞单连接的 batch 事务，
@@ -101,5 +102,24 @@ describe("runHistoryBackfill 游标", () => {
     });
     expect(empty.attempted).toBe(0);
     expect(empty.lastId).toBeNull();
+  });
+
+  it("deadline 截断整批时 lastId 为 null：下一轮用同一游标仍选中同一批人", async () => {
+    const { db } = seedPlayers();
+    const seen = stubTransfers(404);
+
+    // deadlineMs: -1 立刻过期：选中 2 人，但一个都没开始执行
+    const cut = await runHistoryBackfill(envWith(db), { afterId: 0, limit: 2, deadlineMs: -1 });
+    expect(cut).toMatchObject({ selected: 2, attempted: 0, lastId: null });
+    expect(seen).toEqual([]);
+
+    // 调用方按 lastId=null 退回同一游标重来：选中的还是 5、6，不是被跳过的 7、8
+    const again = await runHistoryBackfill(envWith(db), {
+      afterId: cut.lastId ?? 0,
+      limit: 2,
+      deadlineMs: 1000,
+    });
+    expect(again).toMatchObject({ selected: 2, attempted: 2, lastId: 6 });
+    expect(seen.sort()).toEqual([5, 6]);
   });
 });
