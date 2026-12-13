@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   roundCardSections,
+  secondLegNote,
   tieAggregate,
   tieScoreLabel,
   type ShareMatch,
@@ -44,6 +45,21 @@ describe("tieScoreLabel", () => {
   it("缺一条 leg 返回 null", () => {
     expect(tieScoreLabel([leg(1, 2, 1)])).toBeNull();
   });
+
+  it("perspective=2：首回合与总比分都按次回合主队视角", () => {
+    expect(tieScoreLabel([leg(1, 2, 1), leg(2, 0, 3)], 2)).toBe(
+      "首回合 1:2 · 次回合 0:3 · 总比分 1:5",
+    );
+  });
+
+  it("perspective=2：点球优先取次回合的一侧", () => {
+    expect(
+      tieScoreLabel(
+        [leg(1, 1, 1, { penHome: 5, penAway: 4 }), leg(2, 2, 2, { penHome: 4, penAway: 3 })],
+        2,
+      ),
+    ).toBe("首回合 1:1 · 次回合 2:2 · 总比分 3:3 · 点球 4:3");
+  });
 });
 
 describe("tieAggregate", () => {
@@ -54,6 +70,31 @@ describe("tieAggregate", () => {
   it("两回合都完赛才汇总", () => {
     expect(tieAggregate([leg(1, 2, 1), leg(2, null, null, { status: "pending" })])).toBeNull();
     expect(tieAggregate([leg(1, 2, 1)])).toBeNull();
+  });
+
+  it("次回合 live 时按实时比分汇总", () => {
+    expect(tieAggregate([leg(1, 2, 1), leg(2, 1, 0, { status: "live" })])).toEqual({
+      home: 2,
+      away: 2,
+    });
+  });
+});
+
+describe("secondLegNote", () => {
+  it("未开赛露首回合（次回合主队视角）", () => {
+    expect(secondLegNote([leg(1, 2, 1), leg(2, null, null, { status: "pending" })])).toBe(
+      "首回合 1:2",
+    );
+  });
+
+  it("进行中与完赛露总比分", () => {
+    expect(secondLegNote([leg(1, 2, 1), leg(2, 1, 0, { status: "live" })])).toBe("总比分 2:2");
+    expect(secondLegNote([leg(1, 2, 1), leg(2, 0, 3)])).toBe("总比分 1:5");
+  });
+
+  it("缺首回合或首回合无比分返回 null", () => {
+    expect(secondLegNote([leg(2, 0, 3)])).toBeNull();
+    expect(secondLegNote([leg(1, null, null), leg(2, 0, 3)])).toBeNull();
   });
 });
 

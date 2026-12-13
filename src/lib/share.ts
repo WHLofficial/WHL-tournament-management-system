@@ -98,30 +98,43 @@ export function matchToShare(m: ShareMatchInput): ShareMatch {
   };
 }
 
-/** 两回合总比分文案：首回合 x:y · 次回合 y:x · 总比分 A:B（口径与 KnockoutStageView.slotScoreLabel 一致）。 */
-export function tieScoreLabel(legs: ShareMatch[]): string | null {
+/** 两回合总比分文案：首回合 x:y · 次回合 y:x · 总比分 A:B（默认首回合主队视角；perspective=2 时全部按次回合主队视角）。 */
+export function tieScoreLabel(legs: ShareMatch[], perspective: 1 | 2 = 1): string | null {
   const leg1 = legs.find((l) => l.leg === 1);
   const leg2 = legs.find((l) => l.leg === 2);
   if (!leg1 || !leg2) return null;
-  const legText = (m: ShareMatch): string =>
-    m.scoreHome == null && m.scoreAway == null
-      ? "未开打"
-      : `${m.scoreHome == null ? "-" : m.scoreHome}:${m.scoreAway == null ? "-" : m.scoreAway}`;
-  const parts = [`首回合 ${legText(leg1)}`, `次回合 ${legText(leg2)}`];
+  const scoreText = (home: number | null, away: number | null): string =>
+    home == null && away == null ? "未开打" : `${home == null ? "-" : home}:${away == null ? "-" : away}`;
+  const parts = [
+    perspective === 2
+      ? `首回合 ${scoreText(leg1.scoreAway, leg1.scoreHome)}`
+      : `首回合 ${scoreText(leg1.scoreHome, leg1.scoreAway)}`,
+    `次回合 ${scoreText(leg2.scoreHome, leg2.scoreAway)}`,
+  ];
   if (
     leg1.scoreHome != null &&
     leg1.scoreAway != null &&
     leg2.scoreHome != null &&
     leg2.scoreAway != null
   ) {
-    parts.push(`总比分 ${leg1.scoreHome + leg2.scoreAway}:${leg1.scoreAway + leg2.scoreHome}`);
+    const total =
+      perspective === 2
+        ? `${leg2.scoreHome + leg1.scoreAway}:${leg2.scoreAway + leg1.scoreHome}`
+        : `${leg1.scoreHome + leg2.scoreAway}:${leg1.scoreAway + leg2.scoreHome}`;
+    parts.push(`总比分 ${total}`);
   }
   const pen =
-    leg1.penHome != null && leg1.penAway != null
-      ? ` · 点球 ${leg1.penHome}:${leg1.penAway}`
-      : leg2.penHome != null && leg2.penAway != null
+    perspective === 2
+      ? leg2.penHome != null && leg2.penAway != null
         ? ` · 点球 ${leg2.penHome}:${leg2.penAway}`
-        : "";
+        : leg1.penHome != null && leg1.penAway != null
+          ? ` · 点球 ${leg1.penAway}:${leg1.penHome}`
+          : ""
+      : leg1.penHome != null && leg1.penAway != null
+        ? ` · 点球 ${leg1.penHome}:${leg1.penAway}`
+        : leg2.penHome != null && leg2.penAway != null
+          ? ` · 点球 ${leg2.penHome}:${leg2.penAway}`
+          : "";
   return parts.join(" · ") + pen;
 }
 
@@ -141,12 +154,12 @@ export function roundCardSections(matches: ShareMatch[]): RoundCardSections {
   return { first, second, rest, twoLeg: first.length > 0 && second.length > 0 };
 }
 
-/** 两回合总比分（次回合主队视角）；两回合都完赛才返回，否则 null。 */
+/** 两回合总比分（次回合主队视角）；次回合未开打才返回 null，次回合 live 按实时比分汇总。 */
 export function tieAggregate(legs: ShareMatch[]): { home: number; away: number } | null {
   const leg1 = legs.find((l) => l.leg === 1);
   const leg2 = legs.find((l) => l.leg === 2);
   if (!leg1 || !leg2) return null;
-  if (leg1.status !== "finished" || leg2.status !== "finished") return null;
+  if (leg2.status === "pending") return null;
   if (
     leg1.scoreHome == null ||
     leg1.scoreAway == null ||
@@ -160,6 +173,17 @@ export function tieAggregate(legs: ShareMatch[]): { home: number; away: number }
     home: leg2.scoreHome + leg1.scoreAway,
     away: leg2.scoreAway + leg1.scoreHome,
   };
+}
+
+/** 次回合行副注：已开打给总比分，未开赛给首回合（均为次回合主队视角）。 */
+export function secondLegNote(legs: ShareMatch[]): string | null {
+  const leg1 = legs.find((l) => l.leg === 1);
+  const leg2 = legs.find((l) => l.leg === 2);
+  if (!leg1 || !leg2) return null;
+  const agg = tieAggregate(legs);
+  if (agg) return `总比分 ${agg.home}:${agg.away}`;
+  if (leg1.scoreHome == null || leg1.scoreAway == null) return null;
+  return `首回合 ${leg1.scoreAway}:${leg1.scoreHome}`;
 }
 
 // 对阵行事件摘要 token：⚽进球（点球不特殊标注，乌龙归受益侧标 OG）+ 🟥红牌（含两黄变一红）。
