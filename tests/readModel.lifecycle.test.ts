@@ -2,8 +2,9 @@
 //   1) 发布/回退/归档不再直调 DO 预热，只写一行 pending background_job；
 //   2) 回退 draft 与删除赛事必须先清该赛事的读模型行——清行失败就 500 且状态不动，
 //      不能留下「状态已变、读模型还是旧的」；
-//   3) 整点 cron 只入队 cron-hourly；JobRunnerDO 跑完 sync/sweep 后入队伤停 sweep 扫描，
-//      read-model 由 scan/chunk 的 terminal state 负责（*/5 档自举执行器并入队全局 feed 重建）。
+//   3) 整点 cron 只入队 cron-hourly；cron-hourly 协调器只入队 6 条 cron-task，
+//      sweep 入队在 freeze 的 finally 里，read-model 由 scan/chunk 的 terminal state 负责
+//      （*/5 档自举执行器并入队全局 feed 重建）。
 import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
@@ -271,27 +272,21 @@ describe("整点 cron 的读模型兜底", () => {
     ]);
   });
 
-  it("runHourlyCron 入队伤停 sweep 扫描，不再直接入队 read-model", async () => {
+  it("runHourlyCron 只入队 cron-task 链，不直接入队 sweep 扫描或 read-model", async () => {
     const { env, sqlite } = freshEnv();
     // 只让 enqueueReadModelRebuild 认为有 COMPUTE；runHourlyCron 本身不应碰这个绑定。
     env.COMPUTE = {} as never;
 
     await runHourlyCron(env as never);
 
-    expect(jobs(sqlite)).toEqual([
-      {
-        kind: "injury-recalc",
-        payload: JSON.stringify({
-          phase: "scan",
-          scope: "sweep",
-          scopeKey: "hour",
-          generation: 0,
-          trigger: "cron",
-          actorUserId: null,
-          readModelQueries: ["rebuild=active&kinds=standings,toplists,stats"],
-        }),
-        status: "pending",
-      },
+    // sweep 入队与 read-model 由 cron-task 执行器负责，协调器只写 6 条链。
+    expect(jobs(sqlite).map((job) => job.kind)).toEqual([
+      "cron-task",
+      "cron-task",
+      "cron-task",
+      "cron-task",
+      "cron-task",
+      "cron-task",
     ]);
   });
 });

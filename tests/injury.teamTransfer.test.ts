@@ -786,14 +786,26 @@ describe("Task 7：赛季末冻结与 cron 兜底", () => {
     }>();
     expect(listBody.injuries.find((row) => row.id === 1)?.displayTeamId).toBe(10);
 
-    // cron 入口必须把冻结放在扫描入队之前（冻结决定展示队，扫描后跑就晚了）。
-    const src = readFileSync(new URL("../worker/lib/cron-jobs.ts", import.meta.url), "utf8");
-    const freezeCall = src.indexOf("freezeClosedSeasonInjuries(env.DB)");
-    const syncCall = src.indexOf("syncRosterThenBackfill(env)");
+    // 冻结先于扫描入队（冻结决定展示队，扫描后跑就晚了）：cron 拆成 cron-task 后，
+    // sweep 入队落在 freeze 任务的 finally 里——冻结失败也要入队。
+    const src = readFileSync(
+      new URL("../worker/lib/cron-task-runner.ts", import.meta.url),
+      "utf8",
+    );
+    const freezeCall = src.indexOf("await freezeClosedSeasonInjuries(db)");
+    const finallyCall = src.indexOf("await runFreezeFinally(env)");
     const sweepCall = src.indexOf("await enqueueInjuryRecalcScan(env,");
     expect(freezeCall).toBeGreaterThanOrEqual(0);
-    expect(syncCall).toBeGreaterThan(freezeCall);
-    expect(sweepCall).toBeGreaterThan(freezeCall);
+    expect(finallyCall).toBeGreaterThan(freezeCall);
+    expect(sweepCall).toBeGreaterThan(finallyCall);
+    const finallyHelper = src.slice(src.indexOf("async function runFreezeFinally"));
+    expect(finallyHelper).toContain("await enqueueInjuryRecalcScan(env,");
+    expect(finallyHelper).toContain('scope: "sweep"');
+
+    // 协调器不再直接跑冻结或入队扫描：这两件事只归 cron-task 执行器。
+    const coordinator = readFileSync(new URL("../worker/lib/cron-jobs.ts", import.meta.url), "utf8");
+    expect(coordinator).not.toContain("freezeClosedSeasonInjuries");
+    expect(coordinator).not.toContain("enqueueInjuryRecalcScan");
   });
 
   it("同步到未报名本赛季的队：自动与手动登记都被守卫拦住，缺阵行零改动", async () => {
