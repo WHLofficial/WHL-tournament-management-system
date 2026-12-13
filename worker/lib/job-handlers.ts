@@ -19,6 +19,10 @@ export function createJobHandlers(
   return {
     "read-model": (payload) => runReadModelJob(env, payload),
     "cron-hourly": () => runHourlyCron(env),
+    // 临时占位：cron 子任务的真实 runner 在后续任务接入，这里先保证 kind 穷举。
+    "cron-task": () => {
+      throw new Error("cron-task runner not implemented");
+    },
     // 伤停重算：scan 解析名单、chunk 每次只重算 2 条；payload 自带 phase，坏载荷直接 failed。
     "injury-recalc": (payload) => runInjuryRecalcJob(env, payload),
     // 终场后续链：每个 alarm 只跑一个 phase；坏载荷直接 failed（parseFinishPayload 抛错）。

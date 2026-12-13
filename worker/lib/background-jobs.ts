@@ -1,7 +1,13 @@
 import type { Bindings } from "../env";
 
-/** 目前有读模型重建、整点 cron、赛程生成、伤停重算与终场后续链五种任务；新增任务时在这里加 kind，并在 JobRunnerDO 里注册 handler。 */
-export type BackgroundJobKind = "read-model" | "cron-hourly" | "schedule" | "injury-recalc" | "finish";
+/** 目前有读模型重建、整点 cron、cron 子任务、赛程生成、伤停重算与终场后续链六种任务；新增任务时在这里加 kind，并在 JobRunnerDO 里注册 handler。 */
+export type BackgroundJobKind =
+  | "read-model"
+  | "cron-hourly"
+  | "cron-task"
+  | "schedule"
+  | "injury-recalc"
+  | "finish";
 
 /** 消费时读取的最小行投影（其余列只在 SQL 侧参与判定）。 */
 export type BackgroundJobRow = {
@@ -20,21 +26,29 @@ export type BackgroundJobCounts = {
 export type BackgroundJobHandler = (payload: string) => Promise<void>;
 
 /**
- * 入队：请求路径只做这一次 INSERT。
+ * 入队语句：请求路径可以和其他写入一起 batch，仍只做这一次 INSERT。
  *
  * 同 (kind, payload) 已有 pending 行时忽略（0043 的部分唯一索引只覆盖 pending），
  * 所以同一赛事在一个 alarm 周期内被改多次也只会重建一次；running 期间的新触发另排一行，
  * 保证重建能看到最新状态。DO 既不在这里调用，也不走 waitUntil——Free 的请求 CPU 预算很小。
  */
+export function buildEnqueueBackgroundJobStmt(
+  db: D1Database,
+  kind: BackgroundJobKind,
+  payload: string
+): D1PreparedStatement {
+  return db
+    .prepare("INSERT OR IGNORE INTO background_job (kind, payload) VALUES (?, ?)")
+    .bind(kind, payload);
+}
+
+/** 入队：请求路径只做这一次 INSERT（见 buildEnqueueBackgroundJobStmt）。 */
 export async function enqueueBackgroundJob(
   db: D1Database,
   kind: BackgroundJobKind,
   payload: string
 ): Promise<void> {
-  await db
-    .prepare("INSERT OR IGNORE INTO background_job (kind, payload) VALUES (?, ?)")
-    .bind(kind, payload)
-    .run();
+  await buildEnqueueBackgroundJobStmt(db, kind, payload).run();
 }
 
 /** 抢位：只有 pending 行能被领走，changes=0 表示已被别人领走或已完成。 */
