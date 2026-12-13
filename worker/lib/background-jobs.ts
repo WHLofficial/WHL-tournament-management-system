@@ -179,8 +179,9 @@ function mergeCounts(...parts: BackgroundJobCounts[]): BackgroundJobCounts {
  * JobRunnerDO 一轮 alarm 的调度：用户可见的重任务优先，整点链每轮只推进一条。
  *
  * DO 每次 alarm 的 CPU 预算只有 30s（wall time 同样有限）。重任务最坏耗时：
- * cron-hourly 自带 20s sweep，schedule 非对称搜索 19.2s（16 队）/26.3s（20 队），
- * finish phase 墙钟 25s。任意两条重任务同轮叠加都会超预算，alarm 被杀后 finally 里的
+ * schedule 非对称搜索 19.2s（16 队）/26.3s（20 队），finish phase 墙钟 25s；
+ * cron-hourly 已改为两查询 coordinator，真正的 sweep 由 cron-task 入队的
+ * injury-recalc 承担。任意两条重任务同轮叠加都会超预算，alarm 被杀后 finally 里的
  * 续挂也跑不到，执行器就此停摆。因此按优先级分四段：
  * 1. 有 pending 的 cron-hourly：本轮只跑这一条，其余任务 10s 后的下一轮再来；
  * 2. 否则按 FIFO（background_job.id 由入队顺序单调递增）最多领一条
@@ -194,7 +195,7 @@ export async function runJobRunnerRound(
   handlers: Record<string, BackgroundJobHandler>,
   opts?: { limit?: number }
 ): Promise<BackgroundJobCounts> {
-  // cron-hourly 的 sweep 自己会排 read-model，本轮不再追加。
+  // cron-hourly 现在只入队 cron-task，不自己补 read-model；本轮不再追加。
   const cron = await processBackgroundJobs(db, handlers, {
     limit: 1,
     onlyKinds: ["cron-hourly"],

@@ -36,8 +36,8 @@ export class JobRunnerDO extends DurableObject<Bindings> {
       try {
         const staleBefore = new Date(Date.now() - STALE_AFTER_MS).toISOString();
         await reapStaleBackgroundJobs(this.env.DB, staleBefore);
-        // 重任务优先级调度：cron-hourly 独占一轮，其余轮次最多一条 heavy + 一条 read-model
-        //（cron 20s sweep、非对称 26.3s 搜索、finish 25s 墙钟，同轮叠加会超 30s CPU）。
+        // 重任务优先级调度：cron-hourly 独占一轮；heavy + 1 read-model；cron-task 独占一轮；
+        // 空闲才补 read-model（非对称 26.3s 搜索、finish 25s 墙钟，同轮叠加会超 30s CPU）。
         await runJobRunnerRound(this.env.DB, createJobHandlers(this.env), {
           limit: MAX_JOBS_PER_ALARM,
         });
