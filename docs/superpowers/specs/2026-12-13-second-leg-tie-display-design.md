@@ -13,7 +13,7 @@
 - 次回合未开赛：主比分仍「- : -」，副行显示 `首回合 y:x`（次回合主队视角）。
 - 次回合进行中：主比分显示实时比分，副行显示实时 `总比分 y:x`。
 - 次回合完赛：副行显示 `总比分 y:x`（与现状一致）。
-- 公开赛程、管理端赛程、轮次分享卡（整轮 / 仅次回合）、次回合单场卡、管理端淘汰赛对阵牌，全部同一视角、同一文案规则。
+- 公开赛程、管理端赛程、轮次分享卡（整轮 / 仅次回合）、次回合单场卡按次回合主队视角；管理端淘汰赛对阵牌按行（首回合）视角——该表行主客恒为首回合，数字须与列同向。
 
 ## 非目标
 
@@ -41,6 +41,7 @@
 - **A 最小补洞**：只补赛程行 pending 与轮次卡次回合段，单场卡维持旧口径。改动最小，但同一场仍有两套加法，放弃。
 - **B 统一分享卡与赛程行**：把次回合单场卡也改成次回合视角，赛程行/轮次卡/单场卡一致；管理端对阵牌仍旧视角。可用，但管理端赛程与分享卡对同一轮次显示相反数字，留一处裂缝。
 - **C（选中）B + 管理端淘汰赛对阵牌统一**：`KnockoutStageView.slotScoreLabel` 同步改为次回合视角，所有露出面同向。代价是 `tests/schedule.knockout.ui.test.tsx` 一条期望值翻转，可接受。
+  - 实施修正：该表的**行主客来自首回合**（`legs[0]`，首轮还是可改位的草稿落位），翻数字会与左右列反向（列是甲、数字按乙），评审判定为可读性缺陷。最终取值：此表保留**行（首回合）视角**，pending 仍新增「首回合 x:y」、live/完赛仍出「总比分 x:y」，同行内可直接相加、与列同向；C 的「次回合视角」只适用于本身就是次回合的露出面（赛程次回合行、仅次回合分享卡、次回合单场卡）。
 
 ## 设计
 
@@ -65,15 +66,18 @@
 - `drawRoundCard`：次回合段副注改用 `secondLegNote(legsBySlot.get(m.slot) ?? [])`。
 - `drawMatchCard`：`tie = tieScoreLabel(data.tieLegs, m.leg === 2 ? 2 : 1)`；未开赛仍 `vs` + 副注 `cy + 58`（有 tie 时不画「未开打」）；live 时 `进行中` 下移到 `cy + 88`（既有 `subY` 逻辑已覆盖）。
 
-### 3. 管理端淘汰赛对阵牌（C）
+### 3. 管理端淘汰赛对阵牌（C，实施时修正为「与行同向」）
 
-`src/components/KnockoutStageView.tsx` `slotScoreLabel`：首回合数字对调、总比分改次回合视角、点球优先次回合，其余分段与「—」规则不变。
+`src/components/KnockoutStageView.tsx` `slotScoreLabel`：首回合照首回合主客、总比分按**首回合主队视角**（`leg1.scoreHome + leg2.scoreAway : leg1.scoreAway + leg2.scoreHome`）、点球优先次回合但按首回合主客对调，其余分段与「—」规则不变；pending 只出「首回合 x:y」。原因见方案 C 的实施修正：该表行主客恒取首回合，数字必须与列同向。
+
+公开页「进行中」区块（`PublicTournament` 的 `liveElsewhere`）与赛程 tab 同口径：次回合 live 行传 `secondLegNote(m, 该轮缓存行)`，缓存未命中留空。
 
 ## 测试
 
 - `tests/share.tie.test.ts`：`tieScoreLabel` perspective=1 三例保持；新增 perspective=2（完赛例：`首回合 1:2 · 次回合 0:3 · 总比分 1:5`）、点球视角；`tieAggregate` 新增 live 用例；`secondLegNote` pending/live/缺 leg1 三例。
 - `tests/public.schedule.ui.test.tsx`：次回合 pending 行出现 `首回合 …` 且不含 `总比分`；live 行出现 `总比分 …`。
-- `tests/schedule.knockout.ui.test.tsx:266` 期望值改为 `首回合 1:2 · 次回合 1:1 · 总比分 2:3`。
+- `tests/schedule.knockout.ui.test.tsx:266` 期望值改为 `首回合 2:1 · 次回合 1:1 · 总比分 3:2`（与行主客同向）。
+- `tests/public.schedule.ui.test.tsx` 增「进行中区块的次回合行进带实时总比分」。
 - 全量 `npx vitest run` + `npm run typecheck`。
 
 ## 留给实现者的判断

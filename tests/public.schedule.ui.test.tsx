@@ -516,6 +516,45 @@ describe("公开赛程页整页", () => {
     expect(host!.textContent).not.toContain("赛程待编排");
   });
 
+  it("进行中区块的次回合行也带实时总比分（与赛程 tab 同口径）", async () => {
+    mockApi({
+      "/api/public/tournaments/1/matches/rounds": {
+        stages: [
+          {
+            stageId: 9,
+            name: "复赛",
+            kind: "elim",
+            sortOrder: 2,
+            rounds: [
+              { round: 1, count: 1, live: 1, finished: 0, pending: 0 },
+              { round: 2, count: 1, live: 1, finished: 0, pending: 0 },
+            ],
+          },
+        ],
+      },
+      "/api/public/tournaments/1/matches?stageId=9&round=1": {
+        matches: [
+          match({ id: 71, stageId: 9, round: 1, slot: 1, homeEntryId: 1, awayEntryId: 2, homeTeamName: "北京", awayTeamName: "上海", scoreHome: 1, scoreAway: 0, status: "live" }),
+        ],
+      },
+      "/api/public/tournaments/1/matches?stageId=9&round=2": {
+        matches: [
+          match({ id: 72, stageId: 9, round: 2, slot: 1, leg: 1, homeEntryId: 1, awayEntryId: 3, homeTeamName: "北京", awayTeamName: "广州", scoreHome: 2, scoreAway: 1, status: "finished", winnerEntryId: 1 }),
+          match({ id: 73, stageId: 9, round: 2, slot: 1, leg: 2, homeEntryId: 3, awayEntryId: 1, homeTeamName: "广州", awayTeamName: "北京", scoreHome: 1, scoreAway: 0, status: "live" }),
+        ],
+      },
+    });
+    mountPage();
+    await flush();
+    const liveBlock = [...host!.querySelectorAll(".stage-block")].find((b) =>
+      b.querySelector(".stage-head-live"),
+    );
+    expect(liveBlock).toBeTruthy();
+    expect(liveBlock!.textContent).toContain("广州");
+    expect(liveBlock!.textContent).toContain("总比分 2:2");
+    expect(liveBlock!.textContent).not.toContain("首回合");
+  });
+
   it("全部完赛时默认停在最后一轮（与管理页「比赛」tab 同口径）", async () => {
     mockApi({
       "/api/public/tournaments/1/matches/rounds": {

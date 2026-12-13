@@ -482,13 +482,20 @@ export default function PublicTournament() {
               <h3 className="stage-head stage-head-live">
                 进行中 <span className="live-dot" aria-hidden />
               </h3>
-              {liveElsewhere.map((c) =>
-                (roundCache.get(cacheKeyFor(c.stageId, c.round, c.stage.kind)) ?? [])
+              {liveElsewhere.map((c) => {
+                // 与赛程 tab 同口径：次回合行给「总比分」副注，缓存未命中时留空
+                const rows = roundCache.get(cacheKeyFor(c.stageId, c.round, c.stage.kind)) ?? [];
+                return rows
                   .filter((m) => m.round === c.round && m.status === "live")
                   .map((m) => (
-                    <PublicMatchRow key={m.id} tid={tid} match={m} tie={null} />
-                  )),
-              )}
+                    <PublicMatchRow
+                      key={m.id}
+                      tid={tid}
+                      match={m}
+                      tie={secondLegNote(m, rows)}
+                    />
+                  ));
+              })}
             </section>
           )}
           {selChip && (

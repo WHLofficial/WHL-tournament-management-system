@@ -102,7 +102,11 @@ export function pendingSeatLabel(
   return `待定（${name}·场次 ${srcSlot} 胜者）`;
 }
 
-/** 比分文案：两回合制「首回合 x:y · 次回合 y:x · 总比分 A:B」（统一按次回合主队视角） */
+/**
+ * 比分文案：两回合制「首回合 x:y · 次回合 y:x · 总比分 A:B」。
+ * 本表的行主客取首回合（`legs[0]`，首轮还是可改位的草稿落位），文案必须与行同向：
+ * 首回合照首回合主客、总比分按首回合主队视角，读者才能左右对照列。
+ */
 export function slotScoreLabel(legs: MatchDTO[]): string {
   const leg1 = legs.find((l) => l.leg === 1) ?? legs[0];
   if (!leg1 || leg1.note === BYE_NOTE) return "—";
@@ -116,20 +120,20 @@ export function slotScoreLabel(legs: MatchDTO[]): string {
   }
   const parts: string[] = [];
   if (leg1.scoreHome != null || leg1.scoreAway != null)
-    parts.push(`首回合 ${dash(leg1.scoreAway)}:${dash(leg1.scoreHome)}`);
+    parts.push(`首回合 ${dash(leg1.scoreHome)}:${dash(leg1.scoreAway)}`);
   if (two.scoreHome != null || two.scoreAway != null)
     parts.push(`次回合 ${dash(two.scoreHome)}:${dash(two.scoreAway)}`);
   let pen = "";
-  if (two.penHome != null && two.penAway != null) pen = ` · 点球 ${two.penHome}:${two.penAway}`;
+  if (two.penHome != null && two.penAway != null) pen = ` · 点球 ${two.penAway}:${two.penHome}`;
   else if (leg1.penHome != null && leg1.penAway != null)
-    pen = ` · 点球 ${leg1.penAway}:${leg1.penHome}`;
+    pen = ` · 点球 ${leg1.penHome}:${leg1.penAway}`;
   if (
     leg1.scoreHome != null &&
     leg1.scoreAway != null &&
     two.scoreHome != null &&
     two.scoreAway != null
   ) {
-    parts.push(`总比分 ${two.scoreHome + leg1.scoreAway}:${two.scoreAway + leg1.scoreHome}`);
+    parts.push(`总比分 ${leg1.scoreHome + two.scoreAway}:${leg1.scoreAway + two.scoreHome}`);
   }
   return parts.length === 0 ? "—" : parts.join(" · ") + pen;
 }

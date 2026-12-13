@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 两回合淘汰赛的次回合在赛程行、轮次分享卡、单场分享卡、管理端对阵牌上，未开赛显示「首回合 y:x」、进行中显示实时「总比分 y:x」、完赛显示「总比分 y:x」，且全部按次回合主队视角。
+**Goal:** 两回合淘汰赛的次回合在赛程行、轮次分享卡、单场分享卡上，未开赛显示「首回合 y:x」、进行中显示实时「总比分 y:x」、完赛显示「总比分 y:x」，全部按次回合主队视角；管理端对阵牌同样补齐三态，但按行（首回合）视角显示，保证数字与左右列同向。
 
 **Architecture:** 文案只在两处产出——`src/lib/share.ts` 的纯函数（分享卡）与 `src/components/MatchScore.tsx` 的 `secondLegNote`（React 赛程行）；绘制层（`drawMatchLine` / `drawRoundCard` / `drawMatchCard`）只消费文案，不重算比分。`slotScoreLabel` 按同一视角公式翻转。视角公式唯一：总比分 `leg2.scoreHome + leg1.scoreAway : leg2.scoreAway + leg1.scoreHome`，首回合对调为 `leg1.scoreAway:leg1.scoreHome`。
 
@@ -26,7 +26,7 @@
 - 缺 leg1 / leg1 无比分时编出「首回合 -:-」——`secondLegNote` 的 null 用例钉住。
 - 轮空行冒出「首回合」副注——`tests/match-score.note.test.ts` 钉住。
 - 次回合已有点球且 live/完赛：副行顺序须为「总比分 → 点球」——`tieScoreLabel(..., 2)` 点球用例钉住。
-- 单回合轮次（leg 全 null）或被截断到 12 场的轮次卡：不得出现任何副注——`secondLegNote` 缺 leg 用例与既有 `roundCardSections` 用例钉住。
+- 单回合轮次（leg 全 null）的轮次卡：不得出现任何副注——`secondLegNote` 缺 leg 用例与既有 `roundCardSections` 用例钉住。被截断到 12 场的轮次卡只是不画多余行，副注仍按 `data.matches` 全量数据出现（数据在手就该显示）。
 
 ---
 
@@ -301,7 +301,10 @@ git commit -m "feat(share): 轮次卡与单场卡按三态绘制次回合副注"
 
 ---
 
-### Task 4: 管理端淘汰赛对阵牌统一视角（C）
+### Task 4: 管理端淘汰赛对阵牌补齐三态（视角修正：与行同向）
+### Task 4: 管理端淘汰赛对阵牌补齐三态（视角修正：与行同向）
+
+> 评审修正（2026-12-13）：本表行主客取 `legs[0]`（首回合），首轮还是可改位的草稿落位；原计划「文案翻成次回合视角」会让数字与左右列反向。最终保留行（首回合）视角，只补 pending 的「首回合 x:y」，live/完赛的总比分与列同向。测试期望相应为 `首回合 2:1 · 次回合 1:1 · 总比分 3:2`、`首回合 2:0 · 次回合 1:0 · 总比分 2:1`、`首回合 2:1`。
 
 **Files:**
 - Modify: `src/components/KnockoutStageView.tsx:106-134`（`slotScoreLabel`）

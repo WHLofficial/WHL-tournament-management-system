@@ -248,13 +248,13 @@ afterEach(() => {
   window.sessionStorage.clear();
 });
 
-describe("slotScoreLabel 视角", () => {
-  it("两回合完赛：首回合对调、总比分按次回合主队视角", () => {
+describe("slotScoreLabel 视角（行主客取首回合，文案同向）", () => {
+  it("两回合完赛：首回合与总比分都按行（首回合）主客顺序", () => {
     const legs = [
       match({ id: 1, leg: 1, scoreHome: 2, scoreAway: 1, status: "finished" }),
       match({ id: 2, leg: 2, scoreHome: 1, scoreAway: 1, status: "finished" }),
     ];
-    expect(slotScoreLabel(legs)).toBe("首回合 1:2 · 次回合 1:1 · 总比分 2:3");
+    expect(slotScoreLabel(legs)).toBe("首回合 2:1 · 次回合 1:1 · 总比分 3:2");
   });
 
   it("次回合进行中：带实时总比分", () => {
@@ -262,15 +262,15 @@ describe("slotScoreLabel 视角", () => {
       match({ id: 1, leg: 1, scoreHome: 2, scoreAway: 0, status: "finished" }),
       match({ id: 2, leg: 2, scoreHome: 1, scoreAway: 0, status: "live" }),
     ];
-    expect(slotScoreLabel(legs)).toBe("首回合 0:2 · 次回合 1:0 · 总比分 1:2");
+    expect(slotScoreLabel(legs)).toBe("首回合 2:0 · 次回合 1:0 · 总比分 2:1");
   });
 
-  it("次回合未开赛：只出首回合（对调后）", () => {
+  it("次回合未开赛：只出首回合", () => {
     const legs = [
       match({ id: 1, leg: 1, scoreHome: 2, scoreAway: 1, status: "finished" }),
       match({ id: 2, leg: 2 }),
     ];
-    expect(slotScoreLabel(legs)).toBe("首回合 1:2");
+    expect(slotScoreLabel(legs)).toBe("首回合 2:1");
   });
 });
 
@@ -289,7 +289,7 @@ describe("KnockoutStageView 分层列表", () => {
     ]);
 
     expect(roundTitles()).toEqual(["1/4 决赛", "半决赛", "决赛", "季军赛"]);
-    expect(text()).toContain("首回合 1:2 · 次回合 1:1 · 总比分 2:3");
+    expect(text()).toContain("首回合 2:1 · 次回合 1:1 · 总比分 3:2");
     expect(text()).toContain("待定（第 1 轮·场次 1 胜者）");
     expect(text()).toContain("待定（第 1 轮·场次 2 胜者）");
     expect(text()).toContain("待定（半决赛·场次 1 胜者）");
