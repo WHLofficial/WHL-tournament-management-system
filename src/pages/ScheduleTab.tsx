@@ -583,8 +583,14 @@ function StageBlock({
     );
   }, [matches]);
 
-  const roundName = (r: number) =>
-    stage.kind === "elim" ? elimRoundName(r, rounds || 1) : `第 ${r} 轮`;
+  // 轮次标题与排期页同口径：有 stage_round_window 映射就用 displayRound
+  //（决赛阶段接在预赛之后，S9 = 15..20），没导赛历的阶段仍显示阶段内轮次。
+  const displayRoundOf = new Map((stage.roundDisplay ?? []).map((r) => [r.round, r.displayRound]));
+  const roundName = (r: number) => {
+    if (stage.kind === "elim") return elimRoundName(r, rounds || 1);
+    const display = displayRoundOf.get(r);
+    return `第 ${display ?? r} 轮`;
+  };
 
   return (
     <section className="card stage-block">

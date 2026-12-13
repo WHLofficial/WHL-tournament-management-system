@@ -354,10 +354,12 @@ export default function PublicTournament() {
   const t = detail.tournament;
   const chips = flatRounds(meta);
   const stageDisplayName = (st: StageRoundsDTO) => st.name || stageTitle[st.kind];
+  // 轮次标题与排期页同口径：displayRound 来自 stage_round_window（决赛阶段 15..20）；
+  // 缺省（未导赛历）回落阶段内轮次，null（附加赛）也回落，避免显示「第 null 轮」。
   const roundLabel = (c: RoundChip) =>
     c.stage.kind === "elim"
       ? elimRoundName(c.round, Math.max(...c.stage.rounds.map((r) => r.round)))
-      : `第 ${c.round} 轮`;
+      : `第 ${c.displayRound ?? c.round} 轮`;
   const entriesByGroup = new Map<number, EntryDTO[]>();
   for (const e of detail.entries) {
     const k = e.groupId ?? -1;

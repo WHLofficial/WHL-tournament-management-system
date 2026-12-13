@@ -934,6 +934,14 @@ export interface StageDTO {
   entries?: StageEntryDTO[];
   /** 名册健康度（仅管理端详情带） */
   rosterState?: StageRosterState;
+  /** 阶段轮次 → 排期显示轮次（详情接口带；空数组 = 未导赛历，前端回落阶段内轮次） */
+  roundDisplay?: StageRoundDisplayDTO[];
+}
+
+/** 轮次映射：round 是阶段内轮次，displayRound 是排期页同口径的显示轮次（null = 不显示数字） */
+export interface StageRoundDisplayDTO {
+  round: number;
+  displayRound: number | null;
 }
 
 export interface GroupDTO {
@@ -1508,6 +1516,8 @@ export interface CoachMeSeasonResp {
 
 export interface RoundMetaDTO {
   round: number;
+  /** 排期显示轮次（stage_round_window；null = 该阶段明确不显示轮次数字，缺省 = 无映射回落 round） */
+  displayRound?: number | null;
   count: number; // 本轮的场次数（含轮空）
   live: number;
   finished: number;

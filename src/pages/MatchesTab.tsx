@@ -565,10 +565,13 @@ export default function MatchesTab({
   const roundChips = [...matchesByRoundKey.entries()]
     .map(([key, list]) => {
       const stage = stageById.get(list[0].stageId)!;
+      // 与排期页同口径：有映射用 displayRound（决赛阶段接在预赛之后），否则回落阶段内轮次
+      const displayRound = (stage.roundDisplay ?? []).find((r) => r.round === list[0].round)
+        ?.displayRound;
       const roundLabel =
         stage.kind === "elim"
           ? elimRoundName(list[0].round, stageMaxRound.get(stage.id) ?? list[0].round)
-          : `第 ${list[0].round} 轮`;
+          : `第 ${displayRound ?? list[0].round} 轮`;
       return {
         key,
         stageId: stage.id,

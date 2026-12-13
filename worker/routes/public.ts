@@ -531,17 +531,27 @@ app.get("/tournaments/:id/matches/rounds", pubCache(60), async (c) => {
 
   // pending 只数「还要打的场次」：轮空场 status 也是 pending 但不会再打（见 shared/matchNotes.ts），
   // 把它算进来会让公开页默认轮永远卡在含轮空的首轮（管理页同口径已排除）。
+  // display_round 来自 stage_round_window（0039）：决赛阶段接在预赛最大轮次之后，
+  // 公开页轮次标题因此和排期页同口径；没有映射行的阶段为 NULL，前端回落 m.round。
+  // 映射先按 (stage_id, stage_round) 收成一行再 join：淘汰赛一个轮次有 leg1/leg2 两行，
+  // 直接 join 会把该轮场次数翻倍。
   const rows = await c.env.DB.prepare(
     `SELECT s.id AS stage_id, s.name AS stage_name, s.kind AS stage_kind, s.sort_order AS stage_order,
        m.round AS round,
+       srw.display_round,
        COUNT(*) AS count,
        SUM(m.status = 'live') AS live,
        SUM(m.status = 'finished') AS finished,
        SUM(m.status = 'pending' AND COALESCE(m.note, '') != '${BYE_NOTE}') AS pending
      FROM match m
      JOIN stage s ON s.id = m.stage_id
+     LEFT JOIN (
+       SELECT stage_id, stage_round, MAX(display_round) AS display_round
+         FROM stage_round_window
+        GROUP BY stage_id, stage_round
+     ) srw ON srw.stage_id = m.stage_id AND srw.stage_round = m.round
      WHERE s.tournament_id = ?
-     GROUP BY s.id, m.round
+     GROUP BY s.id, m.round, srw.display_round
      ORDER BY s.sort_order, m.round`
   )
     .bind(tid)
@@ -551,6 +561,7 @@ app.get("/tournaments/:id/matches/rounds", pubCache(60), async (c) => {
       stage_kind: StageRoundsDTO["kind"];
       stage_order: number;
       round: number;
+      display_round: number | null;
       count: number;
       live: number;
       finished: number;
@@ -571,6 +582,7 @@ app.get("/tournaments/:id/matches/rounds", pubCache(60), async (c) => {
     }
     st.rounds.push({
       round: r.round,
+      displayRound: r.display_round,
       count: r.count,
       live: r.live,
       finished: r.finished,
