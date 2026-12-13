@@ -299,7 +299,8 @@ describe("processBackgroundJobs 过滤参数", () => {
 // alarm 被杀后 finally 的续挂也跑不到。调度顺序：
 //   1) cron-hourly 待办 → 只跑 1 条 cron 就结束（cron handler 自己会排 read-model）
 //   2) 否则按入队顺序（created_at/id FIFO）最多领 1 条 heavy，再跑 1 条 read-model
-//   3) 没有 heavy 才把本轮的 10 条额度全部给 read-model
+//   3) 没有 heavy 才领 1 条 cron-task（整点链）；它跑了就不补 read-model
+//   4) 连 cron-task 都没有，才把本轮的 10 条额度全部给 read-model
 // 记录每轮实际跑了哪些任务/载荷；kind 前缀 + payload。
 const runnerHandlers = (seen: string[]) => ({
   "cron-hourly": async (payload: string) => {
@@ -307,6 +308,9 @@ const runnerHandlers = (seen: string[]) => ({
   },
   "read-model": async (payload: string) => {
     seen.push(`read-model:${payload}`);
+  },
+  "cron-task": async (payload: string) => {
+    seen.push(`cron-task:${payload}`);
   },
   finish: async (payload: string) => {
     seen.push(`finish:${payload}`);
@@ -358,6 +362,24 @@ describe("runJobRunnerRound 重任务优先级", () => {
       hourly: "done",
       "70:1:standings": "done",
       "rebuild=stats": "done",
+    });
+  });
+
+  it("cron-hourly 仍独占：cron-task 与 read-model 都留到下一轮", async () => {
+    const { db, sqlite } = createTestDb();
+    await enqueueBackgroundJob(db, "cron-hourly", "hourly");
+    await enqueueBackgroundJob(db, "cron-task", '{"task":"freeze"}');
+    await enqueueBackgroundJob(db, "read-model", "rebuild=stats");
+    const seen: string[] = [];
+
+    const counts = await runJobRunnerRound(db, runnerHandlers(seen));
+
+    expect(seen).toEqual(["cron-hourly:hourly"]);
+    expect(counts).toEqual({ claimed: 1, done: 1, failed: 0 });
+    expect(statusByPayload(sqlite)).toEqual({
+      hourly: "done",
+      '{"task":"freeze"}': "pending",
+      "rebuild=stats": "pending",
     });
   });
 
@@ -452,6 +474,25 @@ describe("runJobRunnerRound 重任务优先级", () => {
     });
   });
 
+  it("heavy + cron-task + read-model：只跑 heavy 与 1 条 read-model，cron-task 留 pending", async () => {
+    const { db, sqlite } = createTestDb();
+    await enqueueBackgroundJob(db, "finish", "70:1:standings");
+    await enqueueBackgroundJob(db, "cron-task", '{"task":"freeze"}');
+    await enqueueBackgroundJob(db, "read-model", "rebuild=stats");
+    const seen: string[] = [];
+
+    const counts = await runJobRunnerRound(db, runnerHandlers(seen));
+
+    // 用户可见的重任务不能被整点链挡在后面；cron-task 顺延到下一轮。
+    expect(seen).toEqual(["finish:70:1:standings", "read-model:rebuild=stats"]);
+    expect(counts).toEqual({ claimed: 2, done: 2, failed: 0 });
+    expect(statusByPayload(sqlite)).toEqual({
+      "70:1:standings": "done",
+      '{"task":"freeze"}': "pending",
+      "rebuild=stats": "done",
+    });
+  });
+
   it("没有 heavy：本轮 10 条额度全部给 read-model，剩余留到下一轮", async () => {
     const { db, sqlite } = createTestDb();
     for (let i = 0; i < 12; i += 1) {
@@ -474,6 +515,41 @@ describe("runJobRunnerRound 重任务优先级", () => {
 
     const rest = await runJobRunnerRound(db, runnerHandlers(seen));
     expect(rest).toEqual({ claimed: 2, done: 2, failed: 0 });
+  });
+
+  it("没有 heavy 但有 cron-task：本轮只跑 1 条 cron-task，read-model 留 pending", async () => {
+    const { db, sqlite } = createTestDb();
+    await enqueueBackgroundJob(db, "cron-task", '{"task":"freeze"}');
+    await enqueueBackgroundJob(db, "cron-task", '{"task":"season"}');
+    await enqueueBackgroundJob(db, "read-model", "rebuild=stats");
+    const seen: string[] = [];
+
+    const first = await runJobRunnerRound(db, runnerHandlers(seen));
+
+    // 整点链一轮只推进一条，且不与 read-model 同轮叠加。
+    expect(seen).toEqual(['cron-task:{"task":"freeze"}']);
+    expect(first).toEqual({ claimed: 1, done: 1, failed: 0 });
+    expect(statusByPayload(sqlite)).toEqual({
+      '{"task":"freeze"}': "done",
+      '{"task":"season"}': "pending",
+      "rebuild=stats": "pending",
+    });
+
+    const second = await runJobRunnerRound(db, runnerHandlers(seen));
+
+    // 链没跑完，read-model 继续等：下一轮仍先给 cron-task。
+    expect(seen).toEqual(['cron-task:{"task":"freeze"}', 'cron-task:{"task":"season"}']);
+    expect(second).toEqual({ claimed: 1, done: 1, failed: 0 });
+
+    const third = await runJobRunnerRound(db, runnerHandlers(seen));
+
+    // 链清空后才轮到 read-model。
+    expect(seen).toEqual([
+      'cron-task:{"task":"freeze"}',
+      'cron-task:{"task":"season"}',
+      "read-model:rebuild=stats",
+    ]);
+    expect(third).toEqual({ claimed: 1, done: 1, failed: 0 });
   });
 });
 

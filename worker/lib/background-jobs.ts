@@ -164,17 +164,30 @@ export async function processBackgroundJobs(
   return counts;
 }
 
+/** 逐字段相加：一轮 alarm 可能分几段消费，计数要合并后再返回。 */
+function mergeCounts(...parts: BackgroundJobCounts[]): BackgroundJobCounts {
+  const total: BackgroundJobCounts = { claimed: 0, done: 0, failed: 0 };
+  for (const part of parts) {
+    total.claimed += part.claimed;
+    total.done += part.done;
+    total.failed += part.failed;
+  }
+  return total;
+}
+
 /**
- * JobRunnerDO 一轮 alarm 的调度：重任务一轮最多一条，余下预算先给 read-model。
+ * JobRunnerDO 一轮 alarm 的调度：用户可见的重任务优先，整点链每轮只推进一条。
  *
  * DO 每次 alarm 的 CPU 预算只有 30s（wall time 同样有限）。重任务最坏耗时：
  * cron-hourly 自带 20s sweep，schedule 非对称搜索 19.2s（16 队）/26.3s（20 队），
  * finish phase 墙钟 25s。任意两条重任务同轮叠加都会超预算，alarm 被杀后 finally 里的
- * 续挂也跑不到，执行器就此停摆。因此按优先级分三段：
+ * 续挂也跑不到，执行器就此停摆。因此按优先级分四段：
  * 1. 有 pending 的 cron-hourly：本轮只跑这一条，其余任务 10s 后的下一轮再来；
  * 2. 否则按 FIFO（background_job.id 由入队顺序单调递增）最多领一条
  *    finish / injury-recalc / schedule，再补一条 read-model；
- * 3. 没有重任务时才把本轮额度（默认 10）全部给 read-model。
+ * 3. 没有重任务才领一条 cron-task（整点链）。执行器自带 D1 预算、后继任务由它续排，
+ *    同轮再补 read-model 会叠预算，所以它跑了本轮就结束，read-model 顺延；
+ * 4. 连 cron-task 都没有，才把本轮额度（默认 10）全部给 read-model。
  */
 export async function runJobRunnerRound(
   db: D1Database,
@@ -192,15 +205,26 @@ export async function runJobRunnerRound(
     limit: 1,
     onlyKinds: ["finish", "injury-recalc", "schedule"],
   });
+  if (heavy.claimed > 0) {
+    const readModel = await processBackgroundJobs(db, handlers, {
+      limit: 1,
+      onlyKinds: ["read-model"],
+    });
+    return mergeCounts(heavy, readModel);
+  }
+
+  // 整点链排在用户可见的重任务之后，但优先于纯读模型重建。
+  const cronTask = await processBackgroundJobs(db, handlers, {
+    limit: 1,
+    onlyKinds: ["cron-task"],
+  });
+  if (cronTask.claimed > 0) return mergeCounts(heavy, cronTask);
+
   const readModel = await processBackgroundJobs(db, handlers, {
-    limit: heavy.claimed > 0 ? 1 : opts?.limit ?? 10,
+    limit: opts?.limit ?? 10,
     onlyKinds: ["read-model"],
   });
-  return {
-    claimed: heavy.claimed + readModel.claimed,
-    done: heavy.done + readModel.done,
-    failed: heavy.failed + readModel.failed,
-  };
+  return mergeCounts(heavy, readModel);
 }
 
 /**
