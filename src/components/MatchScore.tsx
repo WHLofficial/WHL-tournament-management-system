@@ -24,19 +24,28 @@ export function computeAgg(m: MatchDTO, roundList: MatchDTO[]): [number, number]
   return m.leg === 1 ? [aggA, aggB] : [aggB, aggA];
 }
 
-// 比分格：主比分一行，点球 / 双回合总比分放第二行小字，行宽风格与无点球场次一致
-export function MatchScore({ m, agg }: { m: MatchDTO; agg: [number, number] | null }) {
+/** 次回合行副注：未开赛给首回合比分，已开打给总比分（均按次回合主队视角）。 */
+export function secondLegNote(m: MatchDTO, roundList: MatchDTO[]): string | null {
+  if (m.leg !== 2 || m.note === BYE_NOTE) return null;
+  const leg1 = roundList.find(
+    (x) => x.id !== m.id && x.slot === m.slot && x.leg === 1 && x.note !== BYE_NOTE,
+  );
+  if (!leg1 || leg1.scoreHome == null || leg1.scoreAway == null) return null;
+  if (m.status === "pending" || m.scoreHome == null || m.scoreAway == null) {
+    return `首回合 ${leg1.scoreAway}:${leg1.scoreHome}`;
+  }
+  return `总比分 ${m.scoreHome + leg1.scoreAway}:${m.scoreAway + leg1.scoreHome}`;
+}
+
+// 比分格：主比分一行，点球 / 次回合副注（首回合比分或总比分）放第二行小字，行宽风格与无点球场次一致
+export function MatchScore({ m, tie }: { m: MatchDTO; tie: string | null }) {
   const s = (v: number | null) => (v === null ? "-" : String(v));
   const bye = m.note === BYE_NOTE;
   const showPen = !bye && m.penHome !== null && m.penAway !== null;
   return (
     <span className="mr-scorebox">
       <span className="mr-score">{bye ? "轮空" : `${s(m.scoreHome)} : ${s(m.scoreAway)}`}</span>
-      {agg && !bye && (
-        <span className="mr-sub">
-          总比分 {agg[0]}:{agg[1]}
-        </span>
-      )}
+      {tie && !bye && <span className="mr-sub">{tie}</span>}
       {showPen && (
         <span className="mr-sub">
           点球 {m.penHome}:{m.penAway}

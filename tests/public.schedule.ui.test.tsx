@@ -354,6 +354,26 @@ describe("RoundMatches（赛程行渲染）", () => {
     expect(teamTexts(bs[1].rows[0])).toEqual(["3/4", "1/2"]);
   });
 
+  it("次回合未开赛：副行显示首回合比分（次回合主队视角）", () => {
+    renderRound("elim", [
+      match({ id: 81, slot: 1, leg: 1, homeEntryId: 1, awayEntryId: 2, homeTeamName: "北京", awayTeamName: "上海", scoreHome: 2, scoreAway: 1, status: "finished", winnerEntryId: 1 }),
+      match({ id: 82, slot: 1, leg: 2, homeEntryId: 2, awayEntryId: 1, homeTeamName: "上海", awayTeamName: "北京" }),
+    ]);
+    const row = blocks()[1].rows[0];
+    expect(row.textContent).toContain("首回合 1:2");
+    expect(row.textContent).not.toContain("总比分");
+  });
+
+  it("次回合进行中：副行显示实时总比分", () => {
+    renderRound("elim", [
+      match({ id: 83, slot: 1, leg: 1, homeEntryId: 1, awayEntryId: 2, homeTeamName: "北京", awayTeamName: "上海", scoreHome: 2, scoreAway: 1, status: "finished", winnerEntryId: 1 }),
+      match({ id: 84, slot: 1, leg: 2, homeEntryId: 2, awayEntryId: 1, homeTeamName: "上海", awayTeamName: "北京", scoreHome: 1, scoreAway: 0, status: "live" }),
+    ]);
+    const row = blocks()[1].rows[0];
+    expect(row.textContent).toContain("总比分 2:2");
+    expect(row.textContent).not.toContain("首回合");
+  });
+
   it("占位缺省/空白回退「待定」", () => {
     renderRound("elim", [
       match({ id: 61, slot: 1, homePlaceholder: undefined, awayPlaceholder: "" }),

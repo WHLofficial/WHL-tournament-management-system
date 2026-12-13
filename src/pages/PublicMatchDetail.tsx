@@ -234,7 +234,7 @@ export default function PublicMatchDetail() {
                   "待定"
                 )}
               </span>
-              <MatchScore m={m} agg={null} />
+              <MatchScore m={m} tie={null} />
               <span className={`md-team md-away${m.winnerEntryId === m.awayEntryId ? " md-win" : ""}`}>
                 {m.awayTeamName ? (
                   <>

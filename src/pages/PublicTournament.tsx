@@ -9,7 +9,7 @@ import { StandingsTables } from "./StandingsTab";
 import { stageTitle } from "./MatchesTab";
 import { elimRoundName } from "../../shared/rounds";
 import { defaultRoundIndex } from "../../shared/defaultRound";
-import { MatchScore, computeAgg } from "../components/MatchScore";
+import { MatchScore, computeAgg, secondLegNote } from "../components/MatchScore";
 import { EventTimeline } from "../components/EventTimeline";
 import { TeamLogo } from "../components/TeamLogo";
 import { Toplists } from "../components/Toplists";
@@ -486,7 +486,7 @@ export default function PublicTournament() {
                 (roundCache.get(cacheKeyFor(c.stageId, c.round, c.stage.kind)) ?? [])
                   .filter((m) => m.round === c.round && m.status === "live")
                   .map((m) => (
-                    <PublicMatchRow key={m.id} tid={tid} match={m} agg={null} />
+                    <PublicMatchRow key={m.id} tid={tid} match={m} tie={null} />
                   )),
               )}
             </section>
@@ -611,13 +611,14 @@ export function PublicStageRoster({ stage }: { stage: StageDTO }) {
 export function PublicMatchRow({
   tid,
   match: m,
-  agg,
+  tie,
   winnerId,
   advanced,
 }: {
   tid: number;
   match: MatchDTO;
-  agg: [number, number] | null;
+  /** 副行文案：次回合行传首回合比分或总比分；其他行为 null */
+  tie: string | null;
   /** 高亮方覆盖：两回合对局传总比分晋级方；缺省用本行 winnerEntryId；显式 null 不高亮 */
   winnerId?: number | null;
   /** 资格赛树内末轮胜者：加「已晋级」徽标 */
@@ -634,7 +635,7 @@ export function PublicMatchRow({
             {m.homeTeamName && <TeamLogo name={m.homeTeamName} url={m.homeLogoUrl} size={18} />}
             {seatLabel(m.homeTeamName, m.homePlaceholder)}
           </span>
-          <MatchScore m={m} agg={agg} />
+          <MatchScore m={m} tie={tie} />
           <span className={`mr-team mr-away${isWin(m.awayEntryId) ? " mr-win" : ""}`}>
             {seatLabel(m.awayTeamName, m.awayPlaceholder)}
             {m.awayTeamName && <TeamLogo name={m.awayTeamName} url={m.awayLogoUrl} size={18} />}
@@ -674,7 +675,7 @@ export function RoundMatches({
             key={m.id}
             tid={tid}
             match={m}
-            agg={computeAgg(m, rows)}
+            tie={secondLegNote(m, rows)}
             advanced={adv != null && m.winnerEntryId === adv}
           />
         ))}
@@ -691,7 +692,7 @@ export function RoundMatches({
           key={p.leg1!.id}
           tid={tid}
           match={p.leg1!}
-          agg={null}
+          tie={null}
           // 两回合对局的晋级方只在次回合行高亮；轮空单行仍按本行 winner 高亮
           winnerId={p.leg2 ? null : undefined}
           advanced={adv != null && !p.leg2 && p.leg1!.winnerEntryId === adv}
@@ -703,7 +704,7 @@ export function RoundMatches({
           key={p.leg2!.id}
           tid={tid}
           match={p.leg2!}
-          agg={computeAgg(p.leg2!, rows)}
+          tie={secondLegNote(p.leg2!, rows)}
           winnerId={matchupWinnerId(p.leg1, p.leg2)}
           advanced={adv != null && matchupWinnerId(p.leg1, p.leg2) === adv}
         />
