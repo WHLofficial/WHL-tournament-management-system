@@ -98,30 +98,44 @@ export function matchToShare(m: ShareMatchInput): ShareMatch {
   };
 }
 
-/** 两回合总比分文案：首回合 x:y · 次回合 y:x · 总比分 A:B（口径与 KnockoutStageView.slotScoreLabel 一致）。 */
-export function tieScoreLabel(legs: ShareMatch[]): string | null {
+/** 两回合总比分文案：首回合 x:y · 次回合 y:x · 总比分 A:B（默认首回合主队视角；perspective=2 时全部按次回合主队视角）。 */
+export function tieScoreLabel(legs: ShareMatch[], perspective: 1 | 2 = 1): string | null {
   const leg1 = legs.find((l) => l.leg === 1);
   const leg2 = legs.find((l) => l.leg === 2);
   if (!leg1 || !leg2) return null;
-  const legText = (m: ShareMatch): string =>
-    m.scoreHome == null && m.scoreAway == null
-      ? "未开打"
-      : `${m.scoreHome == null ? "-" : m.scoreHome}:${m.scoreAway == null ? "-" : m.scoreAway}`;
-  const parts = [`首回合 ${legText(leg1)}`, `次回合 ${legText(leg2)}`];
+  const scoreText = (home: number | null, away: number | null): string =>
+    home == null && away == null ? "未开打" : `${home == null ? "-" : home}:${away == null ? "-" : away}`;
+  const parts = [
+    perspective === 2
+      ? `首回合 ${scoreText(leg1.scoreAway, leg1.scoreHome)}`
+      : `首回合 ${scoreText(leg1.scoreHome, leg1.scoreAway)}`,
+    `次回合 ${scoreText(leg2.scoreHome, leg2.scoreAway)}`,
+  ];
   if (
+    leg2.status !== "pending" &&
     leg1.scoreHome != null &&
     leg1.scoreAway != null &&
     leg2.scoreHome != null &&
     leg2.scoreAway != null
   ) {
-    parts.push(`总比分 ${leg1.scoreHome + leg2.scoreAway}:${leg1.scoreAway + leg2.scoreHome}`);
+    const total =
+      perspective === 2
+        ? `${leg2.scoreHome + leg1.scoreAway}:${leg2.scoreAway + leg1.scoreHome}`
+        : `${leg1.scoreHome + leg2.scoreAway}:${leg1.scoreAway + leg2.scoreHome}`;
+    parts.push(`总比分 ${total}`);
   }
   const pen =
-    leg1.penHome != null && leg1.penAway != null
-      ? ` · 点球 ${leg1.penHome}:${leg1.penAway}`
-      : leg2.penHome != null && leg2.penAway != null
+    perspective === 2
+      ? leg2.penHome != null && leg2.penAway != null
         ? ` · 点球 ${leg2.penHome}:${leg2.penAway}`
-        : "";
+        : leg1.penHome != null && leg1.penAway != null
+          ? ` · 点球 ${leg1.penAway}:${leg1.penHome}`
+          : ""
+      : leg1.penHome != null && leg1.penAway != null
+        ? ` · 点球 ${leg1.penHome}:${leg1.penAway}`
+        : leg2.penHome != null && leg2.penAway != null
+          ? ` · 点球 ${leg2.penHome}:${leg2.penAway}`
+          : "";
   return parts.join(" · ") + pen;
 }
 
@@ -141,12 +155,12 @@ export function roundCardSections(matches: ShareMatch[]): RoundCardSections {
   return { first, second, rest, twoLeg: first.length > 0 && second.length > 0 };
 }
 
-/** 两回合总比分（次回合主队视角）；两回合都完赛才返回，否则 null。 */
+/** 两回合总比分（次回合主队视角）；次回合未开打才返回 null，次回合 live 按实时比分汇总。 */
 export function tieAggregate(legs: ShareMatch[]): { home: number; away: number } | null {
   const leg1 = legs.find((l) => l.leg === 1);
   const leg2 = legs.find((l) => l.leg === 2);
   if (!leg1 || !leg2) return null;
-  if (leg1.status !== "finished" || leg2.status !== "finished") return null;
+  if (leg2.status === "pending") return null;
   if (
     leg1.scoreHome == null ||
     leg1.scoreAway == null ||
@@ -160,6 +174,36 @@ export function tieAggregate(legs: ShareMatch[]): { home: number; away: number }
     home: leg2.scoreHome + leg1.scoreAway,
     away: leg2.scoreAway + leg1.scoreHome,
   };
+}
+
+/**
+ * 轮次卡「次回合」段的副注（同 slot 的两回合为一组）。
+ * 已开打给总比分，未开赛给首回合（均为次回合主队视角）；已开打却缺比分时不退回「首回合」。
+ */
+export function tieSubNote(legs: ShareMatch[]): string | null {
+  const leg1 = legs.find((l) => l.leg === 1);
+  const leg2 = legs.find((l) => l.leg === 2);
+  if (!leg1 || !leg2) return null;
+  const agg = tieAggregate(legs);
+  if (agg) return `总比分 ${agg.home}:${agg.away}`;
+  if (leg2.status !== "pending") return null;
+  if (leg1.scoreHome == null || leg1.scoreAway == null) return null;
+  return `首回合 ${leg1.scoreAway}:${leg1.scoreHome}`;
+}
+
+/**
+ * 轮次卡某一段的副注。整轮模式的首回合段就在上一段，次回合段未开赛时不再重复首回合比分；
+ * 仅次回合卡没有上一段，仍按 tieSubNote 露首回合。
+ */
+export function sectionTieNote(
+  mode: "full" | "first" | "second",
+  leg: number | null,
+  status: ShareMatch["status"],
+  legs: ShareMatch[],
+): string | null {
+  if (leg !== 2) return null;
+  if (mode === "full" && status === "pending") return null;
+  return tieSubNote(legs);
 }
 
 // 对阵行事件摘要 token：⚽进球（点球不特殊标注，乌龙归受益侧标 OG）+ 🟥红牌（含两黄变一红）。
@@ -706,11 +750,11 @@ async function drawMatchLine(
     ctx.fillStyle = ink(0.6);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(m.kickoff, cx, subY);
+    ctx.fillText(m.kickoff, cx, subY + (tieNote ? 23 : 0));
   }
   const hasPen = m.status === "finished" && (m.penHome != null || m.penAway != null);
-  if (tieNote && m.status === "finished") {
-    // 次回合比分下方的总比分（次回合主队视角）；点球有值再下移一行
+  if (tieNote) {
+    // 次回合副注：未开赛为首回合比分，已开打为总比分；点球有值再下移一行
     font(ctx, 600, 20);
     ctx.fillStyle = ink(0.65);
     ctx.textAlign = "center";
@@ -733,7 +777,7 @@ async function drawMatchLine(
     font(ctx, 400, 23);
     ctx.fillStyle = ink(0.72);
     ctx.textBaseline = "middle";
-    const sumY = subY + (tieNote && m.status === "finished" ? 23 : 0);
+    const sumY = subY + (tieNote ? 23 : 0);
     if (lines.home.length > 0) {
       ctx.textAlign = "right";
       lines.home.forEach((ln, li) => ctx.fillText(ln, anchorH, sumY + li * SUM_LINE_H));
@@ -810,7 +854,7 @@ export async function drawMatchCard(canvas: HTMLCanvasElement, data: MatchCardDa
   const m = data.match;
   const cs0 = headerMetrics(ctx, data.tournamentName, data.subtitle);
   const cy = cs0 + 120; // 大比分行中轴
-  const tie = data.tieLegs && data.tieLegs.length >= 2 ? tieScoreLabel(data.tieLegs) : null;
+  const tie = data.tieLegs && data.tieLegs.length >= 2 ? tieScoreLabel(data.tieLegs, m.leg === 2 ? 2 : 1) : null;
   const showPen = (m.penHome != null || m.penAway != null) && !tie;
   const hasSub = m.status === "live" || showPen || (m.status === "pending" && !tie);
   const rowsStart = cy + (tie && hasSub ? 170 : 140); // 事件链条起始
@@ -1004,8 +1048,8 @@ export async function drawRoundCard(canvas: HTMLCanvasElement, data: RoundCardDa
       const sums = matchSummaryLines(ctx, m);
       let tieNote: string | undefined;
       if (sec.label === "次回合" && m.slot != null) {
-        const agg = tieAggregate(legsBySlot.get(m.slot) ?? []);
-        if (agg) tieNote = `总比分 ${agg.home}:${agg.away}`;
+        tieNote =
+          sectionTieNote(mode, m.leg ?? null, m.status, legsBySlot.get(m.slot) ?? []) ?? undefined;
       }
       return { m, sums, tieNote, advance: matchLineAdvance(sums) + (tieNote ? 23 : 0) };
     }),

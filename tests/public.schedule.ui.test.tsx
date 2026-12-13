@@ -354,6 +354,26 @@ describe("RoundMatches（赛程行渲染）", () => {
     expect(teamTexts(bs[1].rows[0])).toEqual(["3/4", "1/2"]);
   });
 
+  it("次回合未开赛：副行显示首回合比分（次回合主队视角）", () => {
+    renderRound("elim", [
+      match({ id: 81, slot: 1, leg: 1, homeEntryId: 1, awayEntryId: 2, homeTeamName: "北京", awayTeamName: "上海", scoreHome: 2, scoreAway: 1, status: "finished", winnerEntryId: 1 }),
+      match({ id: 82, slot: 1, leg: 2, homeEntryId: 2, awayEntryId: 1, homeTeamName: "上海", awayTeamName: "北京" }),
+    ]);
+    const row = blocks()[1].rows[0];
+    expect(row.textContent).toContain("首回合 1:2");
+    expect(row.textContent).not.toContain("总比分");
+  });
+
+  it("次回合进行中：副行显示实时总比分", () => {
+    renderRound("elim", [
+      match({ id: 83, slot: 1, leg: 1, homeEntryId: 1, awayEntryId: 2, homeTeamName: "北京", awayTeamName: "上海", scoreHome: 2, scoreAway: 1, status: "finished", winnerEntryId: 1 }),
+      match({ id: 84, slot: 1, leg: 2, homeEntryId: 2, awayEntryId: 1, homeTeamName: "上海", awayTeamName: "北京", scoreHome: 1, scoreAway: 0, status: "live" }),
+    ]);
+    const row = blocks()[1].rows[0];
+    expect(row.textContent).toContain("总比分 2:2");
+    expect(row.textContent).not.toContain("首回合");
+  });
+
   it("占位缺省/空白回退「待定」", () => {
     renderRound("elim", [
       match({ id: 61, slot: 1, homePlaceholder: undefined, awayPlaceholder: "" }),
@@ -494,6 +514,45 @@ describe("公开赛程页整页", () => {
     expect(host!.textContent).toContain("次回合");
     expect(host!.textContent).toContain("总比分");
     expect(host!.textContent).not.toContain("赛程待编排");
+  });
+
+  it("进行中区块的次回合行也带实时总比分（与赛程 tab 同口径）", async () => {
+    mockApi({
+      "/api/public/tournaments/1/matches/rounds": {
+        stages: [
+          {
+            stageId: 9,
+            name: "复赛",
+            kind: "elim",
+            sortOrder: 2,
+            rounds: [
+              { round: 1, count: 1, live: 1, finished: 0, pending: 0 },
+              { round: 2, count: 1, live: 1, finished: 0, pending: 0 },
+            ],
+          },
+        ],
+      },
+      "/api/public/tournaments/1/matches?stageId=9&round=1": {
+        matches: [
+          match({ id: 71, stageId: 9, round: 1, slot: 1, homeEntryId: 1, awayEntryId: 2, homeTeamName: "北京", awayTeamName: "上海", scoreHome: 1, scoreAway: 0, status: "live" }),
+        ],
+      },
+      "/api/public/tournaments/1/matches?stageId=9&round=2": {
+        matches: [
+          match({ id: 72, stageId: 9, round: 2, slot: 1, leg: 1, homeEntryId: 1, awayEntryId: 3, homeTeamName: "北京", awayTeamName: "广州", scoreHome: 2, scoreAway: 1, status: "finished", winnerEntryId: 1 }),
+          match({ id: 73, stageId: 9, round: 2, slot: 1, leg: 2, homeEntryId: 3, awayEntryId: 1, homeTeamName: "广州", awayTeamName: "北京", scoreHome: 1, scoreAway: 0, status: "live" }),
+        ],
+      },
+    });
+    mountPage();
+    await flush();
+    const liveBlock = [...host!.querySelectorAll(".stage-block")].find((b) =>
+      b.querySelector(".stage-head-live"),
+    );
+    expect(liveBlock).toBeTruthy();
+    expect(liveBlock!.textContent).toContain("广州");
+    expect(liveBlock!.textContent).toContain("总比分 2:2");
+    expect(liveBlock!.textContent).not.toContain("首回合");
   });
 
   it("全部完赛时默认停在最后一轮（与管理页「比赛」tab 同口径）", async () => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import { Link } from "react-router";
-import { MatchScore, computeAgg } from "../components/MatchScore";
+import { MatchScore, secondLegNote } from "../components/MatchScore";
 import { TeamLogo } from "../components/TeamLogo";
 import { EventDot } from "../components/Cards";
 import { LineupGrid } from "../components/LineupView";
@@ -608,7 +608,7 @@ export default function MatchesTab({
       key={m.id}
       match={m}
       tid={detail.tournament.id}
-      agg={roundList ? computeAgg(m, roundList) : null}
+      tie={roundList ? secondLegNote(m, roundList) : null}
       entryById={entryById}
       homePlayers={playersOf(m.homeEntryId)}
       awayPlayers={playersOf(m.awayEntryId)}
@@ -700,7 +700,7 @@ type Act = (
 function MatchRow({
   match: m,
   tid,
-  agg,
+  tie,
   entryById,
   homePlayers,
   awayPlayers,
@@ -718,7 +718,7 @@ function MatchRow({
 }: {
   match: MatchDTO;
   tid: number;
-  agg: [number, number] | null;
+  tie: string | null;
   entryById: Map<number, EntryDTO>;
   homePlayers: PlayerDTO[];
   awayPlayers: PlayerDTO[];
@@ -750,7 +750,7 @@ function MatchRow({
             "待定"
           )}
         </span>
-        <MatchScore m={m} agg={agg} />
+        <MatchScore m={m} tie={tie} />
         <span className={`mr-team mr-away${m.winnerEntryId === m.awayEntryId ? " mr-win" : ""}`}>
           {m.awayTeamName ? (
             <>

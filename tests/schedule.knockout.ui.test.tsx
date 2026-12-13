@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import type { ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import KnockoutStageView from "../src/components/KnockoutStageView";
+import KnockoutStageView, { slotScoreLabel } from "../src/components/KnockoutStageView";
 import ScheduleTab from "../src/pages/ScheduleTab";
 import type {
   EntryDTO,
@@ -246,6 +246,33 @@ afterEach(() => {
   apiMock.mockReset();
   vi.unstubAllGlobals();
   window.sessionStorage.clear();
+});
+
+describe("slotScoreLabel 视角（行主客取首回合，文案同向）", () => {
+  it("两回合完赛：首回合与总比分都按行（首回合）主客顺序", () => {
+    const legs = [
+      match({ id: 1, leg: 1, scoreHome: 2, scoreAway: 1, status: "finished" }),
+      match({ id: 2, leg: 2, scoreHome: 1, scoreAway: 1, status: "finished" }),
+    ];
+    expect(slotScoreLabel(legs)).toBe("首回合 2:1 · 次回合 1:1 · 总比分 3:2");
+  });
+
+  it("次回合进行中：带实时总比分，次回合段与行主客同向", () => {
+    const legs = [
+      match({ id: 1, leg: 1, scoreHome: 2, scoreAway: 0, status: "finished" }),
+      match({ id: 2, leg: 2, scoreHome: 1, scoreAway: 0, status: "live" }),
+    ];
+    // 行主客 = 首回合主客；次回合（客队主场）0:1、总比分 2:1 都能与左右列直接相加
+    expect(slotScoreLabel(legs)).toBe("首回合 2:0 · 次回合 0:1 · 总比分 2:1");
+  });
+
+  it("次回合未开赛：只出首回合", () => {
+    const legs = [
+      match({ id: 1, leg: 1, scoreHome: 2, scoreAway: 1, status: "finished" }),
+      match({ id: 2, leg: 2 }),
+    ];
+    expect(slotScoreLabel(legs)).toBe("首回合 2:1");
+  });
 });
 
 describe("KnockoutStageView 分层列表", () => {

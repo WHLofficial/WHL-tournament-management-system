@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api } from "../api";
 import { POLL_MS } from "../lib/polling";
-import { MatchScore } from "../components/MatchScore";
+import { MatchScore, secondLegNote } from "../components/MatchScore";
 import { EventTimeline, eventMeta, timelineSide } from "../components/EventTimeline";
 import { TeamLogo } from "../components/TeamLogo";
 import { ShareButton } from "../components/ShareButton";
@@ -24,6 +24,22 @@ const STAGE_TITLE: Record<string, string> = {
   round_robin: "循环赛",
   group: "小组赛",
 };
+
+/** 同轮里与本场同一对阵（同阶段、同轮、同树、同 slot）的两回合，按 leg 升序 */
+export function tieLegsFor(m: MatchDTO, list: MatchDTO[]): MatchDTO[] {
+  if (m.leg == null) return [];
+  return list
+    .filter(
+      (x) =>
+        x.stageId === m.stageId &&
+        x.round === m.round &&
+        (x.treeNo ?? null) === (m.treeNo ?? null) &&
+        x.slot === m.slot &&
+        x.leg != null,
+    )
+    .sort((a, b) => (a.leg ?? 0) - (b.leg ?? 0))
+    .slice(0, 2);
+}
 
 // 「因伤缺阵」名单：登记里勾了这一场的球员。有人的一侧才显示，两侧都没有就整块不出。
 function AbsenceBlock({
@@ -119,6 +135,28 @@ export default function PublicMatchDetail() {
     void refetch();
   }, [refetch]);
 
+  // 同轮另一回合：只在两回合场次拉一次（赛程式副注与分享卡共用），失败就退回无副注
+  const [legs, setLegs] = useState<MatchDTO[]>([]);
+  useEffect(() => {
+    if (!m || m.leg == null) {
+      setLegs([]);
+      return;
+    }
+    let dead = false;
+    api<{ matches: MatchDTO[] }>(
+      `/api/public/tournaments/${tid}/matches?stageId=${m.stageId}&round=${m.round}`,
+    )
+      .then((b) => {
+        if (!dead) setLegs(tieLegsFor(m, b.matches));
+      })
+      .catch(() => {
+        if (!dead) setLegs([]);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [tid, m?.id, m?.stageId, m?.round, m?.slot, m?.treeNo, m?.leg]);
+
   useEffect(() => {
     // 完赛场停止自动轮询（省电省流量）；改判/补录后观众刷新页面即可
     if (m?.status === "finished") return;
@@ -172,24 +210,10 @@ export default function PublicMatchDetail() {
                 title={`分享这场比赛`}
                 url={`${window.location.origin}/t/${tid}/match/${matchId}`}
                 draw={async (c) => {
-                  let tieLegs: ShareMatch[] | undefined;
-                  if (m.stageKind === "elim" && m.leg != null) {
-                    try {
-                      const res = await api<{ matches: MatchDTO[] }>(
-                        `/api/public/tournaments/${tid}/matches?stageId=${m.stageId}&round=${m.round}`,
-                      );
-                      const legs = res.matches
-                        .filter((x) => x.slot === m.slot && x.leg != null)
-                        .sort((a, b) => (a.leg ?? 0) - (b.leg ?? 0));
-                      if (legs.length >= 2) {
-                        tieLegs = legs.map((x) =>
-                          x.id === m.id ? matchToShare(m) : matchToShare(x),
-                        );
-                      }
-                    } catch {
-                      // 拿不到另一回合时退回只画本场
-                    }
-                  }
+                  const tieLegs: ShareMatch[] | undefined =
+                    legs.length >= 2
+                      ? legs.map((x) => (x.id === m.id ? matchToShare(m) : matchToShare(x)))
+                      : undefined;
                   await drawMatchCard(c, {
                     tournamentName: tInfo.name,
                     coverUrl: tInfo.coverUrl,
@@ -234,7 +258,7 @@ export default function PublicMatchDetail() {
                   "待定"
                 )}
               </span>
-              <MatchScore m={m} agg={null} />
+              <MatchScore m={m} tie={m.leg === 2 ? secondLegNote(m, legs) : null} />
               <span className={`md-team md-away${m.winnerEntryId === m.awayEntryId ? " md-win" : ""}`}>
                 {m.awayTeamName ? (
                   <>
