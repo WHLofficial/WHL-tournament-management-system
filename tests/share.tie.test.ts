@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   roundCardSections,
+  sectionTieNote,
   tieAggregate,
   tieScoreLabel,
   tieSubNote,
@@ -124,5 +125,30 @@ describe("roundCardSections", () => {
     ]);
     expect(s.twoLeg).toBe(false);
     expect(s.rest).toHaveLength(1);
+  });
+});
+
+describe("sectionTieNote", () => {
+  it("整轮卡次回合段未开赛不重复首回合比分", () => {
+    expect(
+      sectionTieNote("full", 2, "pending", [leg(1, 2, 1), leg(2, null, null, { status: "pending" })]),
+    ).toBeNull();
+  });
+
+  it("仅次回合卡未开赛仍印首回合", () => {
+    expect(
+      sectionTieNote("second", 2, "pending", [leg(1, 2, 1), leg(2, null, null, { status: "pending" })]),
+    ).toBe("首回合 1:2");
+  });
+
+  it("整轮卡次回合段赛中也印总比分", () => {
+    expect(sectionTieNote("full", 2, "live", [leg(1, 2, 1), leg(2, 0, 3, { status: "live" })])).toBe(
+      "总比分 1:5",
+    );
+  });
+
+  it("首回合段与无回合行不出副注", () => {
+    expect(sectionTieNote("full", 1, "pending", [leg(1, 2, 1), leg(2, 0, 3)])).toBeNull();
+    expect(sectionTieNote("full", null, "finished", [leg(1, 2, 1), leg(2, 0, 3)])).toBeNull();
   });
 });

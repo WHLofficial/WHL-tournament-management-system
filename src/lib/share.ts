@@ -191,6 +191,21 @@ export function tieSubNote(legs: ShareMatch[]): string | null {
   return `首回合 ${leg1.scoreAway}:${leg1.scoreHome}`;
 }
 
+/**
+ * 轮次卡某一段的副注。整轮模式的首回合段就在上一段，次回合段未开赛时不再重复首回合比分；
+ * 仅次回合卡没有上一段，仍按 tieSubNote 露首回合。
+ */
+export function sectionTieNote(
+  mode: "full" | "first" | "second",
+  leg: number | null,
+  status: ShareMatch["status"],
+  legs: ShareMatch[],
+): string | null {
+  if (leg !== 2) return null;
+  if (mode === "full" && status === "pending") return null;
+  return tieSubNote(legs);
+}
+
 // 对阵行事件摘要 token：⚽进球（点球不特殊标注，乌龙归受益侧标 OG）+ 🟥红牌（含两黄变一红）。
 // 同一人多球聚合 ×n。返回主/客两侧的按人 token，供贪心换行（放不下才按人断行）。
 function eventSummaryTokens(m: ShareMatch): { home: string[]; away: string[] } {
@@ -1033,7 +1048,8 @@ export async function drawRoundCard(canvas: HTMLCanvasElement, data: RoundCardDa
       const sums = matchSummaryLines(ctx, m);
       let tieNote: string | undefined;
       if (sec.label === "次回合" && m.slot != null) {
-        tieNote = tieSubNote(legsBySlot.get(m.slot) ?? []) ?? undefined;
+        tieNote =
+          sectionTieNote(mode, m.leg ?? null, m.status, legsBySlot.get(m.slot) ?? []) ?? undefined;
       }
       return { m, sums, tieNote, advance: matchLineAdvance(sums) + (tieNote ? 23 : 0) };
     }),
