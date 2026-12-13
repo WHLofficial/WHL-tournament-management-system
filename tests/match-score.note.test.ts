@@ -42,6 +42,13 @@ describe("secondLegNote", () => {
     ).toBe("总比分 1:5");
   });
 
+  it("资格赛多树同 slot：只认同树的首回合", () => {
+    const tree1 = m({ id: 21, treeNo: 1, slot: 1, leg: 1, scoreHome: 2, scoreAway: 1, status: "finished" });
+    const tree2 = m({ id: 22, treeNo: 2, slot: 1, leg: 1, scoreHome: 0, scoreAway: 0, status: "finished" });
+    const leg2 = m({ id: 23, treeNo: 2, slot: 1, leg: 2, scoreHome: 1, scoreAway: 0, status: "live" });
+    expect(secondLegNote(leg2, [tree1, tree2])).toBe("总比分 1:0");
+  });
+
   it("首回合行、缺首回合、轮空：不出副注", () => {
     expect(secondLegNote(leg1, [leg1])).toBeNull();
     expect(secondLegNote(m({ id: 12, slot: 1, leg: 2 }), [])).toBeNull();

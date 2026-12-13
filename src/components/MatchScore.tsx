@@ -1,11 +1,15 @@
 import type { MatchDTO } from "../../shared/types";
 import { BYE_NOTE } from "../../shared/matchNotes";
 
+// 同 slot 的两回合只认同一个 stage/tree：资格赛多棵树各自从 slot 1 排起，否则会串场
+const sameTie = (a: MatchDTO, b: MatchDTO) =>
+  a.stageId === b.stageId && (a.treeNo ?? null) === (b.treeNo ?? null) && a.slot === b.slot;
+
 // 双回合总比分：同 slot 另一 leg 也完赛后，以本行主队视角返回 [aggHome, aggAway]
 export function computeAgg(m: MatchDTO, roundList: MatchDTO[]): [number, number] | null {
   if (m.leg == null || m.note === BYE_NOTE) return null;
   const sib = roundList.find(
-    (x) => x.id !== m.id && x.slot === m.slot && x.leg != null && x.note !== BYE_NOTE,
+    (x) => x.id !== m.id && sameTie(x, m) && x.leg != null && x.note !== BYE_NOTE,
   );
   if (!sib) return null;
   const leg1 = m.leg === 1 ? m : sib;
@@ -28,7 +32,7 @@ export function computeAgg(m: MatchDTO, roundList: MatchDTO[]): [number, number]
 export function secondLegNote(m: MatchDTO, roundList: MatchDTO[]): string | null {
   if (m.leg !== 2 || m.note === BYE_NOTE) return null;
   const leg1 = roundList.find(
-    (x) => x.id !== m.id && x.slot === m.slot && x.leg === 1 && x.note !== BYE_NOTE,
+    (x) => x.id !== m.id && sameTie(x, m) && x.leg === 1 && x.note !== BYE_NOTE,
   );
   if (!leg1 || leg1.scoreHome == null || leg1.scoreAway == null) return null;
   if (m.status === "pending" || m.scoreHome == null || m.scoreAway == null) {
