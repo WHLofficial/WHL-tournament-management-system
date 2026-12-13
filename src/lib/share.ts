@@ -112,6 +112,7 @@ export function tieScoreLabel(legs: ShareMatch[], perspective: 1 | 2 = 1): strin
     `次回合 ${scoreText(leg2.scoreHome, leg2.scoreAway)}`,
   ];
   if (
+    leg2.status !== "pending" &&
     leg1.scoreHome != null &&
     leg1.scoreAway != null &&
     leg2.scoreHome != null &&
@@ -175,13 +176,17 @@ export function tieAggregate(legs: ShareMatch[]): { home: number; away: number }
   };
 }
 
-/** 次回合行副注：已开打给总比分，未开赛给首回合（均为次回合主队视角）。 */
-export function secondLegNote(legs: ShareMatch[]): string | null {
+/**
+ * 轮次卡「次回合」段的副注（同 slot 的两回合为一组）。
+ * 已开打给总比分，未开赛给首回合（均为次回合主队视角）；已开打却缺比分时不退回「首回合」。
+ */
+export function tieSubNote(legs: ShareMatch[]): string | null {
   const leg1 = legs.find((l) => l.leg === 1);
   const leg2 = legs.find((l) => l.leg === 2);
   if (!leg1 || !leg2) return null;
   const agg = tieAggregate(legs);
   if (agg) return `总比分 ${agg.home}:${agg.away}`;
+  if (leg2.status !== "pending") return null;
   if (leg1.scoreHome == null || leg1.scoreAway == null) return null;
   return `首回合 ${leg1.scoreAway}:${leg1.scoreHome}`;
 }
@@ -1028,7 +1033,7 @@ export async function drawRoundCard(canvas: HTMLCanvasElement, data: RoundCardDa
       const sums = matchSummaryLines(ctx, m);
       let tieNote: string | undefined;
       if (sec.label === "次回合" && m.slot != null) {
-        tieNote = secondLegNote(legsBySlot.get(m.slot) ?? []) ?? undefined;
+        tieNote = tieSubNote(legsBySlot.get(m.slot) ?? []) ?? undefined;
       }
       return { m, sums, tieNote, advance: matchLineAdvance(sums) + (tieNote ? 23 : 0) };
     }),

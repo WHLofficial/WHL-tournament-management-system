@@ -49,6 +49,11 @@ describe("secondLegNote", () => {
     expect(secondLegNote(leg2, [tree1, tree2])).toBe("总比分 1:0");
   });
 
+  it("已开打但比分缺失：不出副注（不退回「首回合」）", () => {
+    expect(secondLegNote(m({ id: 12, slot: 1, leg: 2, status: "live" }), [leg1])).toBeNull();
+    expect(secondLegNote(m({ id: 13, slot: 1, leg: 2, status: "finished" }), [leg1])).toBeNull();
+  });
+
   it("首回合行、缺首回合、轮空：不出副注", () => {
     expect(secondLegNote(leg1, [leg1])).toBeNull();
     expect(secondLegNote(m({ id: 12, slot: 1, leg: 2 }), [])).toBeNull();

@@ -35,9 +35,9 @@ export function secondLegNote(m: MatchDTO, roundList: MatchDTO[]): string | null
     (x) => x.id !== m.id && sameTie(x, m) && x.leg === 1 && x.note !== BYE_NOTE,
   );
   if (!leg1 || leg1.scoreHome == null || leg1.scoreAway == null) return null;
-  if (m.status === "pending" || m.scoreHome == null || m.scoreAway == null) {
-    return `首回合 ${leg1.scoreAway}:${leg1.scoreHome}`;
-  }
+  if (m.status === "pending") return `首回合 ${leg1.scoreAway}:${leg1.scoreHome}`;
+  // 已开打却没有比分是数据缺口的异常态，宁可不出副注，也不要拿「首回合」冒充当前进度
+  if (m.scoreHome == null || m.scoreAway == null) return null;
   return `总比分 ${m.scoreHome + leg1.scoreAway}:${m.scoreAway + leg1.scoreHome}`;
 }
 

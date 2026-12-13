@@ -682,7 +682,8 @@ export function RoundMatches({
             key={m.id}
             tid={tid}
             match={m}
-            tie={secondLegNote(m, rows)}
+            // 平铺分支没有分块配对（单回合轮次或非淘汰阶段），不显示次回合副注
+            tie={null}
             advanced={adv != null && m.winnerEntryId === adv}
           />
         ))}

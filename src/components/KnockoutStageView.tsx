@@ -104,8 +104,8 @@ export function pendingSeatLabel(
 
 /**
  * 比分文案：两回合制「首回合 x:y · 次回合 y:x · 总比分 A:B」。
- * 本表的行主客取首回合（`legs[0]`，首轮还是可改位的草稿落位），文案必须与行同向：
- * 首回合照首回合主客、总比分按首回合主队视角，读者才能左右对照列。
+ * 本表的行主客取首回合（`legs[0]`，首轮还是可改位的草稿落位），文案全部与行同向：
+ * 首回合、次回合（客队主场）都翻到行主客顺序，总比分按首回合主队视角，读者才能左右对照列并直接相加。
  */
 export function slotScoreLabel(legs: MatchDTO[]): string {
   const leg1 = legs.find((l) => l.leg === 1) ?? legs[0];
@@ -122,7 +122,7 @@ export function slotScoreLabel(legs: MatchDTO[]): string {
   if (leg1.scoreHome != null || leg1.scoreAway != null)
     parts.push(`首回合 ${dash(leg1.scoreHome)}:${dash(leg1.scoreAway)}`);
   if (two.scoreHome != null || two.scoreAway != null)
-    parts.push(`次回合 ${dash(two.scoreHome)}:${dash(two.scoreAway)}`);
+    parts.push(`次回合 ${dash(two.scoreAway)}:${dash(two.scoreHome)}`);
   let pen = "";
   if (two.penHome != null && two.penAway != null) pen = ` · 点球 ${two.penAway}:${two.penHome}`;
   else if (leg1.penHome != null && leg1.penAway != null)
