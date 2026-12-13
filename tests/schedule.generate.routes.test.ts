@@ -1592,13 +1592,13 @@ describe("recoverScheduleJobs（cron 判死，spec §6.5/§9.2）", () => {
     ]);
   });
 
-  it("整体吞异常：扫描失败不抛出（cron 无重试，一次抖动不炸调度）", async () => {
+  it("扫描失败抛出：交给 cron-task 把本次 job 记为 failed（不静默跳过超时任务）", async () => {
     const badDb = {
       prepare() {
         throw new Error("db down");
       },
     } as unknown as D1Database;
-    await expect(recoverScheduleJobs(bindingsOf(badDb))).resolves.toBeUndefined();
+    await expect(recoverScheduleJobs(bindingsOf(badDb))).rejects.toThrow("db down");
   });
 
   it("判死后同阶段可立即重新生成：走路由 POST 返回新 jobId", async () => {

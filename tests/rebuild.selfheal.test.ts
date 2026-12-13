@@ -375,7 +375,7 @@ describe("报分链：202 受理 + 后台阶段收敛", () => {
       autoFill: buildAutoFillPlan,
       logger: (m) => logs.push(m),
     });
-    expect(first).toEqual({ healed: 1, failed: 1 });
+    expect(first).toEqual({ healed: 1, failed: 1, attempted: 2, lastStageId: 999 });
     expect(logs[0]).toContain("[rebuild-heal] 阶段 70");
     // 失败的那条留着（attempts 累加），另一条已经销账——一个阶段补不动不该拖住别的欠账
     expect(pendingRows(sqlite)).toEqual([expect.objectContaining({ stage_id: 70, attempts: 1 })]);
@@ -383,7 +383,7 @@ describe("报分链：202 受理 + 后台阶段收敛", () => {
 
     // 下一轮 cron：补干净最后一条
     const second = await healPendingRebuilds(env, { autoFill: buildAutoFillPlan });
-    expect(second).toEqual({ healed: 1, failed: 0 });
+    expect(second).toEqual({ healed: 1, failed: 0, attempted: 1, lastStageId: 70 });
     expect(pendingRows(sqlite)).toEqual([]);
 
     // 扫描本身失败（表都读不到）也不抛：cron 没有重试，吞掉记日志
@@ -395,6 +395,8 @@ describe("报分链：202 受理 + 后台阶段收敛", () => {
     expect(await healPendingRebuilds(brokenEnv, { logger: (m) => logs2.push(m) })).toEqual({
       healed: 0,
       failed: 0,
+      attempted: 0,
+      lastStageId: null,
     });
     expect(logs2[0]).toContain("[rebuild-heal] 欠账扫描失败");
   });

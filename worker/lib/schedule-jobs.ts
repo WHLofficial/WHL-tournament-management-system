@@ -180,30 +180,40 @@ export async function latestScheduleJob(
 // cron 兜底（设计 §6.5）：pending/running 且 created_at < now-10min 的任务判死——
 // 标记 failed、error='任务超时，请重试'、finished_at=now。不自动重跑：避免与仍在运行的
 // Worker 竞争，用户再点一次生成即可创建新任务；「场次写入 + 完成标记」同批提交，
-// 超时任务不会留下半截状态。单行失败吞掉继续；整体异常也吞掉只记日志（cron 无重试，
-// 一次抖动不该把这次调度记成失败——与 healPendingRebuilds 等任务同口径）。
-export async function recoverScheduleJobs(env: Bindings): Promise<void> {
+// 超时任务不会留下半截状态。
+// 按 id 游标分片：只处理 afterId 之后的 limit 条，lastId 是本批最后一条「尝试过」的行
+// （失败也算）。单行 update 失败吞掉继续，坏行不能卡死整条链；扫描本身失败则抛出，
+// 交给 cron-task 把本次 job 记为 failed（而不是静默跳过全部超时任务）。
+/** 未传 limit 的历史调用一次扫一批；cron-task 每轮显式传 limit 分片。 */
+const RECOVER_SCAN_LIMIT = 100;
+
+export async function recoverScheduleJobs(
+  env: Bindings,
+  opts?: { afterId?: number; limit?: number }
+): Promise<{ attempted: number; lastId: number | null }> {
   const cutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-  try {
-    const stale = await env.DB.prepare(
-      "SELECT id FROM schedule_job WHERE status IN ('pending','running') AND created_at < ?"
-    )
-      .bind(cutoff)
-      .all<{ id: number }>();
-    for (const r of stale.results ?? []) {
-      try {
-        await env.DB
-          .prepare(
-            "UPDATE schedule_job SET status = 'failed', error = ?, finished_at = ? WHERE id = ? AND status IN ('pending','running')"
-          )
-          .bind("任务超时，请重试", new Date().toISOString(), r.id)
-          .run();
-      } catch (e) {
-        console.error(`[schedule-job] 任务 ${r.id} 超时标记失败：${errText(e)}`);
-      }
+  const result = { attempted: 0, lastId: null as number | null };
+  const stale = await env.DB.prepare(
+    `SELECT id FROM schedule_job
+     WHERE status IN ('pending','running') AND created_at < ? AND id > ?
+     ORDER BY id LIMIT ?`
+  )
+    .bind(cutoff, opts?.afterId ?? 0, opts?.limit ?? RECOVER_SCAN_LIMIT)
+    .all<{ id: number }>();
+  for (const r of stale.results ?? []) {
+    result.attempted++;
+    result.lastId = r.id;
+    try {
+      await env.DB
+        .prepare(
+          "UPDATE schedule_job SET status = 'failed', error = ?, finished_at = ? WHERE id = ? AND status IN ('pending','running')"
+        )
+        .bind("任务超时，请重试", new Date().toISOString(), r.id)
+        .run();
+    } catch (e) {
+      console.error(`[schedule-job] 任务 ${r.id} 超时标记失败：${errText(e)}`);
     }
-  } catch (e) {
-    console.error(`[schedule-job] 超时任务扫描失败：${errText(e)}`);
   }
+  return result;
 }
