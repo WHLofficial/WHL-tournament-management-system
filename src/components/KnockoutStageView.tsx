@@ -102,7 +102,7 @@ export function pendingSeatLabel(
   return `待定（${name}·场次 ${srcSlot} 胜者）`;
 }
 
-/** 比分文案：两回合制「首回合 x:y · 次回合 y:x · 总比分 A:B」（次回合按存储的主客直接展示） */
+/** 比分文案：两回合制「首回合 x:y · 次回合 y:x · 总比分 A:B」（统一按次回合主队视角） */
 export function slotScoreLabel(legs: MatchDTO[]): string {
   const leg1 = legs.find((l) => l.leg === 1) ?? legs[0];
   if (!leg1 || leg1.note === BYE_NOTE) return "—";
@@ -116,19 +116,20 @@ export function slotScoreLabel(legs: MatchDTO[]): string {
   }
   const parts: string[] = [];
   if (leg1.scoreHome != null || leg1.scoreAway != null)
-    parts.push(`首回合 ${dash(leg1.scoreHome)}:${dash(leg1.scoreAway)}`);
+    parts.push(`首回合 ${dash(leg1.scoreAway)}:${dash(leg1.scoreHome)}`);
   if (two.scoreHome != null || two.scoreAway != null)
     parts.push(`次回合 ${dash(two.scoreHome)}:${dash(two.scoreAway)}`);
   let pen = "";
-  if (leg1.penHome != null && leg1.penAway != null) pen = ` · 点球 ${leg1.penHome}:${leg1.penAway}`;
-  else if (two.penHome != null && two.penAway != null) pen = ` · 点球 ${two.penHome}:${two.penAway}`;
+  if (two.penHome != null && two.penAway != null) pen = ` · 点球 ${two.penHome}:${two.penAway}`;
+  else if (leg1.penHome != null && leg1.penAway != null)
+    pen = ` · 点球 ${leg1.penAway}:${leg1.penHome}`;
   if (
     leg1.scoreHome != null &&
     leg1.scoreAway != null &&
     two.scoreHome != null &&
     two.scoreAway != null
   ) {
-    parts.push(`总比分 ${leg1.scoreHome + two.scoreAway}:${leg1.scoreAway + two.scoreHome}`);
+    parts.push(`总比分 ${two.scoreHome + leg1.scoreAway}:${two.scoreAway + leg1.scoreHome}`);
   }
   return parts.length === 0 ? "—" : parts.join(" · ") + pen;
 }

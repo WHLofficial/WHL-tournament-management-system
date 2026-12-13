@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import type { ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import KnockoutStageView from "../src/components/KnockoutStageView";
+import KnockoutStageView, { slotScoreLabel } from "../src/components/KnockoutStageView";
 import ScheduleTab from "../src/pages/ScheduleTab";
 import type {
   EntryDTO,
@@ -248,6 +248,32 @@ afterEach(() => {
   window.sessionStorage.clear();
 });
 
+describe("slotScoreLabel 视角", () => {
+  it("两回合完赛：首回合对调、总比分按次回合主队视角", () => {
+    const legs = [
+      match({ id: 1, leg: 1, scoreHome: 2, scoreAway: 1, status: "finished" }),
+      match({ id: 2, leg: 2, scoreHome: 1, scoreAway: 1, status: "finished" }),
+    ];
+    expect(slotScoreLabel(legs)).toBe("首回合 1:2 · 次回合 1:1 · 总比分 2:3");
+  });
+
+  it("次回合进行中：带实时总比分", () => {
+    const legs = [
+      match({ id: 1, leg: 1, scoreHome: 2, scoreAway: 0, status: "finished" }),
+      match({ id: 2, leg: 2, scoreHome: 1, scoreAway: 0, status: "live" }),
+    ];
+    expect(slotScoreLabel(legs)).toBe("首回合 0:2 · 次回合 1:0 · 总比分 1:2");
+  });
+
+  it("次回合未开赛：只出首回合（对调后）", () => {
+    const legs = [
+      match({ id: 1, leg: 1, scoreHome: 2, scoreAway: 1, status: "finished" }),
+      match({ id: 2, leg: 2 }),
+    ];
+    expect(slotScoreLabel(legs)).toBe("首回合 1:2");
+  });
+});
+
 describe("KnockoutStageView 分层列表", () => {
   it("按第 1 轮 → 半决赛 → 决赛 → 季军赛分层渲染，两回合比分汇总", () => {
     renderKo([
@@ -263,7 +289,7 @@ describe("KnockoutStageView 分层列表", () => {
     ]);
 
     expect(roundTitles()).toEqual(["1/4 决赛", "半决赛", "决赛", "季军赛"]);
-    expect(text()).toContain("首回合 2:1 · 次回合 1:1 · 总比分 3:2");
+    expect(text()).toContain("首回合 1:2 · 次回合 1:1 · 总比分 2:3");
     expect(text()).toContain("待定（第 1 轮·场次 1 胜者）");
     expect(text()).toContain("待定（第 1 轮·场次 2 胜者）");
     expect(text()).toContain("待定（半决赛·场次 1 胜者）");
