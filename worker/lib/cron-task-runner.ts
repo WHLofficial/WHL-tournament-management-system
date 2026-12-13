@@ -5,20 +5,36 @@
  * 而不是把半截写入当成功。freeze 的 finally（§13.6 legacy 闸门 + 伤停 sweep 入队）刻意
  * 绕开预算、直接用原始 env.DB：它是「冻结失败也要跑」的收尾，不能因预算耗尽而一起丢掉。
  *
- * roster/history/heal/recover 在后续任务接入；在那之前坏载荷之外的合法载荷一律抛错，
- * 让该行 failed 而不是静默跳过（parseCronTask 已经保证坏载荷在入口就抛）。
+ * roster/history/heal/recover 是「分片 + 游标」的链：每个 job 只跑一片，跑满就用
+ * lastId/lastStageId 入队下一片；partial 批（deadline 截断、人数不够）停在原地等下一小时，
+ * 绝不能跳过没执行的人。后继 payload 一律走 buildCronTaskPayload，键序固定，pending 去重
+ * 才不会被两种写法排成两行。
  */
 import type { Bindings } from "../env";
-import { parseCronTask } from "./cron-tasks";
+import { buildCronTaskPayload, parseCronTask } from "./cron-tasks";
+import type { CronTask } from "./cron-tasks";
 import { budgetedD1 } from "./db-budget";
 import { freezeClosedSeasonInjuries } from "./injuryLifecycle";
 import { enqueueReadModelRebuildSafe } from "./read-model";
 import { enqueueInjuryRecalcScan } from "./injury-recalc";
 import { syncClubSeasonFromApi } from "./seasonSync";
 import { runAccountMirror } from "./accountMirror";
+import { enqueueBackgroundJob } from "./background-jobs";
+import { runRosterSync } from "./clubRoster";
+import { runHistoryBackfill } from "./playerHistory";
+import { healPendingRebuilds } from "./rebuild-guard";
+import { recoverScheduleJobs } from "./schedule-jobs";
+// 下一阶段首轮生成器住在 routes，heal 以参数注入（同 rebuild-guard 的依赖方向）。
+import { buildAutoFillPlan } from "../routes/admin/schedule";
 
 const ACTIVE_READ_MODEL = "rebuild=active&kinds=standings,toplists,stats";
 const TOPLISTS_READ_MODEL = "rebuild=active&kinds=toplists";
+/** cron-tasks 的 HISTORY_CHUNKS=5，chunk 0..4；最后一片跑完不再续跑。 */
+const LAST_HISTORY_CHUNK = 4;
+
+type HistoryTask = Extract<CronTask, { task: "history" }>;
+type HealTask = Extract<CronTask, { task: "heal" }>;
+type RecoverTask = Extract<CronTask, { task: "recover" }>;
 
 export async function runCronTaskJob(env: Bindings, payload: string): Promise<void> {
   const task = parseCronTask(payload);
@@ -30,10 +46,13 @@ export async function runCronTaskJob(env: Bindings, payload: string): Promise<vo
     case "account":
       return runAccount(env);
     case "roster":
+      return runRoster(env);
     case "history":
+      return runHistory(env, task);
     case "heal":
+      return runHeal(env, task);
     case "recover":
-      throw new Error(`cron task not implemented yet: ${task.task}`);
+      return runRecover(env, task);
   }
 }
 
@@ -107,5 +126,74 @@ async function runSeason(env: Bindings): Promise<void> {
 async function runAccount(env: Bindings): Promise<void> {
   const budget = budgetedD1(env.DB, 10);
   await runAccountMirror({ ...env, DB: budget.db });
+  budget.assert();
+}
+
+async function runRoster(env: Bindings): Promise<void> {
+  // 未配置俱乐部基址 = 整体跳过，连预算代理都不用建。
+  if (!(env.CLUB_API_BASE ?? "").trim()) return;
+  const budget = budgetedD1(env.DB, 28);
+  const sync = await runRosterSync({ ...env, DB: budget.db });
+  // 失败的那一轮库可能只写了一半：不开 history 链，也不按半截状态重建读模型。
+  if (!sync.ok) throw new Error("roster sync failed");
+  // 伤停归属跟随与 players 分片扫描在 runRosterSync 内部（afterRosterSyncScan），这里不重复入队。
+  await enqueueReadModelRebuildSafe({ ...env, DB: budget.db }, TOPLISTS_READ_MODEL);
+  await enqueueBackgroundJob(
+    budget.db,
+    "cron-task",
+    buildCronTaskPayload({ task: "history", afterId: 0, chunk: 0 })
+  );
+  budget.assert();
+}
+
+async function runHistory(env: Bindings, task: HistoryTask): Promise<void> {
+  const budget = budgetedD1(env.DB, 28);
+  const r = await runHistoryBackfill(
+    { ...env, DB: budget.db },
+    { afterId: task.afterId, limit: 8, deadlineMs: 20_000 }
+  );
+  // 只有整批 8 人都被尝试过才推进游标：deadline 截断（lastId=null）或人数不够都停在原地，
+  // 下一小时从同一游标重来，绝不跳过没执行的人。失败的人也算尝试过，不会让链卡在同一人上。
+  if (r.attempted === 8 && r.lastId !== null && task.chunk < LAST_HISTORY_CHUNK) {
+    await enqueueBackgroundJob(
+      budget.db,
+      "cron-task",
+      buildCronTaskPayload({ task: "history", afterId: r.lastId, chunk: task.chunk + 1 })
+    );
+  }
+  budget.assert();
+}
+
+async function runHeal(env: Bindings, task: HealTask): Promise<void> {
+  const budget = budgetedD1(env.DB, 20);
+  const r = await healPendingRebuilds(
+    { ...env, DB: budget.db },
+    { afterStageId: task.afterStageId, limit: 1, autoFill: buildAutoFillPlan }
+  );
+  // 单行失败也算尝试过（lastStageId 已推进），坏行不会卡死整条链；空批才停。
+  if (r.attempted === 1 && r.lastStageId !== null) {
+    await enqueueBackgroundJob(
+      budget.db,
+      "cron-task",
+      buildCronTaskPayload({ task: "heal", afterStageId: r.lastStageId })
+    );
+  }
+  budget.assert();
+}
+
+async function runRecover(env: Bindings, task: RecoverTask): Promise<void> {
+  const budget = budgetedD1(env.DB, 10);
+  const r = await recoverScheduleJobs(
+    { ...env, DB: budget.db },
+    { afterId: task.afterId, limit: 3 }
+  );
+  // 不满 3 条说明已扫描到底；lastId 是本批最后一条尝试过的行，单行失败不卡链。
+  if (r.attempted === 3 && r.lastId !== null) {
+    await enqueueBackgroundJob(
+      budget.db,
+      "cron-task",
+      buildCronTaskPayload({ task: "recover", afterId: r.lastId })
+    );
+  }
   budget.assert();
 }
