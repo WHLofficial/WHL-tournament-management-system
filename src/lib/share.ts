@@ -730,11 +730,11 @@ async function drawMatchLine(
     ctx.fillStyle = ink(0.6);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(m.kickoff, cx, subY);
+    ctx.fillText(m.kickoff, cx, subY + (tieNote ? 23 : 0));
   }
   const hasPen = m.status === "finished" && (m.penHome != null || m.penAway != null);
-  if (tieNote && m.status === "finished") {
-    // 次回合比分下方的总比分（次回合主队视角）；点球有值再下移一行
+  if (tieNote) {
+    // 次回合副注：未开赛为首回合比分，已开打为总比分；点球有值再下移一行
     font(ctx, 600, 20);
     ctx.fillStyle = ink(0.65);
     ctx.textAlign = "center";
@@ -757,7 +757,7 @@ async function drawMatchLine(
     font(ctx, 400, 23);
     ctx.fillStyle = ink(0.72);
     ctx.textBaseline = "middle";
-    const sumY = subY + (tieNote && m.status === "finished" ? 23 : 0);
+    const sumY = subY + (tieNote ? 23 : 0);
     if (lines.home.length > 0) {
       ctx.textAlign = "right";
       lines.home.forEach((ln, li) => ctx.fillText(ln, anchorH, sumY + li * SUM_LINE_H));
@@ -834,7 +834,7 @@ export async function drawMatchCard(canvas: HTMLCanvasElement, data: MatchCardDa
   const m = data.match;
   const cs0 = headerMetrics(ctx, data.tournamentName, data.subtitle);
   const cy = cs0 + 120; // 大比分行中轴
-  const tie = data.tieLegs && data.tieLegs.length >= 2 ? tieScoreLabel(data.tieLegs) : null;
+  const tie = data.tieLegs && data.tieLegs.length >= 2 ? tieScoreLabel(data.tieLegs, m.leg === 2 ? 2 : 1) : null;
   const showPen = (m.penHome != null || m.penAway != null) && !tie;
   const hasSub = m.status === "live" || showPen || (m.status === "pending" && !tie);
   const rowsStart = cy + (tie && hasSub ? 170 : 140); // 事件链条起始
@@ -1028,8 +1028,7 @@ export async function drawRoundCard(canvas: HTMLCanvasElement, data: RoundCardDa
       const sums = matchSummaryLines(ctx, m);
       let tieNote: string | undefined;
       if (sec.label === "次回合" && m.slot != null) {
-        const agg = tieAggregate(legsBySlot.get(m.slot) ?? []);
-        if (agg) tieNote = `总比分 ${agg.home}:${agg.away}`;
+        tieNote = secondLegNote(legsBySlot.get(m.slot) ?? []) ?? undefined;
       }
       return { m, sums, tieNote, advance: matchLineAdvance(sums) + (tieNote ? 23 : 0) };
     }),
