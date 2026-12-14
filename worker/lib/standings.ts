@@ -549,7 +549,19 @@ export async function buildAdvanceStmts(
           : r.away_entry_id ?? undefined;
       return undefined;
     }
-    // legs=2：总比分（leg2 主客互换），平 → leg2 点球
+    // legs=2：两 leg 都必须完赛才判总比分。leg2 还 pending/live 时，aggTwoLegs 会把
+    // 未打的一方按 0 球兜底，等于「首回合一结束就晋级」并把下一轮预填成错误对阵
+    // （线上冠军杯事故；口径同 qualifierBracket.slotWinner）。
+    const leg1 = rows.find((r) => r.leg !== 2) ?? rows[0];
+    const leg2 = rows.find((r) => r.leg === 2) ?? rows[1];
+    if (
+      !leg1 ||
+      !leg2 ||
+      leg1 === leg2 ||
+      leg1.status !== "finished" ||
+      leg2.status !== "finished"
+    )
+      return undefined;
     const agg = aggTwoLegs(rows);
     if (!agg) return undefined;
     if (agg.a !== agg.b)
