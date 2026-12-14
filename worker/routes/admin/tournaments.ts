@@ -63,6 +63,7 @@ import { buildSnapshot, countUnsyncedPlayers } from "../../lib/tournamentSnapsho
 import { requireSuperadmin } from "../../middleware/auth";
 import { describeAutofill } from "./schedule";
 import { listStageEntries, stageRosterState } from "../../lib/stageEntry";
+import { loadStageRoundDisplay } from "../../lib/stageRoundDisplay";
 
 type Status = TournamentDTO["status"];
 const ALLOWED: Record<Status, Status[]> = {
@@ -312,6 +313,13 @@ app.get("/:id", async (c) => {
     }),
   );
 
+  // 轮次映射随详情带回：赛程/比赛列表的「第 N 轮」要和排期页同口径。
+  // 与名册同策略：映射查失败只丢映射，前端回落阶段内轮次，不让详情接口报错。
+  const roundDisplay = await loadStageRoundDisplay(c.env.DB, id).catch((e: unknown) => {
+    console.error("stage round display failed", id, e);
+    return new Map<number, { round: number; displayRound: number | null }[]>();
+  });
+
   const detail = {
     tournament: {
       id: t.id,
@@ -332,6 +340,7 @@ app.get("/:id", async (c) => {
       autofillHint: hints.get(s.id) ?? null,
       entries: rosters.get(s.id)?.entries,
       rosterState: rosters.get(s.id)?.rosterState,
+      roundDisplay: roundDisplay.get(s.id) ?? [],
     })),
     groups: groups.results.map((g) => ({
       id: g.id,
