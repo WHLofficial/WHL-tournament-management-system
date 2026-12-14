@@ -32,7 +32,8 @@ export function useTabParam<T extends string>({
     const next = new URLSearchParams(searchParams);
     next.set(param, tab);
     setSearchParams(next, { replace: true });
-    // tabs 不进依赖：它只影响 raw===tab 的判定结果，判定变化会经由 tab/searchParams 触发。
+    // tabs 与 raw 都不进依赖：两者都只是 searchParams+param 的派生值（纯函数），
+    // 判定结果变化必然经由 tab/searchParams 体现，放进来只会让调用方的新数组字面量反复触发。
   }, [ready, param, tab, searchParams, setSearchParams]);
 
   const setTab = useCallback(
