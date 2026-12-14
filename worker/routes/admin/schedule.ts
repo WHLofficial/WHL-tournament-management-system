@@ -63,6 +63,7 @@ import {
   type QualifierSlot,
 } from "../../lib/qualifierBracket";
 import type { QualifierShape } from "../../lib/qualifier";
+import { stageRosterSyncStmts } from "../../lib/stageRosterSync";
 
 const app = new Hono<AppEnv>();
 // 赛程编排 ≡ 旧 requireAdmin（tour.match.manage，行为等价）
@@ -1317,6 +1318,9 @@ async function applyBracketChange(
   if (stmts.length > 0) await env.DB.batch(stmts);
   const adv = await buildAdvanceStmts(env.DB, stageId);
   if (adv.length > 0) await env.DB.batch(adv);
+  // 名册跟随对阵（名册 P1）：淘汰赛落位后把 stage_entry 对齐到实际对阵
+  const roster = stageRosterSyncStmts(env.DB, stageId);
+  if (roster.length > 0) await env.DB.batch(roster);
   await enqueueInjuryScanAfterWrite(env, {
     scope: "stage",
     scopeKey: String(stageId),
