@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { readFileSync } from "node:fs";
 import { AdminInjuries } from "../src/pages/AdminInjuries";
 import type {
@@ -322,14 +323,49 @@ async function flush() {
   });
 }
 
-async function mountPage() {
+/**
+ * 把当前地址栏 search 渲染到 data-search，供 tab 与 URL 同步的用例断言。
+ * #back 用来验证「点击 tab 走 push」：replace 会让后退变成空操作。
+ */
+function LocationProbe() {
+  const loc = useLocation();
+  const navigate = useNavigate();
+  return (
+    <>
+      <span data-search={loc.search} />
+      <button id="back" onClick={() => navigate(-1)}>
+        后退
+      </button>
+    </>
+  );
+}
+
+function searchText(): string {
+  return host!.querySelector("[data-search]")?.getAttribute("data-search") ?? "";
+}
+
+async function mountPage(initialPath = "/admin/injuries") {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
-    root!.render(<AdminInjuries /> as ReactNode);
+    root!.render(
+      <MemoryRouter initialEntries={[initialPath]}>
+        <AdminInjuries />
+        <LocationProbe />
+      </MemoryRouter> as ReactNode,
+    );
   });
   await flush();
+}
+
+async function clickAndFlush(node: Element) {
+  click(node);
+  await flush();
+}
+
+async function goBack() {
+  await clickAndFlush($("#back"));
 }
 
 function $(selector: string): HTMLElement {
@@ -1318,5 +1354,55 @@ describe("管理端伤停页", () => {
     expect(css).toContain(".injury-cell-progress { grid-row: 3; grid-column: 1 / -1; }");
     expect(css).toContain(".injury-drawer { width: 100%; }");
     expect(css).toContain(".injury-foot-actions");
+  });
+});
+
+describe("伤停页 tab 与 URL 同步", () => {
+  it("打开 /admin/injuries 时把默认 tab=active 补进 URL", async () => {
+    await mountPage();
+    expect(searchText()).toBe("?tab=active");
+    expect($(".injury-tab.active").textContent).toBe("伤停中");
+  });
+
+  it("点击「全部」时把 tab=all 写进 URL", async () => {
+    await mountPage();
+    await clickAndFlush(buttonByText("全部"));
+    expect(searchText()).toBe("?tab=all");
+    expect($(".injury-tab.active").textContent).toBe("全部");
+    expect($$(".injury-table tbody tr")).toHaveLength(2);
+  });
+
+  it("直接打开 /admin/injuries?tab=healed 落在已伤愈筛选", async () => {
+    await mountPage("/admin/injuries?tab=healed");
+    expect(searchText()).toBe("?tab=healed");
+    expect($(".injury-tab.active").textContent).toBe("已伤愈");
+    const rows = $$(".injury-table tbody tr");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("周野");
+    expect(rows[0].classList.contains("injury-row-healed")).toBe(true);
+  });
+
+  it("点「重置」把筛选和 URL tab 一起恢复为 active", async () => {
+    await mountPage("/admin/injuries?tab=healed");
+    await clickAndFlush(buttonByText("重置"));
+    expect(searchText()).toBe("?tab=active");
+    expect($(".injury-tab.active").textContent).toBe("伤停中");
+  });
+
+  it("点 tab 走 push：默认补齐后点「全部」再后退回到 tab=active", async () => {
+    await mountPage();
+    expect(searchText()).toBe("?tab=active");
+    await clickAndFlush(buttonByText("全部"));
+    expect(searchText()).toBe("?tab=all");
+    await goBack();
+    // 点击若用 replace，后退是空操作：仍停在「全部」，两条断言都会挂
+    expect($(".injury-tab.active").textContent).toBe("伤停中");
+    expect(searchText()).toBe("?tab=active");
+  });
+
+  it("非法 tab 回退 active 并静默纠正 URL", async () => {
+    await mountPage("/admin/injuries?tab=bogus");
+    expect(searchText()).toBe("?tab=active");
+    expect($(".injury-tab.active").textContent).toBe("伤停中");
   });
 });
