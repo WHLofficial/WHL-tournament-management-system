@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 import PublicTournament, {
   RoundMatches,
   emptyElimStages,
@@ -72,10 +72,21 @@ async function flush() {
   });
 }
 
-/** 把当前地址栏 search 渲染到 data-search，供 tab 与 URL 同步的用例断言 */
+/**
+ * 把当前地址栏 search 渲染到 data-search，供 tab 与 URL 同步的用例断言。
+ * #back 用来验证「点击 tab 走 push」：replace 会让后退变成空操作。
+ */
 function LocationProbe() {
   const loc = useLocation();
-  return <span data-search={loc.search} />;
+  const navigate = useNavigate();
+  return (
+    <>
+      <span data-search={loc.search} />
+      <button id="back" onClick={() => navigate(-1)}>
+        后退
+      </button>
+    </>
+  );
 }
 
 function searchText(): string {
@@ -422,6 +433,30 @@ describe("公开赛程页整页", () => {
       if (path === "/api/public/tournaments/1/matches/summary") return { recent: [], upcoming: [] };
       if (path === "/api/public/tournaments/1/matches/rounds") return { stages: [] };
       if (path === "/api/public/tournaments/1/standings") return { standings: [], rankZones: null };
+      // 其余 tab（参赛球队/榜单/数据）直接落在对应 URL 时要能正常渲染：补齐这些 tab 的取数
+      if (path === "/api/public/tournaments/1/toplists")
+        return {
+          scorers: [],
+          assists: [],
+          cardsPlayers: [],
+          injuries: [],
+          teamGoals: [],
+          teamConceded: [],
+          cleanSheets: [],
+          cardsTeams: [],
+        };
+      if (path === "/api/public/tournaments/1/injuries") return { groups: [] };
+      if (path === "/api/public/tournaments/1/stats")
+        return {
+          progress: { total: 0, finished: 0, live: 0, pending: 0 },
+          goals: { total: 0, avg: 0, penScored: 0, penMissed: 0 },
+          cards: { yellows: 0, reds: 0 },
+          biggestMargin: null,
+          injuryMatch: null,
+          fun: { topTeam: null, bestDefense: null, maxMatchGoals: null, ownGoals: 0 },
+          topMatches: [],
+          roundTrend: [],
+        };
       throw new Error(`unexpected api path: ${path}`);
     });
   }
@@ -455,6 +490,23 @@ describe("公开赛程页整页", () => {
     await flush();
   }
 
+  async function goBack() {
+    const btn = host!.querySelector<HTMLButtonElement>("#back");
+    expect(btn).toBeTruthy();
+    await act(async () => {
+      btn!.click();
+    });
+    await flush();
+  }
+
+  const TAB_LABEL: Record<string, string> = {
+    schedule: "赛程",
+    standings: "积分榜",
+    teams: "参赛球队",
+    toplists: "榜单",
+    stats: "数据",
+  };
+
   it("打开 /t/1 时把默认 tab=schedule 补进 URL", async () => {
     mockApi();
     mountPage();
@@ -471,6 +523,31 @@ describe("公开赛程页整页", () => {
     expect(searchText()).toContain("tab=standings");
   });
 
+  it("点 tab 走 push：后退可回到上一个 tab", async () => {
+    mockApi();
+    mountPage();
+    await flush();
+    // 默认补齐走 replace，历史里只有 /t/1?tab=schedule 这一条
+    expect(searchText()).toBe("?tab=schedule");
+    await clickTab("积分榜");
+    expect(searchText()).toBe("?tab=standings");
+    await goBack();
+    // 点击若用 replace，后退是空操作：仍停在积分榜，两条断言都会挂
+    expect(host!.querySelector(".tab-active")?.textContent).toBe("赛程");
+    expect(searchText()).toBe("?tab=schedule");
+  });
+
+  it.each(["teams", "toplists", "stats"] as const)(
+    "带 ?tab=%s 打开直接落在该 tab，search 不被改写",
+    async (key) => {
+      mockApi();
+      mountPage(`/t/1?tab=${key}`);
+      await flush();
+      expect(host!.querySelector(".tab-active")?.textContent).toBe(TAB_LABEL[key]);
+      expect(searchText()).toBe(`?tab=${key}`);
+    },
+  );
+
   it("带 ?tab=standings 打开直接落在积分榜，search 保持不变", async () => {
     mockApi();
     mountPage("/t/1?tab=standings");
@@ -486,6 +563,16 @@ describe("公开赛程页整页", () => {
     await flush();
     const sp = new URLSearchParams(searchText());
     expect(sp.get("tab")).toBe("schedule");
+    expect(sp.get("foo")).toBe("1");
+  });
+
+  it("点 tab 时保留未知参数（分享链接的 utm 等）", async () => {
+    mockApi();
+    mountPage("/t/1?foo=1");
+    await flush();
+    await clickTab("积分榜");
+    const sp = new URLSearchParams(searchText());
+    expect(sp.get("tab")).toBe("standings");
     expect(sp.get("foo")).toBe("1");
   });
 
