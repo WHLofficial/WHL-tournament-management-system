@@ -189,6 +189,8 @@ export default function PublicMatchDetail() {
     };
   }, [m?.status, m?.note, matchId]);
 
+  const tieNote = m?.leg === 2 ? secondLegNote(m, legs) : null;
+
   return (
     <main className="container">
       <p className="muted">
@@ -258,7 +260,7 @@ export default function PublicMatchDetail() {
                   "待定"
                 )}
               </span>
-              <MatchScore m={m} tie={m.leg === 2 ? secondLegNote(m, legs) : null} />
+              <MatchScore m={m} />
               <span className={`md-team md-away${m.winnerEntryId === m.awayEntryId ? " md-win" : ""}`}>
                 {m.awayTeamName ? (
                   <>
@@ -273,6 +275,7 @@ export default function PublicMatchDetail() {
               {m.walkoverSide && <span className="m-badge ms-wo">弃权</span>}
               {m.rescored && <span className="m-badge ms-rescored">比分经改判</span>}
             </div>
+            {tieNote && <p className="mr-tie-line md-tie-line">{tieNote}</p>}
             {m.walkoverSide && m.note && m.note !== BYE_NOTE && (
               <p className="muted md-wo-note">{m.note}</p>
             )}

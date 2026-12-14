@@ -753,7 +753,7 @@ function MatchRow({
             "待定"
           )}
         </span>
-        <MatchScore m={m} tie={tie} />
+        <MatchScore m={m} />
         <span className={`mr-team mr-away${m.winnerEntryId === m.awayEntryId ? " mr-win" : ""}`}>
           {m.awayTeamName ? (
             <>
@@ -787,6 +787,11 @@ function MatchRow({
           )}
         </span>
       </div>
+      {tie && (
+        <div className="mr-meta">
+          <p className="mr-tie-line">{tie}</p>
+        </div>
+      )}
       {!bye && panelOpen && m.homeEntryId !== null && m.awayEntryId !== null && (
         <MatchPanel
           match={m}

@@ -362,6 +362,8 @@ describe("RoundMatches（赛程行渲染）", () => {
     const row = blocks()[1].rows[0];
     expect(row.textContent).toContain("首回合 1:2");
     expect(row.textContent).not.toContain("总比分");
+    expect(row.querySelector(".mr-scorebox")?.textContent).not.toContain("首回合");
+    expect(row.querySelector(".mr-meta .mr-tie-line")?.textContent).toContain("首回合 1:2");
   });
 
   it("次回合进行中：副行显示实时总比分", () => {
@@ -372,6 +374,8 @@ describe("RoundMatches（赛程行渲染）", () => {
     const row = blocks()[1].rows[0];
     expect(row.textContent).toContain("总比分 2:2");
     expect(row.textContent).not.toContain("首回合");
+    expect(row.querySelector(".mr-scorebox")?.textContent).not.toContain("总比分");
+    expect(row.querySelector(".mr-meta .mr-tie-line")?.textContent).toContain("总比分 2:2");
   });
 
   it("占位缺省/空白回退「待定」", () => {
