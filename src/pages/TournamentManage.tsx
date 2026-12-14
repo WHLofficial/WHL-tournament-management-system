@@ -10,6 +10,7 @@ import { StatsDashboard } from "../components/StatsDashboard";
 import { SubmitButton, useSubmit } from "../components/ui";
 import { useAuth } from "../auth";
 import { useTimeFmt } from "../lib/datetime";
+import { useTabParam } from "../lib/useTabParam";
 import { FORMAT_LABEL, NEXT_ACTIONS, STATUS_LABEL } from "../labels";
 import type {
   EntryDTO,
@@ -33,7 +34,19 @@ const TB_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "none", label: "不启用" },
 ];
 
-type Tab = "entries" | "schedule" | "kickoff" | "matches" | "standings" | "toplists" | "stats" | "settings";
+// 8 个管理 tab：顺序即导航栏顺序，数组也是 ?tab= 合法值的唯一来源
+const TAB_KEYS = [
+  "entries",
+  "schedule",
+  "kickoff",
+  "matches",
+  "standings",
+  "toplists",
+  "stats",
+  "settings",
+] as const;
+
+type Tab = (typeof TAB_KEYS)[number];
 
 // 积分榜体检（GET /:id/standings-health，v5.8.0）：
 //  - pending 是硬信号：某阶段的后续处理（榜重算/晋级填位/下一阶段生成）没跑完的欠账；
@@ -77,7 +90,14 @@ export function TournamentManage() {
   const navigate = useNavigate();
   const [detail, setDetail] = useState<TournamentDetailDTO | null>(null);
   const [missing, setMissing] = useState(false);
-  const [tab, setTab] = useState<Tab>("entries");
+  const [searchParams] = useSearchParams();
+  // 深链把段带进来（?segment=…）：有 segment 时默认落 kickoff（段只能看排期）
+  const segmentRaw = searchParams.get("segment");
+  // tab 以 URL 为唯一真源：默认 entries 也会补进 URL；未知参数（如分享链接的 utm）原样保留
+  const { tab, setTab } = useTabParam<Tab>({
+    tabs: TAB_KEYS,
+    fallback: segmentRaw != null ? "kickoff" : "entries",
+  });
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [health, setHealth] = useState<StandingsHealth | null>(null);
@@ -97,23 +117,19 @@ export function TournamentManage() {
   // 手动点回排期页也当作“重新进页”，不该继续沿用上一次的跨赛事段。
   // 赛季排期一级页（/admin/seasons/:id/schedule）的深链走查询参数：
   // ?tab=kickoff&segment=…&tname=… 时按参数重建 drill 并直接落到排期 tab。
-  const [searchParams] = useSearchParams();
   useEffect(() => {
-    const segment = searchParams.get("segment");
-    const tabParam = searchParams.get("tab");
-    if (segment != null) {
+    if (segmentRaw != null) {
       setDrill({
-        segmentId: Number(segment),
+        segmentId: Number(segmentRaw),
         tournamentId,
         tournamentName: searchParams.get("tname") ?? "",
       });
-      setTab("kickoff");
+      // segment 只属于 kickoff：带着它落在别的 tab 上就地纠正，不新增历史
+      if (tab !== "kickoff") setTab("kickoff", { replace: true });
       return;
     }
     setDrill(null);
-    // 没有段也可以深链到「开球时刻」tab（Season 页只传 tab=kickoff 时用）。
-    if (tabParam === "kickoff") setTab("kickoff");
-  }, [tournamentId, searchParams]);
+  }, [tournamentId, segmentRaw, searchParams.get("tname"), tab, setTab]);
 
   async function reload() {
     try {
@@ -281,8 +297,14 @@ export function TournamentManage() {
             onClick={() => {
               // Low-8：从赛季总览点“排期”是带 drill 的合法下钻；
               // 从别的 tab 点回来则是手动进页，清掉旧 drill，回到默认第一个窗口。
-              if (key !== "kickoff") setDrill(null);
-              setTab(key);
+              // segment/tname 只属于 kickoff 深链，切到别的 tab 时一并清掉；
+              // tab 点击走 push，后退能回到上一个 tab。
+              if (key !== "kickoff") {
+                setDrill(null);
+                setTab(key, { drop: ["segment", "tname"] });
+              } else {
+                setTab("kickoff");
+              }
             }}
           >
             {label}
