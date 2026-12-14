@@ -1,10 +1,12 @@
 // 淘汰赛手动落位 → 阶段名册（stage_entry）同步回归。
 // 名册读取层（管理端阶段卡片、公开端「参赛 N 队」）只认 stage_entry；
-// 落位只写 match，本文件钉「落位后名册按对阵补齐」这一段。
+// 落位只写 match，本文件钉「落位后名册按对阵收敛」这一段：
+// 补齐缺失行、删过期同步行、复活被撤回的行、非淘汰赛零写入，以及 bulk PUT 路径。
 // 结构规则本体在 worker/lib/manualBracket.ts，同步语句在 worker/lib/stageRosterSync.ts。
 import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
+import { stageRosterSyncStmts } from "../worker/lib/stageRosterSync";
 import { applyMigrations, createTestD1, createTestKV, sqlAll } from "./d1";
 
 const ISO = "2026-01-01T00:00:00Z";
@@ -75,6 +77,126 @@ describe("淘汰赛落位同步名册", () => {
     expect(rows).toEqual([
       { entry_id: 601, entry_source: "manual", seed: 0, status: "active" },
       { entry_id: 602, entry_source: "manual", seed: 0, status: "active" },
+    ]);
+  });
+
+  it("换人后旧队名册行消失、新队补上，总数不变", async () => {
+    const { env, sqlite } = freshEnv();
+    mkStage(sqlite, 70, "elim", 1, { legs: 2, third_place: false });
+    await addSlot(env, 70);
+    await addSlot(env, 70);
+    await place(env, 70, 1, 601, 602);
+    await place(env, 70, 2, 603, 604);
+    expect(await place(env, 70, 1, 601, 605)).toHaveProperty("status", 200);
+    const ids = sqlAll<{ entry_id: number }>(
+      sqlite,
+      "SELECT entry_id FROM stage_entry WHERE stage_id = 70 ORDER BY entry_id"
+    ).map((r) => r.entry_id);
+    expect(ids).toEqual([601, 603, 604, 605]);
+  });
+
+  it("清空场次后两支队的名册行都收回", async () => {
+    const { env, sqlite } = freshEnv();
+    mkStage(sqlite, 70, "elim", 1, { legs: 2, third_place: false });
+    await addSlot(env, 70);
+    await place(env, 70, 1, 601, 602);
+    expect(await place(env, 70, 1, null, null)).toHaveProperty("status", 200);
+    expect(sqlAll(sqlite, "SELECT 1 FROM stage_entry WHERE stage_id = 70")).toEqual([]);
+  });
+
+  it("非淘汰赛阶段不写也不删名册（kind 守卫）", async () => {
+    const { env, sqlite } = freshEnv();
+    mkStage(sqlite, 71, "round_robin", 2, { loops: 1 });
+    sqlite
+      .prepare(
+        "INSERT INTO match (stage_id, round, slot, home_entry_id, away_entry_id, status) VALUES (71, 1, 1, 601, 602, 'pending')"
+      )
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status) VALUES (60, 71, 601, 'range', 1, 'active')"
+      )
+      .run();
+    await (env.DB as D1Database).batch(stageRosterSyncStmts(env.DB as D1Database, 71));
+    const rows = sqlAll<{ entry_id: number; entry_source: string; seed: number; status: string }>(
+      sqlite,
+      "SELECT entry_id, entry_source, seed, status FROM stage_entry WHERE stage_id = 71 ORDER BY entry_id"
+    );
+    expect(rows).toEqual([{ entry_id: 601, entry_source: "range", seed: 1, status: "active" }]);
+  });
+
+  it("已有的 initial 名册行保留来源与种子", async () => {
+    const { env, sqlite } = freshEnv();
+    mkStage(sqlite, 70, "elim", 1, { legs: 2, third_place: false });
+    sqlite
+      .prepare(
+        "INSERT INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status) VALUES (60, 70, 601, 'initial', 5, 'active')"
+      )
+      .run();
+    await addSlot(env, 70);
+    expect(await place(env, 70, 1, 601, 602)).toHaveProperty("status", 200);
+    const rows = sqlAll<{ entry_id: number; entry_source: string; seed: number; status: string }>(
+      sqlite,
+      "SELECT entry_id, entry_source, seed, status FROM stage_entry WHERE stage_id = 70 ORDER BY entry_id"
+    );
+    expect(rows).toEqual([
+      { entry_id: 601, entry_source: "initial", seed: 5, status: "active" },
+      { entry_id: 602, entry_source: "manual", seed: 0, status: "active" },
+    ]);
+  });
+
+  it("重复落位幂等", async () => {
+    const { env, sqlite } = freshEnv();
+    mkStage(sqlite, 70, "elim", 1, { legs: 2, third_place: false });
+    await addSlot(env, 70);
+    await place(env, 70, 1, 601, 602);
+    expect(await place(env, 70, 1, 601, 602)).toHaveProperty("status", 200);
+    const rows = sqlAll<{ entry_id: number; entry_source: string; seed: number; status: string }>(
+      sqlite,
+      "SELECT entry_id, entry_source, seed, status FROM stage_entry WHERE stage_id = 70 ORDER BY entry_id"
+    );
+    expect(rows).toEqual([
+      { entry_id: 601, entry_source: "manual", seed: 0, status: "active" },
+      { entry_id: 602, entry_source: "manual", seed: 0, status: "active" },
+    ]);
+  });
+
+  it("已撤回的队在落位后复活为 active", async () => {
+    const { env, sqlite } = freshEnv();
+    mkStage(sqlite, 70, "elim", 1, { legs: 2, third_place: false });
+    await addSlot(env, 70);
+    await place(env, 70, 1, 601, 602);
+    sqlite.prepare("UPDATE stage_entry SET status = 'withdrawn' WHERE stage_id = 70 AND entry_id = 602").run();
+    expect(await place(env, 70, 1, 601, 602)).toHaveProperty("status", 200);
+    const rows = sqlAll<{ entry_id: number; entry_source: string; seed: number; status: string }>(
+      sqlite,
+      "SELECT entry_id, entry_source, seed, status FROM stage_entry WHERE stage_id = 70 ORDER BY entry_id"
+    );
+    expect(rows).toEqual([
+      { entry_id: 601, entry_source: "manual", seed: 0, status: "active" },
+      { entry_id: 602, entry_source: "manual", seed: 0, status: "active" },
+    ]);
+  });
+
+  it("整批保存首轮（bulk PUT）也同步名册", async () => {
+    const { env, sqlite } = freshEnv();
+    mkStage(sqlite, 70, "elim", 1, { legs: 2, third_place: false });
+    const res = await put(env, slotsPath(70), {
+      slots: [
+        { homeEntryId: 601, awayEntryId: 602 },
+        { homeEntryId: 603, awayEntryId: 604 },
+      ],
+    });
+    expect(res).toHaveProperty("status", 200);
+    const rows = sqlAll<{ entry_id: number; entry_source: string; seed: number; status: string }>(
+      sqlite,
+      "SELECT entry_id, entry_source, seed, status FROM stage_entry WHERE stage_id = 70 ORDER BY entry_id"
+    );
+    expect(rows).toEqual([
+      { entry_id: 601, entry_source: "manual", seed: 0, status: "active" },
+      { entry_id: 602, entry_source: "manual", seed: 0, status: "active" },
+      { entry_id: 603, entry_source: "manual", seed: 0, status: "active" },
+      { entry_id: 604, entry_source: "manual", seed: 0, status: "active" },
     ]);
   });
 });

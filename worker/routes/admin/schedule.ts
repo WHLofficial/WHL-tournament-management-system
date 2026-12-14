@@ -1318,9 +1318,13 @@ async function applyBracketChange(
   if (stmts.length > 0) await env.DB.batch(stmts);
   const adv = await buildAdvanceStmts(env.DB, stageId);
   if (adv.length > 0) await env.DB.batch(adv);
-  // 名册跟随对阵（名册 P1）：淘汰赛落位后把 stage_entry 对齐到实际对阵
-  const roster = stageRosterSyncStmts(env.DB, stageId);
-  if (roster.length > 0) await env.DB.batch(roster);
+  // 名册跟随对阵（名册 P1）：次要同步，失败只记日志——结构/晋级已提交，回滚不了也不该让保存报 500；
+  // 语句幂等，下次结构变更或重试会自动收敛。
+  try {
+    await env.DB.batch(stageRosterSyncStmts(env.DB, stageId));
+  } catch (err) {
+    console.error("[stage-entry] 名册同步失败", { tournamentId: tid, stageId, err });
+  }
   await enqueueInjuryScanAfterWrite(env, {
     scope: "stage",
     scopeKey: String(stageId),
