@@ -107,22 +107,30 @@ describe("淘汰赛落位同步名册", () => {
   it("非淘汰赛阶段不写也不删名册（kind 守卫）", async () => {
     const { env, sqlite } = freshEnv();
     mkStage(sqlite, 71, "round_robin", 2, { loops: 1 });
-    sqlite
-      .prepare(
-        "INSERT INTO match (stage_id, round, slot, home_entry_id, away_entry_id, status) VALUES (71, 1, 1, 601, 602, 'pending')"
-      )
-      .run();
-    sqlite
-      .prepare(
-        "INSERT INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status) VALUES (60, 71, 601, 'range', 1, 'active')"
-      )
-      .run();
+    const mkMatch = sqlite.prepare(
+      "INSERT INTO match (stage_id, round, slot, home_entry_id, away_entry_id, status) VALUES (71, 1, ?, ?, ?, 'pending')"
+    );
+    mkMatch.run(1, 601, 602);
+    // 605/606 只在对阵里、没有名册行：INSERT 的 kind 守卫（缺守卫会补出 manual 行）。
+    mkMatch.run(2, 605, 606);
+    // 601：既有 range 行；602：在对阵里且已撤回（revive 的 kind 守卫）；
+    // 603：manual+active 但不在任何对阵里（DELETE 的 kind 守卫）。
+    const mkRow = sqlite.prepare(
+      "INSERT INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status) VALUES (60, 71, ?, ?, ?, ?)"
+    );
+    mkRow.run(601, "range", 1, "active");
+    mkRow.run(602, "initial", 2, "withdrawn");
+    mkRow.run(603, "manual", 0, "active");
     await (env.DB as D1Database).batch(stageRosterSyncStmts(env.DB as D1Database, 71));
     const rows = sqlAll<{ entry_id: number; entry_source: string; seed: number; status: string }>(
       sqlite,
       "SELECT entry_id, entry_source, seed, status FROM stage_entry WHERE stage_id = 71 ORDER BY entry_id"
     );
-    expect(rows).toEqual([{ entry_id: 601, entry_source: "range", seed: 1, status: "active" }]);
+    expect(rows).toEqual([
+      { entry_id: 601, entry_source: "range", seed: 1, status: "active" },
+      { entry_id: 602, entry_source: "initial", seed: 2, status: "withdrawn" },
+      { entry_id: 603, entry_source: "manual", seed: 0, status: "active" },
+    ]);
   });
 
   it("已有的 initial 名册行保留来源与种子", async () => {
@@ -161,12 +169,38 @@ describe("淘汰赛落位同步名册", () => {
     ]);
   });
 
-  it("已撤回的队在落位后复活为 active", async () => {
+  it("已撤回的队在落位后复活为 active，来源与种子保留", async () => {
     const { env, sqlite } = freshEnv();
     mkStage(sqlite, 70, "elim", 1, { legs: 2, third_place: false });
+    // 走真实路径：名册 API 撤回非 manual 行时保留 entry_source/seed，之后落位再复活它。
+    sqlite
+      .prepare(
+        "INSERT INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status) VALUES (60, 70, 602, 'initial', 5, 'withdrawn')"
+      )
+      .run();
     await addSlot(env, 70);
-    await place(env, 70, 1, 601, 602);
-    sqlite.prepare("UPDATE stage_entry SET status = 'withdrawn' WHERE stage_id = 70 AND entry_id = 602").run();
+    expect(await place(env, 70, 1, 601, 602)).toHaveProperty("status", 200);
+    const rows = sqlAll<{ entry_id: number; entry_source: string; seed: number; status: string }>(
+      sqlite,
+      "SELECT entry_id, entry_source, seed, status FROM stage_entry WHERE stage_id = 70 ORDER BY entry_id"
+    );
+    expect(rows).toEqual([
+      { entry_id: 601, entry_source: "manual", seed: 0, status: "active" },
+      { entry_id: 602, entry_source: "initial", seed: 5, status: "active" },
+    ]);
+  });
+
+  it("seed≥1 的手工行也跟随对阵收回，非 manual 来源不动", async () => {
+    const { env, sqlite } = freshEnv();
+    mkStage(sqlite, 70, "elim", 1, { legs: 2, third_place: false });
+    // 603：POST /entries 手工加的 manual 行（seed≥1），不在任何对阵里 → 结构变更同步时收回。
+    // 604：range 行，不在任何对阵里 → 非 manual 来源永不删（R4）。
+    const mkRow = sqlite.prepare(
+      "INSERT INTO stage_entry (tournament_id, stage_id, entry_id, entry_source, seed, status) VALUES (60, 70, ?, ?, ?, 'active')"
+    );
+    mkRow.run(603, "manual", 3);
+    mkRow.run(604, "range", 1);
+    await addSlot(env, 70);
     expect(await place(env, 70, 1, 601, 602)).toHaveProperty("status", 200);
     const rows = sqlAll<{ entry_id: number; entry_source: string; seed: number; status: string }>(
       sqlite,
@@ -175,6 +209,7 @@ describe("淘汰赛落位同步名册", () => {
     expect(rows).toEqual([
       { entry_id: 601, entry_source: "manual", seed: 0, status: "active" },
       { entry_id: 602, entry_source: "manual", seed: 0, status: "active" },
+      { entry_id: 604, entry_source: "range", seed: 1, status: "active" },
     ]);
   });
 

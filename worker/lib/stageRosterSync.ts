@@ -3,9 +3,11 @@
 // 同步口径：该阶段任何一场对阵里出现过的报名 id = 该阶段名册，每次结构变更都收敛
 // （Task 1 时「清空场次不回删名册」的说法已作废：换人删旧行、清空收回两行）。
 // 同步自有行用 entry_source='manual'、seed=0、status='active' 作「由对阵推导」的哨兵
-// （名册 API 走 MAX(seed)+1，≥1）；删除只针对这类行——initial/range/backfill/promote
-// 行与 withdrawn 记录都不动。已撤回的队被重新落位时复活为 active，否则公开端按
-// status 过滤后名册会再次与对阵脱节。语句幂等，可按任意顺序整批重放。
+// （名册 API 走 MAX(seed)+1，≥1）。删除按 manual+active 判定、没有 seed 条件：POST
+// /entries 手工加的 seed≥1 行与 0043 回填 4 的历史 manual 行同样跟随对阵收回——manual
+// 行本就代表管理员手工维护，落位后以对阵为准（R1）。非 manual 来源（initial/range/
+// cross/promote/backfill）与 withdrawn 记录都不动。已撤回的队被重新落位时复活为
+// active，否则公开端按 status 过滤后名册会再次与对阵脱节。语句幂等，可按任意顺序整批重放。
 export function stageRosterSyncStmts(db: D1Database, stageId: number): D1PreparedStatement[] {
   const insertMissing = db
     .prepare(
