@@ -346,27 +346,42 @@ export async function runStageRebuildGuard(
     : { followUpOk: true };
 }
 
+/** 未传 limit 的历史调用一次扫一批；cron-task 每轮显式传 limit 分片。 */
+const REBUILD_HEAL_SCAN_LIMIT = 100;
+
 /**
  * cron 兜底：把 rebuild_pending 里的欠账按阶段补跑干净。
+ * 按 stage_id 游标分片：只处理 afterStageId 之后的 limit 条，lastStageId 是本批最后一条
+ * 「尝试过」的行（失败也算），调用方据此续跑并保证一条坏行不会卡死整条链。
  * 单行失败只记 attempts/last_error 并继续下一行；整体吞异常记日志（cron 没有重试，
  * 一次网络抖动不该把这次调度记成失败——与 runRosterSync 等任务同口径）。
  */
 export async function healPendingRebuilds(
   env: { DB: D1Database },
-  opts?: { autoFill?: AutoFillBuilder; logger?: (message: string) => void }
-): Promise<{ healed: number; failed: number }> {
+  opts?: {
+    autoFill?: AutoFillBuilder;
+    logger?: (message: string) => void;
+    afterStageId?: number;
+    limit?: number;
+  }
+): Promise<{ healed: number; failed: number; attempted: number; lastStageId: number | null }> {
   const log = opts?.logger ?? ((m: string) => console.log(m));
-  const result = { healed: 0, failed: 0 };
+  const result = { healed: 0, failed: 0, attempted: 0, lastStageId: null as number | null };
   try {
     const rows = await env.DB.prepare(
-      "SELECT stage_id, tournament_id, source FROM rebuild_pending ORDER BY created_at, stage_id"
-    ).all<{ stage_id: number; tournament_id: number; source: string }>();
+      `SELECT stage_id, tournament_id, source FROM rebuild_pending
+       WHERE stage_id > ? ORDER BY stage_id LIMIT ?`
+    )
+      .bind(opts?.afterStageId ?? 0, opts?.limit ?? REBUILD_HEAL_SCAN_LIMIT)
+      .all<{ stage_id: number; tournament_id: number; source: string }>();
     for (const r of rows.results ?? []) {
       const mark: PendingRebuildMark = {
         stageId: r.stage_id,
         tournamentId: r.tournament_id,
         source: r.source as RebuildSource,
       };
+      result.attempted++;
+      result.lastStageId = r.stage_id;
       try {
         const followed = await runStageFollowUp(env.DB, mark, { autoFill: opts?.autoFill });
         if (followed.stages.length > 0) {

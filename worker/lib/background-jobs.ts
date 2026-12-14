@@ -1,7 +1,13 @@
 import type { Bindings } from "../env";
 
-/** 目前有读模型重建、整点 cron、赛程生成、伤停重算与终场后续链五种任务；新增任务时在这里加 kind，并在 JobRunnerDO 里注册 handler。 */
-export type BackgroundJobKind = "read-model" | "cron-hourly" | "schedule" | "injury-recalc" | "finish";
+/** 目前有读模型重建、整点 cron、cron 子任务、赛程生成、伤停重算与终场后续链六种任务；新增任务时在这里加 kind，并在 JobRunnerDO 里注册 handler。 */
+export type BackgroundJobKind =
+  | "read-model"
+  | "cron-hourly"
+  | "cron-task"
+  | "schedule"
+  | "injury-recalc"
+  | "finish";
 
 /** 消费时读取的最小行投影（其余列只在 SQL 侧参与判定）。 */
 export type BackgroundJobRow = {
@@ -20,21 +26,29 @@ export type BackgroundJobCounts = {
 export type BackgroundJobHandler = (payload: string) => Promise<void>;
 
 /**
- * 入队：请求路径只做这一次 INSERT。
+ * 入队语句：请求路径可以和其他写入一起 batch，仍只做这一次 INSERT。
  *
  * 同 (kind, payload) 已有 pending 行时忽略（0043 的部分唯一索引只覆盖 pending），
  * 所以同一赛事在一个 alarm 周期内被改多次也只会重建一次；running 期间的新触发另排一行，
  * 保证重建能看到最新状态。DO 既不在这里调用，也不走 waitUntil——Free 的请求 CPU 预算很小。
  */
+export function buildEnqueueBackgroundJobStmt(
+  db: D1Database,
+  kind: BackgroundJobKind,
+  payload: string
+): D1PreparedStatement {
+  return db
+    .prepare("INSERT OR IGNORE INTO background_job (kind, payload) VALUES (?, ?)")
+    .bind(kind, payload);
+}
+
+/** 入队：请求路径只做这一次 INSERT（见 buildEnqueueBackgroundJobStmt）。 */
 export async function enqueueBackgroundJob(
   db: D1Database,
   kind: BackgroundJobKind,
   payload: string
 ): Promise<void> {
-  await db
-    .prepare("INSERT OR IGNORE INTO background_job (kind, payload) VALUES (?, ?)")
-    .bind(kind, payload)
-    .run();
+  await buildEnqueueBackgroundJobStmt(db, kind, payload).run();
 }
 
 /** 抢位：只有 pending 行能被领走，changes=0 表示已被别人领走或已完成。 */
@@ -150,24 +164,38 @@ export async function processBackgroundJobs(
   return counts;
 }
 
+/** 逐字段相加：一轮 alarm 可能分几段消费，计数要合并后再返回。 */
+function mergeCounts(...parts: BackgroundJobCounts[]): BackgroundJobCounts {
+  const total: BackgroundJobCounts = { claimed: 0, done: 0, failed: 0 };
+  for (const part of parts) {
+    total.claimed += part.claimed;
+    total.done += part.done;
+    total.failed += part.failed;
+  }
+  return total;
+}
+
 /**
- * JobRunnerDO 一轮 alarm 的调度：重任务一轮最多一条，余下预算先给 read-model。
+ * JobRunnerDO 一轮 alarm 的调度：用户可见的重任务优先，整点链每轮只推进一条。
  *
  * DO 每次 alarm 的 CPU 预算只有 30s（wall time 同样有限）。重任务最坏耗时：
- * cron-hourly 自带 20s sweep，schedule 非对称搜索 19.2s（16 队）/26.3s（20 队），
- * finish phase 墙钟 25s。任意两条重任务同轮叠加都会超预算，alarm 被杀后 finally 里的
- * 续挂也跑不到，执行器就此停摆。因此按优先级分三段：
+ * schedule 非对称搜索 19.2s（16 队）/26.3s（20 队），finish phase 墙钟 25s；
+ * cron-hourly 已改为两查询 coordinator，真正的 sweep 由 cron-task 入队的
+ * injury-recalc 承担。任意两条重任务同轮叠加都会超预算，alarm 被杀后 finally 里的
+ * 续挂也跑不到，执行器就此停摆。因此按优先级分四段：
  * 1. 有 pending 的 cron-hourly：本轮只跑这一条，其余任务 10s 后的下一轮再来；
  * 2. 否则按 FIFO（background_job.id 由入队顺序单调递增）最多领一条
  *    finish / injury-recalc / schedule，再补一条 read-model；
- * 3. 没有重任务时才把本轮额度（默认 10）全部给 read-model。
+ * 3. 没有重任务才领一条 cron-task（整点链）。执行器自带 D1 预算、后继任务由它续排，
+ *    同轮再补 read-model 会叠预算，所以它跑了本轮就结束，read-model 顺延；
+ * 4. 连 cron-task 都没有，才把本轮额度（默认 10）全部给 read-model。
  */
 export async function runJobRunnerRound(
   db: D1Database,
   handlers: Record<string, BackgroundJobHandler>,
   opts?: { limit?: number }
 ): Promise<BackgroundJobCounts> {
-  // cron-hourly 的 sweep 自己会排 read-model，本轮不再追加。
+  // cron-hourly 现在只入队 cron-task，不自己补 read-model；本轮不再追加。
   const cron = await processBackgroundJobs(db, handlers, {
     limit: 1,
     onlyKinds: ["cron-hourly"],
@@ -178,15 +206,26 @@ export async function runJobRunnerRound(
     limit: 1,
     onlyKinds: ["finish", "injury-recalc", "schedule"],
   });
+  if (heavy.claimed > 0) {
+    const readModel = await processBackgroundJobs(db, handlers, {
+      limit: 1,
+      onlyKinds: ["read-model"],
+    });
+    return mergeCounts(heavy, readModel);
+  }
+
+  // 整点链排在用户可见的重任务之后，但优先于纯读模型重建。
+  const cronTask = await processBackgroundJobs(db, handlers, {
+    limit: 1,
+    onlyKinds: ["cron-task"],
+  });
+  if (cronTask.claimed > 0) return mergeCounts(heavy, cronTask);
+
   const readModel = await processBackgroundJobs(db, handlers, {
-    limit: heavy.claimed > 0 ? 1 : opts?.limit ?? 10,
+    limit: opts?.limit ?? 10,
     onlyKinds: ["read-model"],
   });
-  return {
-    claimed: heavy.claimed + readModel.claimed,
-    done: heavy.done + readModel.done,
-    failed: heavy.failed + readModel.failed,
-  };
+  return mergeCounts(heavy, readModel);
 }
 
 /**

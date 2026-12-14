@@ -1,306 +1,208 @@
-// 整点 cron 的 DO 侧执行顺序（T6a）：scheduled 只入队 cron-hourly，
-// 真正的重活在 worker/lib/cron-jobs.ts 里跑。这里用可控 promise 钉住：
-//   1) freeze 完成后 sync/sweep 才启动；account/heal/recover 与 freeze 并发；
-//   2) sweep 只入队 injury-recalc sweep 扫描，不再内联跑伤停生命周期，
-//      read-model 由 scan 的 terminal state 负责；
-//   3) legacy 回填闸门/刹车命中时回到 active 读模型兜底，不再入队扫描；
-//   4) 任一任务 reject，runHourlyCron 仍 resolve；sync 半失败不回填履历。
-// 依赖模块全部 mock，测试不碰网络、D1 或 DO；fake DB 只负责 sweep 前的 legacy 闸门。
-import { readFileSync } from "node:fs";
+// 整点 cron 协调器（Task 6）：scheduled 入队的 cron-hourly 只做 backlog 检查，
+// 或一次 batch 入队 6 条 cron-task；业务执行全部在 cron-task 执行器里。
+// 真库（node:sqlite）上钉四件事：
+//   1) 空库：batch 一次写入 6 条固定链，payload 与协议完全一致，heal/recover 从 0 起跑；
+//   2) backlog：pending/running 的 cron-task、或 injury-recalc scope=sweep 排队时不再叠加链；
+//      其他 scope 的伤停扫描不算 backlog；
+//   3) batch 中途失败：整体回滚，不留半条链；
+//   4) 协调器自身查询 ≤4：1 条 backlog SELECT + 1 次 batch。
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bindings } from "../worker/env";
 import { runHourlyCron } from "../worker/lib/cron-jobs";
-import { runRosterSync } from "../worker/lib/clubRoster";
-import { runHistoryBackfill } from "../worker/lib/playerHistory";
-import { runAccountMirror } from "../worker/lib/accountMirror";
-import { healPendingRebuilds } from "../worker/lib/rebuild-guard";
-import { recoverScheduleJobs } from "../worker/lib/schedule-jobs";
-import { freezeClosedSeasonInjuries } from "../worker/lib/injuryLifecycle";
-import { buildAutoFillPlan } from "../worker/routes/admin/schedule";
-import { enqueueReadModelRebuildSafe } from "../worker/lib/read-model";
-import { enqueueInjuryRecalcScan } from "../worker/lib/injury-recalc";
+import { createTestDb, sqlAll } from "./d1";
 
-vi.mock("../worker/lib/clubRoster", () => ({ runRosterSync: vi.fn() }));
-vi.mock("../worker/lib/playerHistory", () => ({ runHistoryBackfill: vi.fn() }));
-vi.mock("../worker/lib/accountMirror", () => ({ runAccountMirror: vi.fn() }));
-vi.mock("../worker/lib/rebuild-guard", () => ({ healPendingRebuilds: vi.fn() }));
-vi.mock("../worker/lib/schedule-jobs", () => ({ recoverScheduleJobs: vi.fn() }));
-vi.mock("../worker/lib/injuryLifecycle", () => ({ freezeClosedSeasonInjuries: vi.fn() }));
-vi.mock("../worker/routes/admin/schedule", () => ({ buildAutoFillPlan: vi.fn() }));
-vi.mock("../worker/lib/read-model", () => ({ enqueueReadModelRebuildSafe: vi.fn() }));
-vi.mock("../worker/lib/injury-recalc", () => ({ enqueueInjuryRecalcScan: vi.fn() }));
+type JobRow = { id: number; kind: string; payload: string; status: string };
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
+const jobs = (sqlite: DatabaseSync): JobRow[] =>
+  sqlAll<JobRow>(sqlite, "SELECT id, kind, payload, status FROM background_job ORDER BY id");
+
+// 期望值写死 payload 字面量：实现若改了键序/缺省游标，去重与执行器都认不出这条链。
+const COORDINATOR_CHAIN = [
+  '{"task":"freeze"}',
+  '{"task":"season"}',
+  '{"task":"roster"}',
+  '{"task":"heal","afterStageId":0}',
+  '{"task":"account"}',
+  '{"task":"recover","afterId":0}',
+];
+
+function seedJob(
+  sqlite: DatabaseSync,
+  kind: string,
+  payload: string,
+  status: "pending" | "running" = "pending",
+): void {
+  sqlite
+    .prepare("INSERT INTO background_job (kind, payload, status) VALUES (?, ?, ?)")
+    .run(kind, payload, status);
 }
 
-// 让所有已排队的微任务（promise 链）跑完：macrotask 一定排在全部 microtask 之后。
-function flush(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
+function envWith(db: D1Database): Bindings {
+  return { DB: db } as unknown as Bindings;
 }
 
-// sweep 前的 §13.6 legacy 闸门会 prepare 一条 SELECT；返回 null = 闸门放行。
-// 记录闸门调用，便于断言它确实跑在入队扫描之前。
-function fakeDb(log?: string[], legacy = false) {
-  return {
-    prepare(sql: string) {
-      if (log && sql.includes("legacy_lifecycle")) log.push("gate");
-      return { first: async () => (legacy ? { x: 1 } : null) };
+type Executed = "first" | "all" | "run" | "raw" | "batch";
+
+const EXEC_METHODS = new Set<string>(["first", "all", "run", "raw"]);
+
+// 统计真实执行次数（口径同 D1：first/all/run/raw 各 1，batch 整批 1），
+// 用来看协调器自己有没有偷偷多查库——预算代理只负责抛错，不会告诉我们用了几条。
+function countingDb(db: D1Database): { db: D1Database; executed: Executed[] } {
+  const executed: Executed[] = [];
+
+  const wrapStatement = (stmt: D1PreparedStatement): D1PreparedStatement =>
+    new Proxy(stmt, {
+      get(target, prop) {
+        const value: unknown = Reflect.get(target, prop, target);
+        if (prop === "bind" && typeof value === "function") {
+          return (...args: unknown[]) =>
+            wrapStatement((value as (...a: unknown[]) => D1PreparedStatement).apply(target, args));
+        }
+        if (typeof prop === "string" && EXEC_METHODS.has(prop) && typeof value === "function") {
+          return (...args: unknown[]) => {
+            executed.push(prop as Executed);
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+  const wrapped = new Proxy(db, {
+    get(target, prop) {
+      if (prop === "prepare") return (sql: string) => wrapStatement(target.prepare(sql));
+      if (prop === "batch") {
+        return (statements: D1PreparedStatement[]) => {
+          executed.push("batch");
+          return target.batch(statements);
+        };
+      }
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
     },
-  };
+  });
+
+  return { db: wrapped, executed };
 }
 
-function envWith(db: unknown = fakeDb(), extra: Record<string, unknown> = {}): Bindings {
-  return { DB: db, ...extra } as unknown as Bindings;
-}
+// 第 failAt 条 INSERT 在执行时抛错：真实 D1 的 batch 是原子的，半批失败必须整体回滚。
+function dbFailingAtInsert(db: D1Database, failAt: number): D1Database {
+  let inserts = 0;
+  const failing = (stmt: D1PreparedStatement): D1PreparedStatement =>
+    new Proxy(stmt, {
+      get(target, prop) {
+        if (prop === "bind") {
+          const bind = Reflect.get(target, "bind", target) as (
+            ...args: unknown[]
+          ) => D1PreparedStatement;
+          return (...args: unknown[]) => failing(bind.apply(target, args));
+        }
+        if (prop === "__exec") {
+          return async () => {
+            throw new Error("batch boom");
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
 
-const SCAN_DESCRIPTOR = {
-  scope: "sweep",
-  scopeKey: "hour",
-  generation: 0,
-  trigger: "cron",
-  actorUserId: null,
-  readModelQueries: ["rebuild=active&kinds=standings,toplists,stats"],
-};
+  return new Proxy(db, {
+    get(target, prop) {
+      if (prop === "prepare") {
+        return (sql: string) => {
+          const stmt = target.prepare(sql);
+          if (!sql.startsWith("INSERT")) return stmt;
+          inserts += 1;
+          return inserts === failAt ? failing(stmt) : stmt;
+        };
+      }
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
 
 beforeEach(() => {
-  vi.resetAllMocks();
-  vi.spyOn(console, "warn").mockImplementation(() => {});
-  vi.spyOn(console, "error").mockImplementation(() => {});
-
-  vi.mocked(freezeClosedSeasonInjuries).mockResolvedValue(0);
-  vi.mocked(runRosterSync).mockResolvedValue({ ok: true, summary: null, touchedPlayerIds: [] });
-  vi.mocked(runHistoryBackfill).mockResolvedValue({
-    attempted: 0,
-    succeeded: 0,
-    failed: 0,
-    skipped: false,
-  });
-  vi.mocked(runAccountMirror).mockResolvedValue(undefined);
-  vi.mocked(healPendingRebuilds).mockResolvedValue({ healed: 0, failed: 0 });
-  vi.mocked(recoverScheduleJobs).mockResolvedValue(undefined);
-  vi.mocked(enqueueReadModelRebuildSafe).mockResolvedValue(undefined);
-  vi.mocked(enqueueInjuryRecalcScan).mockResolvedValue(undefined);
+  vi.spyOn(console, "log").mockImplementation(() => {});
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("runHourlyCron 顺序", () => {
-  it("freeze 完成后才入队 sweep 扫描；不再直接入队 read-model", async () => {
-    const log: string[] = [];
-    const freeze = deferred<Awaited<ReturnType<typeof freezeClosedSeasonInjuries>>>();
-    const sync = deferred<Awaited<ReturnType<typeof runRosterSync>>>();
-    const account = deferred<Awaited<ReturnType<typeof runAccountMirror>>>();
-    const heal = deferred<Awaited<ReturnType<typeof healPendingRebuilds>>>();
-    const recover = deferred<Awaited<ReturnType<typeof recoverScheduleJobs>>>();
+describe("runHourlyCron 协调器", () => {
+  it("空库：一次 batch 入队 6 条 cron-task，heal/recover 从 0 起跑", async () => {
+    const { db, sqlite } = createTestDb();
+    const { db: counted, executed } = countingDb(db);
 
-    vi.mocked(freezeClosedSeasonInjuries).mockImplementation(() => {
-      log.push("freeze");
-      return freeze.promise;
-    });
-    vi.mocked(runRosterSync).mockImplementation(() => {
-      log.push("sync");
-      return sync.promise;
-    });
-    vi.mocked(enqueueInjuryRecalcScan).mockImplementation(async () => {
-      log.push("enqueue-scan");
-    });
-    vi.mocked(runAccountMirror).mockImplementation(() => {
-      log.push("account");
-      return account.promise;
-    });
-    vi.mocked(healPendingRebuilds).mockImplementation(() => {
-      log.push("heal");
-      return heal.promise;
-    });
-    vi.mocked(recoverScheduleJobs).mockImplementation(() => {
-      log.push("recover");
-      return recover.promise;
-    });
+    await runHourlyCron(envWith(counted));
 
-    const env = envWith(fakeDb(log));
-    const run = runHourlyCron(env);
-    await flush();
-
-    // 只有 freeze 一个前置，account/heal/recover 不等任何东西。
-    expect(log).toEqual(["freeze", "account", "heal", "recover"]);
-
-    freeze.resolve(0);
-    await flush();
-
-    // freeze 完成后 sync 与扫描入队才开始，且闸门先于入队。
-    expect(log).toContain("sync");
-    expect(log).toContain("enqueue-scan");
-    expect(log.indexOf("gate")).toBeLessThan(log.indexOf("enqueue-scan"));
-    expect(enqueueInjuryRecalcScan).toHaveBeenCalledTimes(1);
-    expect(enqueueInjuryRecalcScan).toHaveBeenCalledWith(env, SCAN_DESCRIPTOR);
-    expect(enqueueReadModelRebuildSafe).not.toHaveBeenCalled();
-
-    const settled = vi.fn();
-    void run.then(settled);
-    account.resolve(undefined);
-    heal.resolve({ healed: 0, failed: 0 });
-    recover.resolve(undefined);
-    await flush();
-    expect(settled).not.toHaveBeenCalled();
-
-    sync.resolve({ ok: true, summary: null, touchedPlayerIds: [3, 4] });
-    await flush();
-    expect(runHistoryBackfill).toHaveBeenCalledWith(env, { skip: new Set([3, 4]) });
-
-    await run;
-    expect(settled).toHaveBeenCalledTimes(1);
-  });
-
-  const members = ["sync", "account", "heal", "recover"] as const;
-
-  it.each(members)("%s 未 settle 时 runHourlyCron 不 resolve", async (last) => {
-    const freeze = deferred<Awaited<ReturnType<typeof freezeClosedSeasonInjuries>>>();
-    const sync = deferred<Awaited<ReturnType<typeof runRosterSync>>>();
-    const account = deferred<Awaited<ReturnType<typeof runAccountMirror>>>();
-    const heal = deferred<Awaited<ReturnType<typeof healPendingRebuilds>>>();
-    const recover = deferred<Awaited<ReturnType<typeof recoverScheduleJobs>>>();
-
-    vi.mocked(freezeClosedSeasonInjuries).mockImplementation(() => freeze.promise);
-    vi.mocked(runRosterSync).mockImplementation(() => sync.promise);
-    vi.mocked(runAccountMirror).mockImplementation(() => account.promise);
-    vi.mocked(healPendingRebuilds).mockImplementation(() => heal.promise);
-    vi.mocked(recoverScheduleJobs).mockImplementation(() => recover.promise);
-
-    const env = envWith();
-    const settled = vi.fn();
-    void runHourlyCron(env).then(settled);
-    freeze.resolve(0);
-    await flush();
-
-    // 除 last 外的三个先 settle；sync 链里的回填走 beforeEach 的默认实现。
-    const jobs = [
-      {
-        name: "sync" as const,
-        resolve: () => sync.resolve({ ok: true, summary: null, touchedPlayerIds: [] }),
-      },
-      { name: "account" as const, resolve: () => account.resolve(undefined) },
-      { name: "heal" as const, resolve: () => heal.resolve({ healed: 0, failed: 0 }) },
-      { name: "recover" as const, resolve: () => recover.resolve(undefined) },
-    ];
-    for (const job of jobs) if (job.name !== last) job.resolve();
-    await flush();
-
-    expect(settled).not.toHaveBeenCalled();
-
-    jobs.find((job) => job.name === last)!.resolve();
-    await flush();
-
-    expect(settled).toHaveBeenCalledTimes(1);
-    expect(enqueueInjuryRecalcScan).toHaveBeenCalledTimes(1);
-    expect(enqueueReadModelRebuildSafe).not.toHaveBeenCalled();
-  });
-});
-
-describe("runHourlyCron 并发", () => {
-  it("freeze pending 时 account/heal/recover 已启动，sync 等 freeze", async () => {
-    const freeze = deferred<Awaited<ReturnType<typeof freezeClosedSeasonInjuries>>>();
-    vi.mocked(freezeClosedSeasonInjuries).mockImplementation(() => freeze.promise);
-
-    const env = envWith();
-    const run = runHourlyCron(env);
-    await flush();
-
-    expect(runAccountMirror).toHaveBeenCalledTimes(1);
-    expect(healPendingRebuilds).toHaveBeenCalledTimes(1);
-    expect(healPendingRebuilds).toHaveBeenCalledWith(env, { autoFill: buildAutoFillPlan });
-    expect(recoverScheduleJobs).toHaveBeenCalledTimes(1);
-    // freeze 没结束，sync 和扫描入队都不许动。
-    expect(runRosterSync).not.toHaveBeenCalled();
-    expect(enqueueInjuryRecalcScan).not.toHaveBeenCalled();
-
-    freeze.resolve(0);
-    await run;
-
-    expect(runRosterSync).toHaveBeenCalledTimes(1);
-    expect(enqueueInjuryRecalcScan).toHaveBeenCalledTimes(1);
-  });
-
-  it("源码不再内联 sweep，且仍等待 sync/sweep/account/heal/recover/season 六个成员", () => {
-    const src = readFileSync("worker/lib/cron-jobs.ts", "utf8");
-    expect(src).not.toContain("sweepInjuryLifecycle");
-    expect(src).toContain("enqueueInjuryRecalcScan");
-    expect(src).toContain("Promise.allSettled([sync, sweep, account, heal, recover, season])");
-  });
-});
-
-describe("runHourlyCron 失败隔离", () => {
-  const failingJobs = [
-    ["runRosterSync", () => vi.mocked(runRosterSync).mockRejectedValue(new Error("sync boom"))],
-    [
-      "enqueueInjuryRecalcScan",
-      () => vi.mocked(enqueueInjuryRecalcScan).mockRejectedValue(new Error("scan boom")),
-    ],
-    ["runAccountMirror", () => vi.mocked(runAccountMirror).mockRejectedValue(new Error("account boom"))],
-    [
-      "healPendingRebuilds",
-      () => vi.mocked(healPendingRebuilds).mockRejectedValue(new Error("heal boom")),
-    ],
-    [
-      "recoverScheduleJobs",
-      () => vi.mocked(recoverScheduleJobs).mockRejectedValue(new Error("recover boom")),
-    ],
-  ] as const;
-
-  it.each(failingJobs)("%s reject 时仍 resolve", async (name, setFailure) => {
-    setFailure();
-    const env = envWith();
-
-    await expect(runHourlyCron(env)).resolves.toBeUndefined();
-
-    // 扫描失败不回退成直接重建读模型；成功路径同理，读模型只由 scan terminal 负责。
-    expect(enqueueReadModelRebuildSafe).not.toHaveBeenCalled();
-    // 名册对账都没跑成，履历回填不能拿半写的库当观察值。
-    if (name === "runRosterSync") expect(runHistoryBackfill).not.toHaveBeenCalled();
-  });
-
-  it("runRosterSync 返回 ok:false 时不回填履历", async () => {
-    vi.mocked(runRosterSync).mockResolvedValue({
-      ok: false,
-      summary: null,
-      touchedPlayerIds: [1],
-    });
-
-    await expect(runHourlyCron(envWith())).resolves.toBeUndefined();
-
-    expect(runHistoryBackfill).not.toHaveBeenCalled();
-    expect(enqueueInjuryRecalcScan).toHaveBeenCalledTimes(1);
-  });
-
-  it("legacy 回填闸门命中时不入队扫描，入队 active 读模型兜底", async () => {
-    const env = envWith(fakeDb(undefined, true));
-
-    await expect(runHourlyCron(env)).resolves.toBeUndefined();
-
-    expect(enqueueInjuryRecalcScan).not.toHaveBeenCalled();
-    expect(enqueueReadModelRebuildSafe).toHaveBeenCalledTimes(1);
-    expect(enqueueReadModelRebuildSafe).toHaveBeenCalledWith(
-      env,
-      "rebuild=active&kinds=standings,toplists,stats",
+    expect(jobs(sqlite).map(({ kind, payload, status }) => ({ kind, payload, status }))).toEqual(
+      COORDINATOR_CHAIN.map((payload) => ({ kind: "cron-task", payload, status: "pending" })),
     );
+    // 协调器只花 1 条 backlog SELECT + 1 次 batch，远低于 4 条预算。
+    expect(executed).toEqual(["first", "batch"]);
+    expect(executed.length).toBeLessThanOrEqual(4);
   });
 
-  it("刹车 INJURY_RECALC_ENABLED=false 时不入队扫描，入队 active 读模型兜底", async () => {
-    const env = envWith(fakeDb(), { INJURY_RECALC_ENABLED: "false" });
+  it.each([
+    ["pending cron-task", "cron-task", '{"task":"roster"}', "pending"],
+    ["running cron-task", "cron-task", '{"task":"roster"}', "running"],
+    [
+      "pending sweep 伤停扫描",
+      "injury-recalc",
+      '{"phase":"scan","scope":"sweep","scopeKey":"hour","generation":0,"trigger":"cron","actorUserId":null}',
+      "pending",
+    ],
+    [
+      "running sweep 伤停扫描",
+      "injury-recalc",
+      '{"phase":"scan","scope":"sweep","scopeKey":"hour","generation":0,"trigger":"cron","actorUserId":null}',
+      "running",
+    ],
+  ] as const)("有 %s 时不叠加 6 条链", async (_label, kind, payload, status) => {
+    const { db, sqlite } = createTestDb();
+    seedJob(sqlite, kind, payload, status);
+    const { db: counted, executed } = countingDb(db);
 
-    await expect(runHourlyCron(env)).resolves.toBeUndefined();
+    await runHourlyCron(envWith(counted));
 
-    expect(enqueueInjuryRecalcScan).not.toHaveBeenCalled();
-    expect(enqueueReadModelRebuildSafe).toHaveBeenCalledTimes(1);
-    expect(enqueueReadModelRebuildSafe).toHaveBeenCalledWith(
-      env,
-      "rebuild=active&kinds=standings,toplists,stats",
+    expect(jobs(sqlite).map(({ kind: k, payload: p, status: s }) => ({ kind: k, payload: p, status: s }))).toEqual([
+      { kind, payload, status },
+    ]);
+    expect(executed).toEqual(["first"]);
+    expect(executed.length).toBeLessThanOrEqual(4);
+  });
+
+  it("非 sweep 的伤停扫描不算 backlog：仍入队 6 条链", async () => {
+    const { db, sqlite } = createTestDb();
+    seedJob(
+      sqlite,
+      "injury-recalc",
+      '{"phase":"scan","scope":"stage","stageId":4,"generation":0,"trigger":"manual","actorUserId":null}',
     );
+
+    await runHourlyCron(envWith(db));
+
+    expect(jobs(sqlite).map((row) => row.kind)).toEqual([
+      "injury-recalc",
+      "cron-task",
+      "cron-task",
+      "cron-task",
+      "cron-task",
+      "cron-task",
+      "cron-task",
+    ]);
+  });
+
+  it("batch 中途失败：整体回滚，不留半条链", async () => {
+    const { db, sqlite } = createTestDb();
+
+    // 第 4 条 INSERT（account）执行时炸，前 3 条已在 batch 事务内写入。
+    await expect(runHourlyCron(envWith(dbFailingAtInsert(db, 4)))).rejects.toThrow("batch boom");
+
+    expect(jobs(sqlite)).toEqual([]);
   });
 });

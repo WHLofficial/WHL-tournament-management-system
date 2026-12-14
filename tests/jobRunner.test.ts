@@ -82,9 +82,10 @@ describe("createJobHandlers", () => {
     vi.mocked(runInjuryRecalcJob).mockClear();
   });
 
-  it("注册 read-model、cron-hourly、schedule、injury-recalc 与 finish 五种 kind", () => {
+  it("注册 read-model、cron-hourly、cron-task、schedule、injury-recalc 与 finish 六种 kind", () => {
     expect(Object.keys(createJobHandlers({} as Bindings)).sort()).toEqual([
       "cron-hourly",
+      "cron-task",
       "finish",
       "injury-recalc",
       "read-model",
