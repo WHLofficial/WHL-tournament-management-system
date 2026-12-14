@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import PublicTournament, {
   RoundMatches,
   emptyElimStages,
@@ -70,6 +70,16 @@ async function flush() {
   await act(async () => {
     await new Promise((r) => setTimeout(r, 0));
   });
+}
+
+/** 把当前地址栏 search 渲染到 data-search，供 tab 与 URL 同步的用例断言 */
+function LocationProbe() {
+  const loc = useLocation();
+  return <span data-search={loc.search} />;
+}
+
+function searchText(): string {
+  return host!.querySelector("[data-search]")?.getAttribute("data-search") ?? "";
 }
 
 afterEach(() => {
@@ -411,19 +421,81 @@ describe("公开赛程页整页", () => {
       if (path === "/api/public/tournaments/1") return detail;
       if (path === "/api/public/tournaments/1/matches/summary") return { recent: [], upcoming: [] };
       if (path === "/api/public/tournaments/1/matches/rounds") return { stages: [] };
+      if (path === "/api/public/tournaments/1/standings") return { standings: [], rankZones: null };
       throw new Error(`unexpected api path: ${path}`);
     });
   }
 
-  function mountPage() {
+  function mountPage(initialPath = "/t/1") {
     mount(
-      <MemoryRouter initialEntries={["/t/1"]}>
+      <MemoryRouter initialEntries={[initialPath]}>
         <Routes>
-          <Route path="/t/:id" element={<PublicTournament />} />
+          <Route
+            path="/t/:id"
+            element={
+              <>
+                <PublicTournament />
+                <LocationProbe />
+              </>
+            }
+          />
         </Routes>
       </MemoryRouter>,
     );
   }
+
+  async function clickTab(label: string) {
+    const btn = [...host!.querySelectorAll("button.tab")].find(
+      (b) => b.textContent?.trim() === label,
+    );
+    expect(btn).toBeTruthy();
+    await act(async () => {
+      btn!.click();
+    });
+    await flush();
+  }
+
+  it("打开 /t/1 时把默认 tab=schedule 补进 URL", async () => {
+    mockApi();
+    mountPage();
+    await flush();
+    expect(searchText()).toContain("tab=schedule");
+  });
+
+  it("点「积分榜」时把 tab=standings 写进 URL", async () => {
+    mockApi();
+    mountPage();
+    await flush();
+    await clickTab("积分榜");
+    expect(host!.querySelector(".tab-active")?.textContent).toBe("积分榜");
+    expect(searchText()).toContain("tab=standings");
+  });
+
+  it("带 ?tab=standings 打开直接落在积分榜，search 保持不变", async () => {
+    mockApi();
+    mountPage("/t/1?tab=standings");
+    await flush();
+    expect(host!.querySelector(".tab-active")?.textContent).toBe("积分榜");
+    expect(host!.textContent).toContain("积分榜尚未产生");
+    expect(searchText()).toBe("?tab=standings");
+  });
+
+  it("打开 /t/1?foo=1 补齐 tab=schedule 且保留 foo=1", async () => {
+    mockApi();
+    mountPage("/t/1?foo=1");
+    await flush();
+    const sp = new URLSearchParams(searchText());
+    expect(sp.get("tab")).toBe("schedule");
+    expect(sp.get("foo")).toBe("1");
+  });
+
+  it("非法 tab 值被静默纠正为 tab=schedule", async () => {
+    mockApi();
+    mountPage("/t/1?tab=bogus");
+    await flush();
+    const sp = new URLSearchParams(searchText());
+    expect(sp.get("tab")).toBe("schedule");
+  });
 
   it("淘汰阶段零场次：显示「赛程待编排」而不是通用空文案", async () => {
     mockApi();
