@@ -48,6 +48,18 @@ const TAB_KEYS = [
 
 type Tab = (typeof TAB_KEYS)[number];
 
+// 每个 tab 的导航文案；Record<Tab, string> 保证 TAB_KEYS 增删时类型检查能兜住
+const TAB_LABELS: Record<Tab, string> = {
+  entries: "报名",
+  schedule: "编排",
+  kickoff: "排期",
+  matches: "比赛",
+  standings: "积分榜",
+  toplists: "榜单",
+  stats: "数据",
+  settings: "设置",
+};
+
 // 积分榜体检（GET /:id/standings-health，v5.8.0）：
 //  - pending 是硬信号：某阶段的后续处理（榜重算/晋级填位/下一阶段生成）没跑完的欠账；
 //  - mismatches 是软信号：榜上的 played 与「本阶段完赛场次 + 带入基数」对不上，
@@ -279,18 +291,7 @@ export function TournamentManage() {
       {health?.healthy && rebuildMsg && <p className="muted">{rebuildMsg}</p>}
 
       <nav className="tabs">
-        {(
-          [
-            ["entries", `报名 (${detail.entries.length})`],
-            ["schedule", "编排"],
-            ["kickoff", "排期"],
-            ["matches", "比赛"],
-            ["standings", "积分榜"],
-            ["toplists", "榜单"],
-            ["stats", "数据"],
-            ["settings", "设置"],
-          ] as [Tab, string][]
-        ).map(([key, label]) => (
+        {TAB_KEYS.map((key) => (
           <button
             key={key}
             className={`tab${tab === key ? " tab-active" : ""}`}
@@ -307,7 +308,7 @@ export function TournamentManage() {
               }
             }}
           >
-            {label}
+            {key === "entries" ? `${TAB_LABELS[key]} (${detail.entries.length})` : TAB_LABELS[key]}
           </button>
         ))}
       </nav>

@@ -49,6 +49,9 @@ function Probe({ ready = true }: { ready?: boolean }) {
       <button id="to-b" onClick={() => setTab("b")}>
         b
       </button>
+      <button id="to-a" onClick={() => setTab("a")}>
+        a
+      </button>
       <button
         id="to-a-drop"
         onClick={() => setTab("a", { drop: ["segment", "tname"] })}
@@ -115,6 +118,15 @@ describe("useTabParam", () => {
     expect(read()).toEqual({ tab: "b", search: "?tab=b&foo=1" });
     click("back");
     expect(read()).toEqual({ tab: "a", search: "?tab=a&foo=1" });
+  });
+
+  it("setTab 指向当前 tab 时是 no-op：不新增历史条目，后退回到上一页", () => {
+    mount(app(["/x?tab=b", "/x?tab=a"], { initialIndex: 1 }));
+    expect(read()).toEqual({ tab: "a", search: "?tab=a" });
+    click("to-a");
+    expect(read()).toEqual({ tab: "a", search: "?tab=a" });
+    click("back");
+    expect(read()).toEqual({ tab: "b", search: "?tab=b" });
   });
 
   it("setTab 按 drop 清掉附属参数", () => {

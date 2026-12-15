@@ -37,6 +37,9 @@ import type {
 // 公开赛事页：赛程对阵 / 积分榜 / 参赛球队，无登录墙。
 // 赛程按轮分页：一轮只在切换时加载一次，live 时每 30 秒刷新；无进行中比赛则完全不轮询。
 const roundKey = (s: { stageId: number; round: number }) => `${s.stageId}:${s.round}`;
+// 导航栏顺序，也是 ?tab= 合法值的唯一来源
+const PUB_TAB_KEYS = ["schedule", "standings", "teams", "toplists", "stats"] as const;
+type PubTab = (typeof PUB_TAB_KEYS)[number];
 type RoundChip = RoundMetaDTO & { stageId: number; stage: StageRoundsDTO };
 const flatRounds = (stages: StageRoundsDTO[]): RoundChip[] =>
   stages.flatMap((st) => st.rounds.map((r) => ({ ...r, stageId: st.stageId, stage: st })));
@@ -184,10 +187,8 @@ export default function PublicTournament() {
   const [summary, setSummary] = useState<MatchSummaryDTO | null>(null);
   const [roundCache, setRoundCache] = useState<Map<string, MatchDTO[]>>(new Map());
   const [sel, setSel] = useState<{ stageId: number; round: number } | null>(null);
-  type PubTab = "schedule" | "standings" | "teams" | "toplists" | "stats";
-  const TAB_KEYS = ["schedule", "standings", "teams", "toplists", "stats"] as const;
   // tab 以 URL 为唯一真源：默认 schedule 也会补进 URL；未知参数（如分享链接的 utm）原样保留
-  const { tab, setTab } = useTabParam<PubTab>({ tabs: TAB_KEYS, fallback: "schedule" });
+  const { tab, setTab } = useTabParam<PubTab>({ tabs: PUB_TAB_KEYS, fallback: "schedule" });
   const [err, setErr] = useState<string | null>(null);
   // 头版官方公告（同源 banner，至多一条）
   const [announcement, setAnnouncement] = useState<AnnouncementDTO | null>(null);
