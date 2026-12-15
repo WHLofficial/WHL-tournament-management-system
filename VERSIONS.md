@@ -81,7 +81,9 @@
 
 | 93 | v5.25.2 | 淘汰赛修复：①两回合淘汰赛 `buildAdvanceStmts` 仅在 leg1/leg2 都 `finished` 后计算总比分/点球，避免 leg2 未打时按 0 球兜底提前晋级并预填下一轮（`worker/lib/standings.ts`）；②手动对阵/落位后 `stageRosterSyncStmts` 按阶段对阵收敛 `stage_entry`，manual 行跟随对阵增删、withdrawn 重新落位复活、失败只记日志（`worker/lib/stageRosterSync.ts`、`worker/routes/admin/schedule.ts`）。测试 174 文件通过（1 跳过）/ **2221 通过（7 跳过）**；typecheck/build 通过；无迁移。 | patch：淘汰赛晋级与名册同步修复，无公开 API/表结构变更 |
 
-**当前版本：v5.25.2**
+| 94 | v5.25.3 | 主页面 tab URL 同步：公开赛事/管理赛事/伤停管理/赛前页统一以 `?tab=` 为真源；默认 tab 也写 URL，点击 push、补齐 replace，保留其他查询参数；管理页离开 kickoff 删除 `segment`/`tname`；嵌套分段不纳入。按 URL 收敛 `PUB_TAB_KEYS`/`TAB_LABELS` 与激活 tab 重复 push。测试 176 文件通过（1 跳过）/ **2265 通过（7 跳过）**；typecheck/build 通过；无迁移；CDP dev 实测公开赛/赛前/管理/伤停四页默认、点击、后退、深链。 | patch：URL 可分享/可刷新，无 API/表结构变更 |
+
+**当前版本：v5.25.3**
 
 
 ## 落地位置

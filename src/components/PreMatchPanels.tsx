@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useAuth } from "../auth";
+import { useTabParam } from "../lib/useTabParam";
 import { withReadModelRetry } from "../lib/retry";
 import { TeamLogo } from "./TeamLogo";
 import { AssignList } from "./LineupView";
@@ -111,10 +112,17 @@ export function PreMatchTabs({
     user?.teamId != null ? `/api/coach/matches/${match.id}/lineup` : null,
   );
   const myLineup = mine?.lineup ?? null;
-  // 已提交时它排第一个并默认选中；用户点过其它 Tab 之后就不再自动切
-  const [tab, setTab] = useState<TabKey | null>(null);
-  const cur = tab ?? (myLineup ? "mine" : "h2h");
+  // 本队已提交时它排第一个并默认选中；默认 tab 与切换都落在 URL 的 ?tab= 上
   const tabs = myLineup ? [MINE_TAB, ...TABS] : TABS;
+  // 本队阵容请求未结束前不补默认 tab：此时还判断不出该落 mine 还是 h2h
+  const ready = user?.teamId == null || mine !== null || mineFail !== null;
+  const fallback: TabKey = myLineup ? "mine" : "h2h";
+  const { tab, setTab } = useTabParam<TabKey>({
+    tabs: tabs.map((t) => t.key),
+    fallback,
+    ready,
+  });
+  const cur = tab;
   return (
     <div className="pmt-wrap">
       <div className="pmt-tabs" role="tablist">
