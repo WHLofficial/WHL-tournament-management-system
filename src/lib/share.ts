@@ -238,7 +238,8 @@ const LINE_PILL = 96;
 const LINE_PILL_H = 48;
 const LINE_GAP_PILL = 12;
 const SUM_LINE_H = 34; // 摘要折行行距（23px 字号）
-const MATCH_LINE_BASE = 100; // 单行摘要时对阵块占高
+const META_LINE_H = 30; // 次回合附注/开球/总比分等信息行行距（只加留白，不缩字号）
+const MATCH_LINE_BASE = 104; // 单行摘要时对阵块占高
 // 摘要从胶囊锚点向画布边距方向展开，两侧可用宽度相同
 const MATCHLINE_SUM_W = CARD_W / 2 - LINE_PILL / 2 - LINE_GAP_PILL - 48;
 
@@ -750,7 +751,7 @@ async function drawMatchLine(
     ctx.fillStyle = ink(0.6);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(m.kickoff, cx, subY + (tieNote ? 23 : 0));
+    ctx.fillText(m.kickoff, cx, subY + (tieNote ? META_LINE_H : 0));
   }
   const hasPen = m.status === "finished" && (m.penHome != null || m.penAway != null);
   if (tieNote) {
@@ -763,7 +764,7 @@ async function drawMatchLine(
     if (hasPen) {
       font(ctx, 400, 19);
       ctx.fillStyle = ink(0.6);
-      ctx.fillText(`点球 ${m.penHome} : ${m.penAway}`, cx, subY + 23);
+      ctx.fillText(`点球 ${m.penHome} : ${m.penAway}`, cx, subY + META_LINE_H);
     }
   } else if (hasPen) {
     font(ctx, 400, 23);
@@ -777,7 +778,7 @@ async function drawMatchLine(
     font(ctx, 400, 23);
     ctx.fillStyle = ink(0.72);
     ctx.textBaseline = "middle";
-    const sumY = subY + (tieNote ? 23 : 0);
+    const sumY = subY + (tieNote ? META_LINE_H : 0);
     if (lines.home.length > 0) {
       ctx.textAlign = "right";
       lines.home.forEach((ln, li) => ctx.fillText(ln, anchorH, sumY + li * SUM_LINE_H));
@@ -1051,7 +1052,7 @@ export async function drawRoundCard(canvas: HTMLCanvasElement, data: RoundCardDa
         tieNote =
           sectionTieNote(mode, m.leg ?? null, m.status, legsBySlot.get(m.slot) ?? []) ?? undefined;
       }
-      return { m, sums, tieNote, advance: matchLineAdvance(sums) + (tieNote ? 23 : 0) };
+      return { m, sums, tieNote, advance: matchLineAdvance(sums) + (tieNote ? META_LINE_H : 0) };
     }),
   }));
 

@@ -95,6 +95,8 @@ describe("PublicMatchDetail 次回合副注", () => {
     const leg2 = m({ id: 2 });
     await renderAt("/t/1/match/2", leg2, [leg1, leg2]);
     expect(host?.textContent).toContain("首回合 1:2");
+    expect(host?.querySelector(".mr-scorebox")?.textContent).not.toContain("首回合");
+    expect(host?.querySelector(".md-tie-line")?.textContent).toContain("首回合 1:2");
   });
 
   it("次回合赛中显示实时总比分", async () => {
@@ -103,6 +105,8 @@ describe("PublicMatchDetail 次回合副注", () => {
     await renderAt("/t/1/match/2", leg2, [leg1, leg2]);
     expect(host?.textContent).toContain("总比分 2:3");
     expect(host?.textContent).not.toContain("首回合");
+    expect(host?.querySelector(".mr-scorebox")?.textContent).not.toContain("总比分");
+    expect(host?.querySelector(".md-tie-line")?.textContent).toContain("总比分 2:3");
   });
 
   it("首回合页不显示对阵另一回合的副注", async () => {

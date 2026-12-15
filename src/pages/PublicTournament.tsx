@@ -644,7 +644,7 @@ export function PublicMatchRow({
             {m.homeTeamName && <TeamLogo name={m.homeTeamName} url={m.homeLogoUrl} size={18} />}
             {seatLabel(m.homeTeamName, m.homePlaceholder)}
           </span>
-          <MatchScore m={m} tie={tie} />
+          <MatchScore m={m} />
           <span className={`mr-team mr-away${isWin(m.awayEntryId) ? " mr-win" : ""}`}>
             {seatLabel(m.awayTeamName, m.awayPlaceholder)}
             {m.awayTeamName && <TeamLogo name={m.awayTeamName} url={m.awayLogoUrl} size={18} />}
@@ -654,7 +654,12 @@ export function PublicMatchRow({
           {advanced && <span className="m-badge ms-advanced">已晋级</span>}
         </div>
       </Link>
-      {kickoff && <p className="mr-kickoff">{kickoff}</p>}
+      {(tie || kickoff) && (
+        <div className="mr-meta">
+          {tie && <p className="mr-tie-line">{tie}</p>}
+          {kickoff && <p className="mr-kickoff">{kickoff}</p>}
+        </div>
+      )}
       <EventTimeline events={m.events ?? []} />
     </div>
   );

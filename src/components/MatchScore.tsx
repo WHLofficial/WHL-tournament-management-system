@@ -41,15 +41,15 @@ export function secondLegNote(m: MatchDTO, roundList: MatchDTO[]): string | null
   return `总比分 ${m.scoreHome + leg1.scoreAway}:${m.scoreAway + leg1.scoreHome}`;
 }
 
-// 比分格：主比分一行，点球 / 次回合副注（首回合比分或总比分）放第二行小字，行宽风格与无点球场次一致
-export function MatchScore({ m, tie }: { m: MatchDTO; tie: string | null }) {
+// 比分格：主比分一行，点球放第二行小字。次回合副注（首回合/总比分）由调用方放到
+// 场次下方 meta 行，避免把比分格撑宽、挤掉两侧队名。
+export function MatchScore({ m }: { m: MatchDTO }) {
   const s = (v: number | null) => (v === null ? "-" : String(v));
   const bye = m.note === BYE_NOTE;
   const showPen = !bye && m.penHome !== null && m.penAway !== null;
   return (
     <span className="mr-scorebox">
       <span className="mr-score">{bye ? "轮空" : `${s(m.scoreHome)} : ${s(m.scoreAway)}`}</span>
-      {tie && !bye && <span className="mr-sub">{tie}</span>}
       {showPen && (
         <span className="mr-sub">
           点球 {m.penHome}:{m.penAway}
