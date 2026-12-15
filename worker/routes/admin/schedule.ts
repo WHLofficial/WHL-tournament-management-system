@@ -63,6 +63,7 @@ import {
   type QualifierSlot,
 } from "../../lib/qualifierBracket";
 import type { QualifierShape } from "../../lib/qualifier";
+import { stageRosterSyncStmts } from "../../lib/stageRosterSync";
 
 const app = new Hono<AppEnv>();
 // 赛程编排 ≡ 旧 requireAdmin（tour.match.manage，行为等价）
@@ -1317,6 +1318,13 @@ async function applyBracketChange(
   if (stmts.length > 0) await env.DB.batch(stmts);
   const adv = await buildAdvanceStmts(env.DB, stageId);
   if (adv.length > 0) await env.DB.batch(adv);
+  // 名册跟随对阵（名册 P1）：次要同步，失败只记日志——结构/晋级已提交，回滚不了也不该让保存报 500；
+  // 语句幂等，下次结构变更或重试会自动收敛。
+  try {
+    await env.DB.batch(stageRosterSyncStmts(env.DB, stageId));
+  } catch (err) {
+    console.error("[stage-entry] 名册同步失败", { tournamentId: tid, stageId, err });
+  }
   await enqueueInjuryScanAfterWrite(env, {
     scope: "stage",
     scopeKey: String(stageId),
