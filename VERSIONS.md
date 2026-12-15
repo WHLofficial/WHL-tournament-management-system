@@ -79,7 +79,9 @@
 | 91 | v5.25.0 | cron-hourly 拆分（Free）：①`cron-hourly` 变 coordinator，只做 backlog 检查 + 6 条 `cron-task` 一个 batch（≤4 query），不再直接跑 freeze/roster/history/heal/account/recover/sweep；②新增 `cron-task` 协议、固定 payload 与原子入队语句；③chunk 执行器：freeze/season/account、roster 28、history 8 人/片×5（40/小时）、heal 1 stage/片、recover 3 条/片；每 handler ≤28，cursor 失败前进；④freeze finally 保留 legacy gate + 伤停 sweep 入队；⑤JobRunner 新增 cron-task 低优先：heavy+1 read-model，cron-task 独占且不补 read-model；⑥全链测试覆盖 6 payload、40/8 history、heal/recover cursor、read-model 去重。测试 171 文件 / **2202 通过（8 跳过）**；typecheck/build 通过；无迁移。 | minor：cron 拆分，无公开 API/表结构变更；roster/season 外部 API 与链延迟仍需 canary |
 | 92 | v5.25.1 | 次回合附注移出比分格：`MatchScore` 不再接收 tie，公开赛程、比赛管理列表、单场详情把「首回合/总比分」统一放到场次下方信息区第一行（开球时间第二行），不再挤压两侧队名；分享卡只加留白、不缩字（信息行距 23→30、`MATCH_LINE_BASE` 100→104）。测试 172 文件通过（1 跳过）/ **2207 通过（8 跳过）**；typecheck/build 通过；无迁移。 | patch：纯展示布局修正，无接口/数据变更 |
 
-**当前版本：v5.25.1**
+| 93 | v5.25.2 | 淘汰赛修复：①两回合淘汰赛 `buildAdvanceStmts` 仅在 leg1/leg2 都 `finished` 后计算总比分/点球，避免 leg2 未打时按 0 球兜底提前晋级并预填下一轮（`worker/lib/standings.ts`）；②手动对阵/落位后 `stageRosterSyncStmts` 按阶段对阵收敛 `stage_entry`，manual 行跟随对阵增删、withdrawn 重新落位复活、失败只记日志（`worker/lib/stageRosterSync.ts`、`worker/routes/admin/schedule.ts`）。测试 174 文件通过（1 跳过）/ **2221 通过（7 跳过）**；typecheck/build 通过；无迁移。 | patch：淘汰赛晋级与名册同步修复，无公开 API/表结构变更 |
+
+**当前版本：v5.25.2**
 
 
 ## 落地位置
