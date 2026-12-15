@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { api } from "../api";
 import { withReadModelRetry } from "../lib/retry";
 import { useAuth } from "../auth";
@@ -18,6 +18,7 @@ import { ShareButton } from "../components/ShareButton";
 import { RoundShareButton } from "../components/RoundShareButton";
 import { drawTournamentCard, drawRoundCard, matchToShare } from "../lib/share";
 import { kickoffText } from "../lib/kickoff";
+import { useTabParam } from "../lib/useTabParam";
 import { isKnockoutKind } from "../../shared/types";
 import type { AnnouncementDTO } from "../../shared/news";
 import type {
@@ -36,6 +37,9 @@ import type {
 // 公开赛事页：赛程对阵 / 积分榜 / 参赛球队，无登录墙。
 // 赛程按轮分页：一轮只在切换时加载一次，live 时每 30 秒刷新；无进行中比赛则完全不轮询。
 const roundKey = (s: { stageId: number; round: number }) => `${s.stageId}:${s.round}`;
+// 导航栏顺序，也是 ?tab= 合法值的唯一来源
+const PUB_TAB_KEYS = ["schedule", "standings", "teams", "toplists", "stats"] as const;
+type PubTab = (typeof PUB_TAB_KEYS)[number];
 type RoundChip = RoundMetaDTO & { stageId: number; stage: StageRoundsDTO };
 const flatRounds = (stages: StageRoundsDTO[]): RoundChip[] =>
   stages.flatMap((st) => st.rounds.map((r) => ({ ...r, stageId: st.stageId, stage: st })));
@@ -183,17 +187,8 @@ export default function PublicTournament() {
   const [summary, setSummary] = useState<MatchSummaryDTO | null>(null);
   const [roundCache, setRoundCache] = useState<Map<string, MatchDTO[]>>(new Map());
   const [sel, setSel] = useState<{ stageId: number; round: number } | null>(null);
-  const [searchParams, setSearchParams] = useSearchParams();
-  type PubTab = "schedule" | "standings" | "teams" | "toplists" | "stats";
-  const TAB_KEYS: PubTab[] = ["schedule", "standings", "teams", "toplists", "stats"];
-  const [tab, setTabState] = useState<PubTab>(() => {
-    const t = searchParams.get("tab");
-    return TAB_KEYS.includes(t as PubTab) ? (t as PubTab) : "schedule";
-  });
-  const setTab = (t: PubTab) => {
-    setTabState(t);
-    setSearchParams(t === "schedule" ? {} : { tab: t }, { replace: true });
-  };
+  // tab 以 URL 为唯一真源：默认 schedule 也会补进 URL；未知参数（如分享链接的 utm）原样保留
+  const { tab, setTab } = useTabParam<PubTab>({ tabs: PUB_TAB_KEYS, fallback: "schedule" });
   const [err, setErr] = useState<string | null>(null);
   // 头版官方公告（同源 banner，至多一条）
   const [announcement, setAnnouncement] = useState<AnnouncementDTO | null>(null);

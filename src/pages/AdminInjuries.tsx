@@ -12,6 +12,7 @@ import type {
   InjuryWindowBacklog,
 } from "../../shared/types";
 import { weekOfAbsoluteDay } from "../../shared/injuryCalendar";
+import { useTabParam } from "../lib/useTabParam";
 import { InjuryDrawer } from "../components/injury/InjuryDrawer";
 import { InjuryEventPicker } from "../components/injury/InjuryEventPicker";
 import { InjuryKpiRow } from "../components/injury/InjuryKpiRow";
@@ -62,12 +63,15 @@ export function AdminInjuries() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [filters, setFilters] = useState<PageFilters>({
-    tab: "active",
+  const [filters, setFilters] = useState<Omit<PageFilters, "tab">>({
     q: "",
     tournamentId: null,
     teamId: null,
     mode: "all",
+  });
+  const { tab, setTab } = useTabParam<InjuryTab>({
+    tabs: ["active", "all", "healed"],
+    fallback: "active",
   });
   const [session, setSession] = useState<DrawerSession | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -109,7 +113,10 @@ export function AdminInjuries() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const visibleRows = useMemo(() => filterInjuries(list, filters), [list, filters]);
+  const visibleRows = useMemo(
+    () => filterInjuries(list, { ...filters, tab }),
+    [list, filters, tab],
+  );
   const tournaments = useMemo(() => tournamentOptions(list), [list]);
   const teams = useMemo(() => teamOptions(list), [list]);
 
@@ -132,7 +139,8 @@ export function AdminInjuries() {
   const activeId = session?.injury?.id ?? null;
 
   function resetFilters() {
-    setFilters({ tab: "active", q: "", tournamentId: null, teamId: null, mode: "all" });
+    setFilters({ q: "", tournamentId: null, teamId: null, mode: "all" });
+    setTab("active");
   }
 
   function goPending() {
@@ -310,16 +318,16 @@ export function AdminInjuries() {
             {refreshing ? <span className="injury-refresh">{COPY.refresh}</span> : null}
           </div>
           <div className="injury-tabs" role="tablist" aria-label={COPY.tabsLabel}>
-            {(Object.keys(tabLabels) as InjuryTab[]).map((tab) => (
+            {(Object.keys(tabLabels) as InjuryTab[]).map((key) => (
               <button
-                key={tab}
+                key={key}
                 type="button"
                 role="tab"
-                aria-selected={filters.tab === tab}
-                className={`injury-tab ${filters.tab === tab ? "active" : ""}`}
-                onClick={() => setFilters((prev) => ({ ...prev, tab }))}
+                aria-selected={tab === key}
+                className={`injury-tab ${tab === key ? "active" : ""}`}
+                onClick={() => setTab(key)}
               >
-                {tabLabels[tab]}
+                {tabLabels[key]}
               </button>
             ))}
           </div>
