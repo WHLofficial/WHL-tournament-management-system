@@ -78,7 +78,9 @@
 
 | 91 | v5.25.0 | cron-hourly 拆分（Free）：①`cron-hourly` 变 coordinator，只做 backlog 检查 + 6 条 `cron-task` 一个 batch（≤4 query），不再直接跑 freeze/roster/history/heal/account/recover/sweep；②新增 `cron-task` 协议、固定 payload 与原子入队语句；③chunk 执行器：freeze/season/account、roster 28、history 8 人/片×5（40/小时）、heal 1 stage/片、recover 3 条/片；每 handler ≤28，cursor 失败前进；④freeze finally 保留 legacy gate + 伤停 sweep 入队；⑤JobRunner 新增 cron-task 低优先：heavy+1 read-model，cron-task 独占且不补 read-model；⑥全链测试覆盖 6 payload、40/8 history、heal/recover cursor、read-model 去重。测试 171 文件 / **2202 通过（8 跳过）**；typecheck/build 通过；无迁移。 | minor：cron 拆分，无公开 API/表结构变更；roster/season 外部 API 与链延迟仍需 canary |
 
-**当前版本：v5.25.0**
+| 92 | v5.25.1 | 主页面 tab URL 同步：公开赛/管理赛事/伤停管理/赛前页统一以 `?tab=` 为真源；默认 tab 也写 URL，点击 push、补齐 replace，保留其他查询参数；管理页离开 kickoff 删除 segment/tname；嵌套分段不纳入。按当前会话 URL 收敛 `PUB_TAB_KEYS`/`TAB_LABELS` 与激活 tab 重复 push。测试 174 文件 / **2251 通过（8 跳过）**；typecheck/build 通过；无迁移；CDP dev 实测公开赛/赛前/管理/伤停四页默认、点击、后退、深链。 | patch：URL 可分享/可刷新，无 API/表结构变更 |
+
+**当前版本：v5.25.1**
 
 
 ## 落地位置
