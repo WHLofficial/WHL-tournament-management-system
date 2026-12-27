@@ -378,7 +378,7 @@ export interface TableCardData {
   formCol?: number;
   /** 近 5 场数据，与 rows / 分组扁平拼接同序（左边最早、最近一场在最右） */
   forms?: FormLetter[][];
-  /** 加粗强调列序号（默认最后一列，如积分） */
+  /** 加粗强调列序号（默认最后一列，如积分；若默认末列是队徽列则回退前一列，队徽列在末位时请显式传入） */
   strongCol?: number;
   /** 队徽列序号（默认第一个对齐名称列，如积分榜的「球队」列）：该列文本左侧先画队徽 */
   logoCol?: number;
@@ -386,7 +386,7 @@ export interface TableCardData {
   logos?: (string | null)[];
   /** 画布宽度（默认 CARD_W=890）；内容区宽 = width − 96，头部/行/底栏/二维码随宽度对齐 */
   width?: number;
-  /** 队徽专用列序号：该列格子居中画 32px 队徽或灰色「—」，不画文本（不参与 logoCol 的左内边距逻辑） */
+  /** 队徽专用列序号：该列格子居中画 32px 队徽或灰色「—」，不画文本、row[badgeCol] 文本被忽略（按 32px 徽标盒参与邻列避让，不参与 logoCol 左内边距逻辑）；队徽列在末位时请显式传 strongCol */
   badgeCol?: number;
   /** 队徽列数据，与 rows / 分组扁平拼接同序（同 forms/logos）；null/缺项画居中灰色「—」 */
   badges?: (ShareTeam | null)[];
@@ -1136,7 +1136,11 @@ export function tableColumnLayout(
 ): { colWs: number[]; colLeft: number[] } {
   const { contentW } = tableCardMetrics(width);
   const wsum = weights.reduce((a, b) => a + b, 0);
-  const colWs = weights.map((wt) => (wt / wsum) * contentW);
+  // 权重和 <= 0（全 0 / 负数 / NaN）时退化为均分，避免 NaN 或负列宽
+  const colWs =
+    wsum > 0
+      ? weights.map((wt) => (wt / wsum) * contentW)
+      : weights.map(() => contentW / weights.length);
   let acc = HEAD_X;
   const colLeft = colWs.map((cw) => {
     const l = acc;
@@ -1168,6 +1172,27 @@ export function tableBadgeBox(
   size: number,
 ): { x: number; y: number } {
   return { x: colLeft + colW / 2 - size / 2, y: rowY + (rowH - size) / 2 };
+}
+
+// 行内文本避让预算（纯函数）：队徽列不画文本，按徽标盒宽（默认 32）参与邻列避让；
+// 与 row[badgeCol] 文本为空还是超长无关，名次/队名的右界都按徽标左缘收幅
+export function tableBudgetWidths(
+  measured: number[],
+  badgeCol: number | null,
+  badgeSize = 32,
+): number[] {
+  return measured.map((w, ci) => (ci === badgeCol ? badgeSize : w));
+}
+
+// 加粗列（纯函数）：默认末列（积分）；末列恰好是队徽专用列时回退前一列，避免静默加粗不画文本的队徽列
+export function tableStrongCol(
+  strongCol: number | undefined,
+  colCount: number,
+  badgeCol: number | null,
+): number {
+  if (strongCol != null) return strongCol;
+  const last = colCount - 1;
+  return badgeCol != null && last === badgeCol ? last - 1 : last;
 }
 
 // 通用表卡：积分榜 / 球员球队榜单共用
@@ -1305,7 +1330,7 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
     }
     // 逐行量宽后协商预算：数字列居中、可向两侧邻列的留白扩界（修两位数名次被截成「1…」），
     // 名称列右界收到右邻列文本左缘（修长队名压到「赛」列数字上）。
-    const strong = data.strongCol ?? row.length - 1;
+    const strong = tableStrongCol(data.strongCol, row.length, badgeCol);
     // 数字列走等宽（与站点表格一致），名称列仍是正文栈；400/24 列里夹的中文会落到雅黑
     const fonts = row.map((_, ci): [number, number, string] =>
       ci === strong
@@ -1314,10 +1339,15 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
           ? [700, 26, FONT]
           : [400, 24, FONT_NUM],
     );
-    const tw = row.map((cell, ci) => {
-      font(ctx, fonts[ci][0], fonts[ci][1], fonts[ci][2]);
-      return ctx.measureText(cell).width;
-    });
+    const tw = tableBudgetWidths(
+      row.map((cell, ci) => {
+        if (ci === badgeCol) return 0; // 队徽列不走文本量宽，预算恒按徽标盒宽
+        font(ctx, fonts[ci][0], fonts[ci][1], fonts[ci][2]);
+        return ctx.measureText(cell).width;
+      }),
+      badgeCol,
+      BADGE,
+    );
     // 相邻数字文本的最小间距（列里文字都居中，这个值直接决定两块数字之间的留白）：
     // 预算 = 2×min(左距, 右距)，两侧各让 GAP。12 是「3 位数之间也不贴住」的下限：
     // 数字列按 3 位数定宽（≈54px）后，两位数的实际空档 ≈25px，GAP 只在 3 位数的行上生效
@@ -1325,6 +1355,7 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
     const cellMax = row.map((_, ci) => colWs[ci] - 16);
     const nameDrawn = new Map<number, number>();
     nameCols.forEach((ci) => {
+      if (ci === badgeCol) return; // 队徽列不参与文本预算协商
       const start = colLeft[ci] + padL(ci);
       const rightEdge =
         ci + 1 < row.length && !nameCols.has(ci + 1)
@@ -1338,7 +1369,7 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
       nameDrawn.set(ci, ctx.measureText(fitNameCell(ctx, row[ci], cellMax[ci], 700, 26)).width);
     });
     row.forEach((_, ci) => {
-      if (nameCols.has(ci)) return;
+      if (nameCols.has(ci) || ci === badgeCol) return; // 名称列与队徽列都不参与数字列预算协商
       const c = colLeft[ci] + colWs[ci] / 2;
       const edgeL =
         ci === 0

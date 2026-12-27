@@ -5,8 +5,10 @@ import {
   CARD_W,
   tableBadgeBox,
   tableBadgeLogoUrls,
+  tableBudgetWidths,
   tableCardMetrics,
   tableColumnLayout,
+  tableStrongCol,
 } from "../src/lib/share";
 
 describe("tableCardMetrics", () => {
@@ -45,6 +47,62 @@ describe("tableColumnLayout", () => {
   it("不传 colWidths 时由 columns 均分", () => {
     const { colWs } = tableColumnLayout([1, 1, 1], 954);
     for (const cw of colWs) expect(cw).toBeCloseTo(286, 6);
+  });
+
+  it("权重和 <= 0 时退化为均分，不产生 NaN/Infinity", () => {
+    for (const weights of [
+      [0, 0, 0],
+      [-1, 1],
+      [-2, -1],
+    ]) {
+      const { colWs, colLeft } = tableColumnLayout(weights, 890);
+      expect(colWs).toHaveLength(weights.length);
+      for (const cw of colWs) expect(cw).toBeCloseTo(794 / weights.length, 6);
+      expect(colLeft[0]).toBe(48);
+      expect(colLeft[weights.length - 1] + colWs[weights.length - 1]).toBeCloseTo(48 + 794, 6);
+    }
+    expect(tableColumnLayout([], 890)).toEqual({ colWs: [], colLeft: [] });
+  });
+});
+
+describe("tableBudgetWidths", () => {
+  it("队徽列预算恒为 32px 徽标盒：row[badgeCol] 非空或为空都不变", () => {
+    expect(tableBudgetWidths([24, 180, 0, 90], 2, 32)).toEqual([24, 180, 32, 90]);
+    expect(tableBudgetWidths([24, 180, 240, 90], 2, 32)).toEqual([24, 180, 32, 90]);
+    // 缺省 / 越界 badgeCol 原样返回
+    expect(tableBudgetWidths([24, 180, 0], null, 32)).toEqual([24, 180, 0]);
+    expect(tableBudgetWidths([24, 180, 0], 9, 32)).toEqual([24, 180, 0]);
+  });
+
+  it("队徽列邻列按徽标盒让位，不被空/超长 row[badgeCol] 文本挤占或贴住", () => {
+    const { colWs, colLeft } = tableColumnLayout([1, 3, 1], 890);
+    const badgeCol = 2;
+    const box = tableBadgeBox(colLeft[badgeCol], colWs[badgeCol], 0, 64, 32);
+    const center = colLeft[badgeCol] + colWs[badgeCol] / 2;
+    for (const budget of [
+      tableBudgetWidths([30, 100, 0], badgeCol, 32),
+      tableBudgetWidths([30, 100, 300], badgeCol, 32),
+    ]) {
+      // 邻列计算的徽标左/右缘与 32px 徽标盒完全一致（左邻让出 20/12px 间距后不压徽标）
+      expect(center - budget[badgeCol] / 2).toBeCloseTo(box.x, 6);
+      expect(budget[badgeCol]).toBe(32);
+      expect(center + budget[badgeCol] / 2).toBeCloseTo(box.x + 32, 6);
+    }
+  });
+});
+
+describe("tableStrongCol", () => {
+  it("未传 strongCol 时默认末列", () => {
+    expect(tableStrongCol(undefined, 11, null)).toBe(10);
+    expect(tableStrongCol(undefined, 12, 9)).toBe(11);
+  });
+
+  it("默认末列恰好是队徽列时回退前一列，不再把队徽列当加粗列", () => {
+    expect(tableStrongCol(undefined, 12, 11)).toBe(10);
+  });
+
+  it("显式 strongCol 始终生效", () => {
+    expect(tableStrongCol(9, 12, 11)).toBe(9);
   });
 });
 
