@@ -49,7 +49,8 @@ export async function writeReadModel(
  * 级联删除后再调用就找不到它们了（只清得掉赛事级三行，战报行变孤儿）。
  *
  * 全局 feed 行（kind='feed', model_key='0'）刻意不在这里清：它跨赛事聚合，
- * 赛事增删由 5 分钟 cron 的 rebuild=feed 全量重写，清掉只会让首页多一次 503。
+ * 赛事级内容由 feed_item 分段在增量重建中替换，全量重建/修复由 feed 任务负责，
+ * 清掉只会让首页多一次 503。
  */
 export async function deleteTournamentReadModels(
   db: D1Database,
@@ -75,9 +76,12 @@ export async function deleteTournamentReadModels(
  */
 export function rebuildReadModel(env: Bindings, query: string): Promise<Response> | null {
   if (!env.COMPUTE) return null;
-  const tid = new URLSearchParams(query).get("tid");
-  // 沿用已上线的 DO ID：赛事级读模型落在 standings:${tid}，全局读模型落 standings:global。
-  const id = env.COMPUTE.idFromName(tid ? `standings:${tid}` : "standings:global");
+  const params = new URLSearchParams(query);
+  const isFeed = params.get("rebuild") === "feed";
+  const tid = params.get("tid");
+  // feed 的 tid 增量会重算 weekly 并改写 feed/0；若按 standings:${tid} 分到多个 DO，
+  // 不同赛事的 feed job 会并发读改写 feed/0。所有 feed 模式固定进 global DO 串行执行。
+  const id = env.COMPUTE.idFromName(isFeed || !tid ? "standings:global" : `standings:${tid}`);
   return env.COMPUTE.get(id).fetch(`https://compute.internal/rebuild?${query}`);
 }
 
