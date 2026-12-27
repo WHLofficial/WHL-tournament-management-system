@@ -3,13 +3,59 @@ import type { AppEnv, Bindings } from "../env";
 import { enqueueBackgroundJob } from "./background-jobs";
 
 /**
- * 公开读模型的五种行：赛事级三种 + 单场战报 + 全局快讯流。主键另一半由 model_key 区分。
- * feed 是全局行（model_key='0'），不随赛事生命周期增删；见 deleteTournamentReadModels。
+ * 公开读模型的行种类：赛事级三种 + 单场战报 + 全局快讯流 + 赛程列表（按过滤条件多键）。
+ * 主键另一半由 model_key 区分；feed 是全局行（model_key='0'），不随赛事生命周期增删。
  */
-export type ReadModelKind = "standings" | "toplists" | "stats" | "report" | "feed";
+export type ReadModelKind = "standings" | "toplists" | "stats" | "report" | "feed" | "matches";
 
 export function readModelKey(id: number): string {
   return String(id);
+}
+
+/** 赛程列表读模型键：无过滤 / 仅 stage / 仅 round / 两者。 */
+export function matchesModelKey(
+  tid: number,
+  stageId: number | null,
+  round: number | null
+): string {
+  let key = String(tid);
+  if (stageId !== null) key += `|s=${stageId}`;
+  if (round !== null) key += `|r=${round}`;
+  return key;
+}
+
+export function matchesMetaKey(tid: number): string {
+  return `${tid}|__meta`;
+}
+
+/** 按 kind+model_key 精确读一行；未命中返回 null。 */
+export async function readReadModelByKey(
+  db: D1Database,
+  kind: ReadModelKind,
+  modelKey: string
+): Promise<string | null> {
+  const r = await db
+    .prepare("SELECT body FROM public_read_model WHERE kind = ? AND model_key = ?")
+    .bind(kind, modelKey)
+    .first<{ body: string }>();
+  return r?.body ?? null;
+}
+
+/** 按 kind+model_key 整行 upsert：同一 kind+key 只保留最新一份物化响应体。 */
+export async function writeReadModelByKey(
+  db: D1Database,
+  kind: ReadModelKind,
+  modelKey: string,
+  body: string
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO public_read_model (kind, model_key, body, updated_at)
+       VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+       ON CONFLICT(kind, model_key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`
+    )
+    .bind(kind, modelKey, body)
+    .run();
 }
 
 /** 读一行读模型；未命中返回 null（调用方决定回源或 503）。 */
@@ -18,11 +64,7 @@ export async function readReadModel(
   kind: ReadModelKind,
   id: number
 ): Promise<string | null> {
-  const r = await db
-    .prepare("SELECT body FROM public_read_model WHERE kind = ? AND model_key = ?")
-    .bind(kind, readModelKey(id))
-    .first<{ body: string }>();
-  return r?.body ?? null;
+  return readReadModelByKey(db, kind, readModelKey(id));
 }
 
 /** 整行 upsert：同一 kind+id 只保留最新一份物化响应体。 */
@@ -32,14 +74,35 @@ export async function writeReadModel(
   id: number,
   body: string
 ): Promise<void> {
-  await db
+  return writeReadModelByKey(db, kind, readModelKey(id), body);
+}
+
+/**
+ * 重写该赛事的赛程列表读模型：同一事务里删掉旧的 `matches` 键再写入新 entries。
+ * 键以 `${tid}` 或 `${tid}|` 开头，天然不会命中其他赛事（如 8 不匹配 81）。
+ */
+export async function replaceMatchesReadModels(
+  db: D1Database,
+  tournamentId: number,
+  entries: { key: string; body: string }[]
+): Promise<void> {
+  const tid = String(tournamentId);
+  const del = db
     .prepare(
-      `INSERT INTO public_read_model (kind, model_key, body, updated_at)
-       VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-       ON CONFLICT(kind, model_key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`
+      `DELETE FROM public_read_model
+       WHERE kind = 'matches' AND (model_key = ? OR model_key LIKE ?)`
     )
-    .bind(kind, readModelKey(id), body)
-    .run();
+    .bind(tid, `${tid}|%`);
+  const upserts = entries.map(({ key, body }) =>
+    db
+      .prepare(
+        `INSERT INTO public_read_model (kind, model_key, body, updated_at)
+         VALUES ('matches', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         ON CONFLICT(kind, model_key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`
+      )
+      .bind(key, body)
+  );
+  await db.batch([del, ...upserts]);
 }
 
 /**
@@ -61,9 +124,15 @@ export async function deleteTournamentReadModels(
        WHERE (kind IN ('standings','toplists','stats') AND model_key = ?)
           OR (kind = 'report' AND model_key IN (
             SELECT CAST(m.id AS TEXT) FROM match m JOIN stage s ON s.id = m.stage_id WHERE s.tournament_id = ?
-          ))`
+          ))
+          OR (kind = 'matches' AND (model_key = ? OR model_key LIKE ?))`
     )
-    .bind(readModelKey(tournamentId), tournamentId)
+    .bind(
+      readModelKey(tournamentId),
+      tournamentId,
+      readModelKey(tournamentId),
+      `${tournamentId}|%`
+    )
     .run();
 }
 
