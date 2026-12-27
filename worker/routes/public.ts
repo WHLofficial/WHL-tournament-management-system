@@ -16,7 +16,12 @@ import type {
   TeamTacticsDTO,
   TacticXIPlayerDTO,
 } from "../../shared/types";
-import { readStageStandings, tiebreakersFromConfigJson } from "../lib/standings";
+import {
+  attachNextOpponents,
+  overlayNextOnStandingsBody,
+  readStageStandings,
+  tiebreakersFromConfigJson,
+} from "../lib/standings";
 import { loadQualifierContext } from "../lib/qualifierSource";
 import { firstRoundSeatLabels } from "../lib/qualifiers";
 import { parseRankZoneSettings } from "../../shared/rankZones";
@@ -1447,11 +1452,21 @@ app.get("/tournaments/:id/standings", async (c) => {
   if (!t) return c.json({ message: "赛事不存在或未发布" }, 404);
 
   const body = await readReadModel(c.env.DB, "standings", id);
-  if (body !== null) return readModelResponse(c, body);
+  if (body !== null) {
+    let overlaid: string | null = null;
+    try {
+      overlaid = await overlayNextOnStandingsBody(c.env.DB, id, body);
+    } catch {
+      // 旧读模型 body 畸形时原样返回，不让接口 500
+      overlaid = null;
+    }
+    return readModelResponse(c, overlaid ?? body);
+  }
   if (c.env.COMPUTE) return readModelMiss(c, `rebuild=standings&tid=${id}`);
 
   // 无 COMPUTE（测试/本地）：回退现算
   const standings = await readStageStandings(c.env.DB, id);
+  await attachNextOpponents(c.env.DB, id, standings);
   return c.body(
     JSON.stringify({
       standings,
