@@ -7895,7 +7895,11 @@ button.injury-kpi-action:hover {
   flex-direction: column;
   gap: 12px;
   padding: 16px 18px;
+  overscroll-behavior: contain;
 }
+
+/* 直接子项默认 flex-shrink:1；比赛分组 overflow:hidden 后最小高度为 0，超高时会被压扁裁剪且 body 失去滚动。 */
+.injury-drawer-body > * { flex-shrink: 0; }
 
 .injury-roll-card {
   display: flex;
