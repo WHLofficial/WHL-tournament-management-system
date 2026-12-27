@@ -79,8 +79,10 @@ export function rebuildReadModel(env: Bindings, query: string): Promise<Response
   const params = new URLSearchParams(query);
   const isFeed = params.get("rebuild") === "feed";
   const tid = params.get("tid");
-  // feed 的 tid 增量会重算 weekly 并改写 feed/0；若按 standings:${tid} 分到多个 DO，
-  // 不同赛事的 feed job 会并发读改写 feed/0。所有 feed 模式固定进 global DO 串行执行。
+  // feed 的 tid 增量会重算 weekly 并改写 feed/0；若按 standings:${tid} 拆到多个 DO，只会
+  // 扩大并发写 feed/0 的面。所有 feed 模式固定进 standings:global；真正让 feed 重建单飞的
+  // 是单一 background-job runner 逐条消费 read-model 任务（DO 本身只串行同一实例的 storage 等待，
+  // 不保证跨请求互斥）。
   const id = env.COMPUTE.idFromName(isFeed || !tid ? "standings:global" : `standings:${tid}`);
   return env.COMPUTE.get(id).fetch(`https://compute.internal/rebuild?${query}`);
 }

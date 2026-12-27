@@ -156,11 +156,11 @@ beforeEach(() => {
 });
 
 describe("ComputeDO rebuild=feed 各模式", () => {
-  it("未 seeded 全量：写两赛事段 + weekly、seeded/weekly_week/seed_attempts 重置，feed/0 与 buildFeed 顺序一致", async () => {
+  it("未 seeded 全量：写两赛事段 + weekly、seeded/weekly_week/seed_attempts/weekly_attempts 重置，feed/0 与 buildFeed 顺序一致且镜像同内容", async () => {
     const fx = seedFixture();
     fx.sqlite
       .prepare(
-        "INSERT INTO feed_meta (key, value) VALUES ('seed_attempts', '3'), ('seed_last_attempt_at', '2026-01-01T00:00:00Z') ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        "INSERT INTO feed_meta (key, value) VALUES ('seed_attempts', '3'), ('seed_last_attempt_at', '2026-01-01T00:00:00Z'), ('weekly_attempts', '5') ON CONFLICT(key) DO UPDATE SET value = excluded.value",
       )
       .run();
     const doInstance = computeDo(fx.env, fx.ctx);
@@ -180,6 +180,7 @@ describe("ComputeDO rebuild=feed 各模式", () => {
     expect(meta.weekly_week).toBe(shanghaiMonday(new Date()));
     expect(meta.seed_attempts).toBe("0");
     expect(meta.seed_last_attempt_at).toBe("");
+    expect(meta.weekly_attempts).toBe("0");
 
     const row = feedRow(fx.sqlite);
     expect(row).not.toBeNull();
@@ -187,10 +188,10 @@ describe("ComputeDO rebuild=feed 各模式", () => {
     expect(row!.items).toEqual(await listTopFeedItems(fx.env.DB, 50));
     const built = await buildFeed(fx.env.DB, { limit: 50 });
     expect(row!.items.map((i) => i.id)).toEqual(built.map((i) => i.id));
-    expect(fx.store.get("read:feed:0")).toBeDefined();
+    expect(JSON.parse(fx.store.get("read:feed:0")!)).toEqual(row);
   });
 
-  it("已 seeded 且 feed/0 可用：无 force 跳过不写不构建；force=1 与 full=1 才重建", async () => {
+  it("已 seeded 且 feed/0 可用：无 force 跳过不写不构建；force=1 才重建", async () => {
     const fx = seedFixture();
     const doInstance = computeDo(fx.env, fx.ctx);
     expect((await doFetch(doInstance, "rebuild=feed")).status).toBe(200);
@@ -209,12 +210,6 @@ describe("ComputeDO rebuild=feed 各模式", () => {
     const forced = await doFetch(doInstance, "rebuild=feed&force=1");
     expect(forced.status).toBe(200);
     expect(await forced.json()).toMatchObject({ ok: true, rebuild: "feed" });
-    expect(feedSpy.buildTournamentFeedItems).toHaveBeenCalled();
-
-    feedSpy.buildTournamentFeedItems.mockClear();
-    const full = await doFetch(doInstance, "rebuild=feed&full=1");
-    expect(full.status).toBe(200);
-    expect(await full.json()).toMatchObject({ ok: true, rebuild: "feed" });
     expect(feedSpy.buildTournamentFeedItems).toHaveBeenCalled();
   });
 
@@ -307,6 +302,7 @@ describe("ComputeDO rebuild=feed 各模式", () => {
     const top = await listTopFeedItems(fx.env.DB, 50);
     expect(feedRow(fx.sqlite)!.items).toEqual(top);
     expect(top).toHaveLength(50);
+    expect(JSON.parse(fx.store.get("read:feed:0")!)).toEqual({ items: top });
 
     // 已有 feed/0 时也覆盖为最新 top50（人为写入过期内容）
     fx.sqlite
@@ -419,6 +415,17 @@ describe("runReadModelJob 增量失败重试", () => {
     expect(sqlAll<{ payload: string }>(sqlite, "SELECT payload FROM background_job")).toEqual([
       { payload: "rebuild=feed&tid=7&retry=1" },
     ]);
+  });
+
+  it("非 feed 失败不写 feed 增量重试", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    applyMigrations(sqlite);
+    const env = { DB: createTestD1(sqlite), COMPUTE: failingCompute() } as unknown as Bindings;
+
+    await expect(runReadModelJob(env, "rebuild=standings&tid=7")).rejects.toThrow(
+      /read-model rebuild failed: 500/,
+    );
+    expect(sqlAll(sqlite, "SELECT * FROM background_job")).toHaveLength(0);
   });
 
   it("成功路径不写重试任务", async () => {
