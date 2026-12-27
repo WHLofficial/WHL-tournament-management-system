@@ -1355,6 +1355,12 @@ describe("管理端伤停页", () => {
     expect(css).toContain(".injury-drawer { width: 100%; }");
     expect(css).toContain(".injury-foot-actions");
   });
+
+  it("抽屉滚动容器的直接子项不被 flex 压缩，长比赛列表可滚动", () => {
+    const css = readFileSync("src/styles.css", "utf8");
+    expect(css).toMatch(/\.injury-drawer-body\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0;/);
+    expect(css).toMatch(/\.injury-drawer-body\s*\{[^}]*overscroll-behavior:\s*contain;/);
+  });
 });
 
 describe("伤停页 tab 与 URL 同步", () => {
