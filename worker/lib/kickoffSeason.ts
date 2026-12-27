@@ -24,6 +24,7 @@ import {
   scheduleWindow,
   type History,
   type Slot,
+  type SlotPreference,
 } from "./kickoffScheduler";
 
 // ---------- 类型 ----------
@@ -148,6 +149,11 @@ export type SeasonViolation = {
    */
   day?: number;
   time?: string;
+  /**
+   * 历史遗留：牵涉的场次全部已开赛/完赛（status !== pending），重排改不了。
+   * 保留在 violations 里展示，但不计入指标、不卡提交/公布。
+   */
+  legacy?: boolean;
 };
 
 /** P2 解释落位：把某场假设放到一个 slot，问「会撞什么、同段别处怎么样」。 */
@@ -924,6 +930,7 @@ export function auditSeason(
 
   const placements = data.placements;
   const segmentsById = new Map(data.segments.map((s) => [s.id, s]));
+  const matchStatusById = new Map((data.matches ?? []).map((m) => [m.id, m.status]));
   const out: SeasonViolation[] = [];
 
   // 没有窗口映射：已排的从 placements 里查，未排的从 matches 里补（同一场只报一次）。
@@ -1136,15 +1143,40 @@ export function auditSeason(
     (n, p) => n + (parseTime(p.time) >= LATE_KICKOFF_MINUTES ? 1 : 0),
     0
   );
+  const allFrozen = (ids: number[]): boolean =>
+    ids.length > 0 &&
+    ids.every((id) => {
+      const st = matchStatusById.get(id);
+      return st != null && st !== "pending";
+    });
+  const violations: SeasonViolation[] = out.map((v) => {
+    let legacy = false;
+    if (v.matchId > 0) {
+      const ids = [v.matchId];
+      if (v.relatedMatchId != null) ids.push(v.relatedMatchId);
+      legacy = allFrozen(ids);
+    } else if (v.matchId === 0 && v.segmentId != null && v.day != null && v.time != null) {
+      const bucket = checkable.filter(
+        (p) =>
+          p.segmentId === v.segmentId &&
+          p.day === v.day &&
+          p.time === v.time &&
+          !p.override
+      );
+      legacy = allFrozen(bucket.map((p) => p.matchId));
+    }
+    return legacy ? { ...v, legacy: true } : v;
+  });
+  const actionable = violations.filter((v) => !v.legacy);
   const metrics: SeasonMetrics = {
-    hard: out.filter((v) => v.level === "hard").length,
-    soft: out.filter((v) => v.level === "soft").length,
-    report: out.filter((v) => v.level === "report").length,
+    hard: actionable.filter((v) => v.level === "hard").length,
+    soft: actionable.filter((v) => v.level === "soft").length,
+    report: actionable.filter((v) => v.level === "report").length,
     minGapHours: pairs === 0 ? null : minGap,
     lateRatio: placements.length === 0 ? 0 : late / placements.length,
     maxConsecutiveLoad: maxLoad,
   };
-  return { violations: out, metrics };
+  return { violations, metrics };
 }
 
 /** 整季体检（只出违规清单；要指标用 auditSeason）。preview/commit/PATCH/publish/restore 统一走它。 */
@@ -1313,7 +1345,7 @@ export function seasonCommitGate(violations: SeasonViolation[]): {
   canCommit: boolean;
   hard: SeasonViolation[];
 } {
-  const hard = violations.filter((v) => v.level === "hard");
+  const hard = violations.filter((v) => v.level === "hard" && !v.legacy);
   return { canCommit: hard.length === 0, hard };
 }
 
@@ -1797,9 +1829,14 @@ export async function scheduleSeason(
   if (pinConflicts.length > 0) throw new SeasonPinConflictError(pinConflicts);
   for (const id of pinByMatch.keys()) movable.delete(id);
 
-  // 1) 初始化：scheduleWindow 逐段跑，历史（上一场时刻）跨段累积
-  const state = new Map<number, SlotPos>();
-  {
+  // 1) 初始化：每套候选按自己的策略与 seed 跑 scheduleWindow（分散用天/档），历史跨段累积。
+  //    A = 稳定顺序 + 最晚档（旧口径）；B = 随机顺序 + 随机平局偏好；C = 随机顺序 + 最早档。
+  const buildInitialState = (
+    seed: number,
+    strategy: { preference: SlotPreference; randomize: boolean }
+  ): Map<number, SlotPos> => {
+    const st = new Map<number, SlotPos>();
+    const rng = strategy.randomize ? mulberry32(seed) : undefined;
     const events: Array<{ at: number; teamId: number; wasHome: boolean }> = [];
     for (const p of data.placements) {
       // 可动场和钉住场的旧时刻都不进历史：前者由求解重排，后者以钉子档位为准
@@ -1838,9 +1875,11 @@ export async function scheduleSeason(
             pool: eff.pool,
             matches: schedMatches,
             history,
+            preference: strategy.preference,
+            random: rng,
           });
           for (const a of assignments) {
-            state.set(a.matchId, { segmentId: seg.id, day: a.day, time: a.time });
+            st.set(a.matchId, { segmentId: seg.id, day: a.day, time: a.time });
             const m = movable.get(a.matchId)!;
             const at = absHours(seg.week, a.day, a.time);
             if (m.homeTeamId != null) events.push({ at, teamId: m.homeTeamId, wasHome: true });
@@ -1856,13 +1895,13 @@ export async function scheduleSeason(
         if (p.awayTeamId != null) events.push({ at, teamId: p.awayTeamId, wasHome: false });
       }
     }
-  }
+    return st;
+  };
 
-  const assignedIds = new Set(state.keys());
   // 不动场 = 提案没覆盖的现有时刻（unplaced 场保留旧时刻，不凭空消失）；
   // 钉住场次单独覆盖：以钉子档位为准，不用库里的旧时刻（两者可能不同）。
-  const fixed = [
-    ...data.placements.filter((p) => !assignedIds.has(p.matchId) && !pinByMatch.has(p.matchId)),
+  const fixedFor = (positions: Map<number, SlotPos>): SeasonPlacement[] => [
+    ...data.placements.filter((p) => !positions.has(p.matchId) && !pinByMatch.has(p.matchId)),
     ...pinPlacements,
   ];
 
@@ -1902,8 +1941,8 @@ export async function scheduleSeason(
         };
       });
   const auditOf = (positions: Map<number, SlotPos>): SeasonAudit => {
-    // fixed 里可能还留着「可动但初始化没排上」的旧时刻；搜索把它排上位后要摘掉，避免一场算两次
-    const fixedForState = fixed.filter((p) => !positions.has(p.matchId));
+    // fixedFor 里可能还留着「可动但初始化没排上」的旧时刻；搜索把它排上位后要摘掉，避免一场算两次
+    const fixedForState = fixedFor(positions).filter((p) => !positions.has(p.matchId));
     return auditSeason(
       {
         placements: [...fixedForState, ...placementsOf(positions)],
@@ -1916,31 +1955,76 @@ export async function scheduleSeason(
       rules
     );
   };
-  type Cost = { hard: number; soft: number; report: number };
-  const costOf = (a: SeasonAudit): Cost => ({
-    hard: a.metrics.hard,
-    soft: a.metrics.soft,
-    report: a.metrics.report,
-  });
-  // 字典序：hard 永远压过任意多 soft/report；软冲突之后再比 report。
-  const costLess = (a: Cost, b: Cost): boolean =>
-    a.hard !== b.hard
-      ? a.hard < b.hard
-      : a.soft !== b.soft
-        ? a.soft < b.soft
-        : a.report < b.report;
+  type Cost = {
+    hard: number;
+    soft: number;
+    report: number;
+    /** 同段同天同时刻的场次对数（越少越分散开球） */
+    simultaneousPairs: number;
+    /** 同段同天的场次对数（越少越不会把可用日空着不用） */
+    dayPairs: number;
+    /** 晚场（>=20:00）场次数，越少越好 */
+    lateCount: number;
+  };
+  const costOf = (a: SeasonAudit, positions: Map<number, SlotPos>): Cost => {
+    const slotCounts = new Map<string, number>();
+    const dayCounts = new Map<string, number>();
+    let simultaneousPairs = 0;
+    let dayPairs = 0;
+    let lateCount = 0;
+    const all = [...fixedFor(positions).filter((p) => !positions.has(p.matchId)), ...placementsOf(positions)];
+    for (const p of all) {
+      const slotKey = `${p.segmentId}|${p.week}|${p.day}|${p.time}`;
+      const prev = slotCounts.get(slotKey) ?? 0;
+      simultaneousPairs += prev;
+      slotCounts.set(slotKey, prev + 1);
+      const dayKey = `${p.segmentId}|${p.week}|${p.day}`;
+      const dprev = dayCounts.get(dayKey) ?? 0;
+      dayPairs += dprev;
+      dayCounts.set(dayKey, dprev + 1);
+      try {
+        if (parseTime(p.time) >= LATE_KICKOFF_MINUTES) lateCount += 1;
+      } catch {
+        // 历史脏时刻由 auditSeason 报 hard，这里不计入偏好
+      }
+    }
+    return {
+      hard: a.metrics.hard,
+      soft: a.metrics.soft,
+      report: a.metrics.report,
+      simultaneousPairs,
+      dayPairs,
+      lateCount,
+    };
+  };
+  // 字典序：hard > soft > report > 同时开球配对 > 同日扎堆 > 晚场数
+  const costLess = (a: Cost, b: Cost): boolean => {
+    if (a.hard !== b.hard) return a.hard < b.hard;
+    if (a.soft !== b.soft) return a.soft < b.soft;
+    if (a.report !== b.report) return a.report < b.report;
+    if (a.simultaneousPairs !== b.simultaneousPairs)
+      return a.simultaneousPairs < b.simultaneousPairs;
+    if (a.dayPairs !== b.dayPairs) return a.dayPairs < b.dayPairs;
+    return a.lateCount < b.lateCount;
+  };
   const costLe = (a: Cost, b: Cost): boolean => !costLess(b, a);
 
-  // 3) 三套候选：同一个初始化，三个 seed 各自搜
+  // 3) 三套候选：三种初始化策略 + 三个 seed 各自搜
   const baseSeed = opts.seed ?? SEASON_SCHEDULER_SEED;
   const steps = opts.steps ?? SEASON_SCHEDULER_STEPS;
+  const strategies: Array<{ preference: SlotPreference; randomize: boolean }> = [
+    { preference: "late", randomize: false },
+    { preference: "random", randomize: true },
+    { preference: "early", randomize: true },
+  ];
   const candidates: SeasonCandidate[] = [];
   for (let k = 0; k < CANDIDATE_KEYS.length; k += 1) {
     const seed = baseSeed + k * CANDIDATE_SEED_STRIDE;
     const rng = mulberry32(seed);
-    let cur = new Map(state);
+    const strategy = strategies[k % strategies.length];
+    let cur = buildInitialState(seed, strategy);
     let audit = auditOf(cur);
-    let cost = costOf(audit);
+    let cost = costOf(audit, cur);
     let best = new Map(cur);
     let bestAudit = audit;
     let bestCost = cost;
@@ -1951,7 +2035,7 @@ export async function scheduleSeason(
       const prev = cur.get(move.matchId);
       applySeasonMove(cur, move);
       const nextAudit = auditOf(cur);
-      const nextCost = costOf(nextAudit);
+      const nextCost = costOf(nextAudit, cur);
       if (costLe(nextCost, cost)) {
         // 接受：等代价也走（平台游走，帮搜索挪出平顶）；best 只记更优
         cost = nextCost;
@@ -1967,7 +2051,7 @@ export async function scheduleSeason(
       }
     }
     const assignments = placementsOf(best);
-    const fixedForBest = fixed.filter((p) => !best.has(p.matchId));
+    const fixedForBest = fixedFor(best).filter((p) => !best.has(p.matchId));
     const bestAssignedIds = new Set(best.keys());
     candidates.push({
       key: CANDIDATE_KEYS[k],

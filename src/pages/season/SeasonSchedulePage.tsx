@@ -166,7 +166,8 @@ export function SeasonSchedulePage() {
     setSelectedSegmentId(null);
   }, [seasonId]);
 
-  const hardTotal = overview?.violations.filter((v) => v.level === "hard").length ?? 0;
+  const hardTotal =
+    overview?.violations.filter((v) => v.level === "hard" && !v.legacy).length ?? 0;
   const seasonNumber = overview ? seasonNumberFromName(overview.season.name, seasonId) : seasonId;
   const latestRevision = overview?.revisions[0] ?? null;
   const publishDisabled =

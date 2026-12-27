@@ -979,6 +979,30 @@ describe("赛季排期页 · 宽屏总览", () => {
     expect(revBtns[0].title).toContain("必须解决");
   });
 
+  it("历史遗留（legacy）硬冲突不阻塞公布：按钮可用、提示里不算硬冲突", async () => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      const base = overviewFixture();
+      const legacy = {
+        ...base,
+        violations: base.violations.map((v) =>
+          v.level === "hard" ? { ...v, legacy: true } : v
+        ),
+      };
+      if (path === "/api/admin/seasons/1/schedule") return legacy;
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+    mountPage("/admin/seasons/1/schedule?view=board");
+    await flush();
+    await flush();
+
+    const publish = button("公布");
+    expect(publish.disabled).toBe(false);
+    expect(publish.title).not.toContain("还有 1 处时间冲突没解决");
+    expect(host!.querySelector(".season-conflict-pill")).toBeNull();
+    expect(host!.textContent).not.toContain("处时间冲突必须先解决");
+  });
+
   it("版本轨道：公布走 publish、恢复走 restore/1（confirm mock），成功后刷新并出 toast", async () => {
     // 整季无硬冲突时公布才可用：把 violations 换成只剩 report
     apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {

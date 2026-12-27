@@ -62,6 +62,8 @@ export type SeasonViolationDto = {
   relatedMatchId?: number;
   day?: number;
   time?: string;
+  /** 历史遗留（牵涉场次都已完赛/不可重排）：仅展示，不算硬冲突、不阻塞提交/公布 */
+  legacy?: boolean;
 };
 
 export type RevisionDto = {
