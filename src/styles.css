@@ -1148,6 +1148,10 @@ button.btn.ghost:hover:not(:disabled) {
    本列不设宽就被撑成 269px 的空档，把「赛…积分」一串挤到表格中间（实测）；
    7em ≈ 92px = 5 个圆点 76px + 左右各 8px 内边距，刚好够 */
 .standings-table .form-col { text-align: right; white-space: nowrap; width: 7em; }
+/* 下轮列：固定窄列只放 20px 队徽或「—」，居中不换行；宽度必须写死，
+   否则 width:100% 自动布局会把本列撑开，挤压「赛…积分」一串（同上面近 5 场列） */
+.standings-table .next-col { text-align: center; white-space: nowrap; width: 3.2em; }
+.next-opp { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; line-height: 1; }
 .standings-table tbody tr:nth-child(2n) { background: #fafcf9; }
 .pen-hint { font-weight: 400; font-size: 11px; }
 .standings-note { font-size: 12px; margin-top: 6px; }
@@ -3545,6 +3549,10 @@ button.add-stage {
   /* 近 5 场圆点在 360px 屏放不下，窄屏整列隐藏（信息仍能在详情页看到） */
   .standings-table .form-col {
     display: none;
+  }
+  /* 「下轮」列窄屏保留可见：表格本身就是横滚容器，列宽固定不压缩、不挤队名列 */
+  .standings-table .next-col {
+    width: 3.2em;
   }
   /* 扣分面板窄屏改底部抽屉：赛事表在窄屏是横滚容器，绝对定位面板会被裁掉 */
   .deduct-panel {
