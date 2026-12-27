@@ -17,8 +17,11 @@ export const FEED_META_KEYS = [
 ] as const;
 export type FeedMetaKey = (typeof FEED_META_KEYS)[number];
 
-/** 分块大小：每条 INSERT 最多 30 条，deleteExcept 也按 30 个 tid 分块，避免绑定参数堆到单条语句上限。 */
-const CHUNK_SIZE = 30;
+/** 每条 INSERT 最多 25 条（25×4=100 绑定参数，D1 单条语句上限 100）。 */
+const INSERT_CHUNK = 25;
+
+/** deleteExcept 按 30 个 tid 分块（每个 tid 1 个绑定参数）。 */
+const DELETE_CHUNK = 30;
 
 /** 同段替换的语句列表：一条 DELETE + 按 30 条分块的多行 INSERT，交给同一个 batch。 */
 function segmentStatements(
@@ -29,8 +32,8 @@ function segmentStatements(
   const statements: D1PreparedStatement[] = [
     db.prepare("DELETE FROM feed_item WHERE segment = ?").bind(segment),
   ];
-  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
-    const chunk = items.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < items.length; i += INSERT_CHUNK) {
+    const chunk = items.slice(i, i + INSERT_CHUNK);
     const placeholders = chunk.map(() => "(?,?,?,?)").join(",");
     statements.push(
       db
@@ -41,7 +44,7 @@ function segmentStatements(
           ...chunk.flatMap((item) => [
             item.id,
             segment,
-            item.at ?? "",
+            item.at,
             JSON.stringify(item),
           ]),
         ),
@@ -73,8 +76,8 @@ export async function deleteFeedTournamentSegmentsExcept(
     await db.prepare("DELETE FROM feed_item WHERE segment LIKE 'tournament:%'").run();
     return;
   }
-  for (let i = 0; i < keepTids.length; i += CHUNK_SIZE) {
-    const chunk = keepTids.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < keepTids.length; i += DELETE_CHUNK) {
+    const chunk = keepTids.slice(i, i + DELETE_CHUNK);
     const placeholders = chunk.map(() => "?").join(",");
     await db
       .prepare(

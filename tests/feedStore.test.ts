@@ -130,6 +130,39 @@ it("listTopFeedItems 按 at DESC, id ASC 取前 3（输入 60 条也只返回 3�
   expect(top).toEqual([items[59], items[0], items[1]]);
 });
 
+it("listTopFeedItems 按 at DESC, id ASC，at 为 NULL 的条目沉底且原样存 NULL", async () => {
+  const { sqlite, db } = fresh();
+  await replaceFeedSegment(db, "tournament:1", [
+    item("match:null", null),
+    item("match:2", "2026-03-02T00:00:00.000Z"),
+    item("match:1", "2026-03-02T00:00:00.000Z"),
+    item("match:0", "2026-03-01T00:00:00.000Z"),
+  ]);
+  await replaceWeeklySegment(db, item("weekly:null", null, { kind: "weekly" }));
+
+  const stored = sqlGet<{ at: string | null }>(
+    sqlite,
+    "SELECT at FROM feed_item WHERE id = ?",
+    "match:null",
+  );
+  expect(stored!.at).toBeNull();
+  const weeklyStored = sqlGet<{ at: string | null }>(
+    sqlite,
+    "SELECT at FROM feed_item WHERE id = ?",
+    "weekly:null",
+  );
+  expect(weeklyStored!.at).toBeNull();
+
+  const top = await listTopFeedItems(db, 10);
+  expect(top.map((x) => x.id)).toEqual([
+    "match:1",
+    "match:2",
+    "match:0",
+    "match:null",
+    "weekly:null",
+  ]);
+});
+
 it("listTopFeedItems 默认取 50，limit 收敛到 1–50", async () => {
   const { db } = fresh();
   const items = Array.from({ length: 60 }, (_, i) =>
@@ -202,7 +235,7 @@ it("FEED_META_KEYS 列出全部元数据键", () => {
   ]);
 });
 
-it("replaceFeedSegment 110 条按 30 条分块，不在单条语句里堆绑定参数", async () => {
+it("replaceFeedSegment 110 条按 25 条分块（每条 ≤100 绑定参数），同一 batch 完成", async () => {
   const { sqlite, db: raw } = fresh();
   const paramsPerInsert: number[] = [];
   let batchCalls = 0;
@@ -230,8 +263,8 @@ it("replaceFeedSegment 110 条按 30 条分块，不在单条语句里堆绑定�
 
   expect(idsOf(sqlite, "tournament:1")).toHaveLength(110);
   expect(batchCalls).toBe(1);
-  // 110 条 → 30+30+30+20：每条 INSERT 最多 30 个元组（4 个绑定/元组）
-  expect(paramsPerInsert).toEqual([120, 120, 120, 80]);
+  // 110 条 → 25×4+10：每条 INSERT 最多 25 个元组（4 个绑定/元组，≤ D1 100 参数上限）
+  expect(paramsPerInsert).toEqual([100, 100, 100, 100, 40]);
 });
 
 it("hasUsableFeedReadModel：无 feed/0、坏 JSON、非对象、items 非数组都算不可用", async () => {
