@@ -1020,6 +1020,8 @@ app.post("/:id/recalc", async (c) => {
   if (body != null && body.dryRun != null && typeof body.dryRun !== "boolean")
     return c.json({ message: "dryRun 必须是布尔值" }, 400);
   const dryRun = body?.dryRun === true;
+  // 赛事归属必须在重算写入前解析，用于成功后触发 feed 分段重建。
+  const matchId = await loadInjuryMatchId(c.env.DB, id);
 
   const outcome = await recalcInjuryLifecycle(
     c.env.DB,
@@ -1048,6 +1050,7 @@ app.post("/:id/recalc", async (c) => {
       status
     );
   }
+  if (!dryRun) await enqueueInjuryFeed(c.env, c.env.DB, matchId);
   const misses = await listInjuryMissesById(c.env.DB, id);
   return c.json({
     ok: true,
@@ -1120,6 +1123,7 @@ app.post("/:id/backfill", async (c) => {
       status
     );
   }
+  if (!outcome.dryRun) await enqueueInjuryFeed(c.env, c.env.DB, row.match_id);
   const misses = await listInjuryMissesById(c.env.DB, id);
   return c.json({
     ok: true,
@@ -1190,10 +1194,20 @@ app.delete("/:id", async (c) => {
     .first<{ id: number; event_id: number; player_id: number | null; match_id: number }>();
   if (!row) return c.json({ message: "登记不存在" }, 404);
   // tid 必须在删除前解析：删除后 injury→event 的挂靠链就断了。
-  const tid = await tournamentIdOfFinishedMatch(c.env.DB, row.match_id);
+  // 一次查询同时拿到赛事与比赛状态：finished 触发 toplists，任意状态都触发 feed。
+  let tid: number | null = null;
   let feedTid: number | null = null;
   try {
-    feedTid = await tournamentIdOfMatch(c.env.DB, row.match_id);
+    const target = await c.env.DB.prepare(
+      `SELECT s.tournament_id AS tid, m.status AS status
+         FROM match m JOIN stage s ON s.id = m.stage_id WHERE m.id = ?`
+    )
+      .bind(row.match_id)
+      .first<{ tid: number; status: string }>();
+    if (target) {
+      feedTid = target.tid;
+      if (target.status === "finished") tid = target.tid;
+    }
   } catch (e) {
     console.error("feed enqueue failed:", e instanceof Error ? e.message : e);
   }

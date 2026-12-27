@@ -370,8 +370,8 @@ app.post("/:id/finish", async (c) => {
       auditStmt(c.env.DB, user.id, action, id, auditDetail),
     ];
     await c.env.DB.batch(statements);
-    // 重算终场（已完赛再加终场）直接重排 feed 分段；首次终场/弃赛由 finish cron phaseCron 入队
-    if (action === "match_rescore") await enqueueFeedRebuild(c.env, ctx.tournamentId);
+    // 已完赛比赛的改判/弃权改判直接重排 feed 分段；首次终场/弃权由 finish cron phaseCron 入队
+    if (m.status === "finished") await enqueueFeedRebuild(c.env, ctx.tournamentId);
 
     // 提交后才读最终 generation（并发的另一次终场可能已经把它顶高）
     const job = await c.env.DB.prepare(
