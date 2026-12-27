@@ -134,6 +134,21 @@ export async function fetchTournamentFinished(
   return (res.results ?? []).map(toFinished);
 }
 
+// 单赛事全部完赛（降序）：feed 赛事段构建的原料（含弃权/轮空，按赛事一次取全）
+export async function fetchTournamentFinishedDesc(
+  db: D1Database,
+  tid: number
+): Promise<FinishedMatch[]> {
+  const res = await db
+    .prepare(
+      `${FINISHED_COLS} ${FINISHED_FROM} WHERE s.tournament_id = ? AND t.status != 'draft' AND m.status = 'finished'
+       ORDER BY m.finished_at DESC, m.id DESC`
+    )
+    .bind(tid)
+    .all<FinishedRow>();
+  return (res.results ?? []).map(toFinished);
+}
+
 // 单场任意状态读取（战报只对 finished 出文，判定在调用方）
 export async function fetchMatchById(db: D1Database, mid: number): Promise<FinishedMatch | null> {
   const row = await db
