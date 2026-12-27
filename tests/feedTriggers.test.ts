@@ -399,6 +399,32 @@ describe("feed triggers: injuries", () => {
     expect(feedPayloads(sqlite)).toEqual([]);
     expect(compute.idFromName).not.toHaveBeenCalled();
   });
+
+  it("已存在伤病但伤病事件找不到对应比赛时返回 200、无 500、不入队", async () => {
+    const { sqlite, env } = injuriesFixture();
+    const compute = stubCompute(env);
+    sqlite.exec("PRAGMA foreign_keys = OFF");
+    try {
+      sqlite
+        .prepare(
+          "INSERT INTO match_event (id, match_id, entry_id, player_id, type, minute, created_by) VALUES (950, 999999, 500, 100, 'injury_minor', 30, 1)"
+        )
+        .run();
+      sqlite
+        .prepare(
+          "INSERT INTO injury (id, team_id, player_id, event_id, injury_name) VALUES (50, 10, 100, 950, '踝关节扭伤')"
+        )
+        .run();
+    } finally {
+      sqlite.exec("PRAGMA foreign_keys = ON");
+    }
+    clearJobs(sqlite);
+
+    const res = await del(env, "/api/admin/injuries/50");
+    expect(res.status).toBe(200);
+    expect(feedPayloads(sqlite)).toEqual([]);
+    expect(compute.idFromName).not.toHaveBeenCalled();
+  });
 });
 
 function teamsFixture() {
@@ -833,7 +859,7 @@ describe("feed triggers: schedule", () => {
     clearJobs(sqlite);
 
     const { sqlite: s2, env: e2 } = scheduleFixture();
-    stubCompute(e2);
+    const compute2 = stubCompute(e2);
     await post(e2, "/api/admin/tournaments/8/stages/80/generate", {});
     s2.prepare("UPDATE match SET status = 'finished' WHERE stage_id = 80").run();
     clearJobs(s2);
@@ -841,6 +867,7 @@ describe("feed triggers: schedule", () => {
     expect(fail.status).toBe(409);
     expect(feedPayloads(s2)).toEqual([]);
     expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(compute2.idFromName).not.toHaveBeenCalled();
   });
 
   it("淘汰赛首轮整批落位（applyBracketChange 路径）入队 feed 重建", async () => {
@@ -958,11 +985,12 @@ describe("feed triggers: schedule", () => {
     clearJobs(sqlite);
 
     const { sqlite: s2, env: e2 } = scheduleFixture();
-    stubCompute(e2);
+    const compute2 = stubCompute(e2);
     const fail = await post(e2, "/api/admin/tournaments/8/stages/80/complete-double", {});
     expect(fail.status).toBe(400);
     expect(feedPayloads(s2)).toEqual([]);
     expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(compute2.idFromName).not.toHaveBeenCalled();
   });
 });
 
@@ -1014,6 +1042,37 @@ function recalcFixture() {
     .prepare("INSERT INTO match_event (id, match_id, entry_id, player_id, type, minute, created_by) VALUES (901, 800, 501, 101, 'injury_minor', 31, 1)")
     .run();
   return { sqlite, db };
+}
+
+/** 同赛季第二个赛事（同一球队 10 参赛），用于验证跨赛事伤停缺阵变化会同时入队两个赛事。 */
+function addSecondTournamentWindow(sqlite: DatabaseSync, matchId: number, status = "pending") {
+  sqlite
+    .prepare(
+      "INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (8, 1, '联赛8', 'round_robin', 'running', 1)"
+    )
+    .run();
+  sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (80, 8, 'round_robin', 1)").run();
+  sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (600, 8, 10, 1)").run();
+  sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (601, 8, 11, 2)").run();
+  sqlite
+    .prepare(
+      "INSERT INTO round_window (id, season_id, tournament_id, stream, round, leg, week, day_start, day_end) VALUES (401, 9, 8, 'league', 1, NULL, 1, 1, 7)"
+    )
+    .run();
+  sqlite
+    .prepare("INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round) VALUES (80, 1, 0, 401, 1)")
+    .run();
+  sqlite
+    .prepare(
+      "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, score_home, score_away, status, kickoff_week, kickoff_day, finished_at) VALUES (?, 80, 1, 1, 600, 601, ?, ?, ?, 4, 1, ?)"
+    )
+    .run(
+      matchId,
+      status === "finished" ? 1 : null,
+      status === "finished" ? 0 : null,
+      status,
+      status === "finished" ? ISO : null
+    );
 }
 
 function insertAutoInjury(
@@ -1223,6 +1282,7 @@ describe("feed triggers: injury recalc", () => {
     });
     expect(created.status).toBe(200);
     const id = ((await created.json()) as { id: number }).id;
+    addSecondTournamentWindow(sqlite, 850);
     clearJobs(sqlite);
 
     sqlite.prepare("UPDATE match SET kickoff_week = 4, kickoff_day = 1 WHERE id = 801").run();
@@ -1231,9 +1291,10 @@ describe("feed triggers: injury recalc", () => {
     expect(feedPayloads(sqlite)).toEqual([]);
     clearJobs(sqlite);
 
+    sqlite.prepare("UPDATE match SET kickoff_week = 1, kickoff_day = 4 WHERE id = 850").run();
     const recalc = await post(env, `/api/admin/injuries/${id}/recalc`, {});
     expect(recalc.status).toBe(200);
-    expect(feedPayloads(sqlite)).toEqual(["rebuild=feed&tid=7"]);
+    expect(feedPayloads(sqlite).sort()).toEqual(["rebuild=feed&tid=7", "rebuild=feed&tid=8"]);
 
     clearJobs(sqlite);
     const missing = await post(env, "/api/admin/injuries/99999/recalc", {});
@@ -1259,10 +1320,14 @@ describe("feed triggers: injury recalc", () => {
     });
     expect(created.status).toBe(200);
     const id = ((await created.json()) as { id: number }).id;
+    addSecondTournamentWindow(sqlite, 850, "finished");
     clearJobs(sqlite);
 
     sqlite
       .prepare("UPDATE match SET kickoff_week = 1, kickoff_day = 2 WHERE id = 802")
+      .run();
+    sqlite
+      .prepare("UPDATE match SET kickoff_week = 1, kickoff_day = 4 WHERE id = 850")
       .run();
 
     const noConfirm = await post(env, `/api/admin/injuries/${id}/backfill`, {});
@@ -1272,7 +1337,7 @@ describe("feed triggers: injury recalc", () => {
 
     const backfill = await post(env, `/api/admin/injuries/${id}/backfill`, { confirm: true });
     expect(backfill.status).toBe(200);
-    expect(feedPayloads(sqlite)).toEqual(["rebuild=feed&tid=7"]);
+    expect(feedPayloads(sqlite).sort()).toEqual(["rebuild=feed&tid=7", "rebuild=feed&tid=8"]);
 
     clearJobs(sqlite);
     const missing = await post(env, "/api/admin/injuries/99999/backfill", { confirm: true });

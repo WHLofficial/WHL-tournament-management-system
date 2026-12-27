@@ -669,7 +669,7 @@ function finishTarget(row: ScopeRow): { stageId: number; generation: number } | 
 }
 
 /** 伤停重算写入落库后，按发生变化的比赛/伤停反查赛事并触发 feed 分段重建。 */
-async function enqueueFeedForChanges(
+export async function enqueueFeedForChanges(
   env: Bindings,
   changedMatchIds: Set<number>,
   healedInjuryIds: Set<number>,
