@@ -10,8 +10,10 @@ import type { TournamentDetailDTO } from "../../shared/types";
 import { weekdayCn } from "../lib/kickoff";
 import {
   competitionOfName,
+  relatedViolationLabel,
   roundDisplayOf,
   STREAM_LABEL,
+  violationSubject,
   type Competition,
 } from "./season/data";
 
@@ -58,6 +60,11 @@ type SeasonIssue = {
   teamId?: number;
   segmentId?: number | null;
   relatedMatchId?: number;
+  matchLabel?: string;
+  relatedMatchLabel?: string;
+  teamName?: string;
+  segmentLabel?: string;
+  relatedSegmentLabel?: string;
 };
 
 type ScheduleResp = {
@@ -506,8 +513,8 @@ export default function KickoffTab({
             {seasonIssues.map((v, idx) => (
               <li key={idx}>
                 {v.level === "hard" ? "⛔" : v.level === "soft" ? "⚠️" : "💬"}{" "}
-                {v.matchId > 0 ? `#${v.matchId}` : "段容量"}
-                {v.relatedMatchId != null ? `（与 #${v.relatedMatchId} 相邻）` : ""} {v.reason}
+                {v.matchId > 0 ? violationSubject(v) : (v.segmentLabel ?? "段容量")}
+                {v.relatedMatchId != null ? `（与 ${relatedViolationLabel(v)} 相邻）` : ""} {v.reason}
               </li>
             ))}
           </ul>

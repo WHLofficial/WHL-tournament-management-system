@@ -110,6 +110,8 @@ export type SeasonData = {
   unmatched: SeasonMatch[];
   /** 每段一条的时刻池（体检的容量/末轮同开、引擎的档位都从这里来） */
   pools: SegmentPool[];
+  /** 0039 映射明细：体检把段翻成「赛事 · 第 N 轮」可读标签用（旧调用方可不传，退回 ID 文案） */
+  stageRoundWindows?: StageRoundWindowDto[];
 };
 
 export type SeasonRule = {
@@ -148,6 +150,15 @@ export type SeasonViolation = {
    */
   day?: number;
   time?: string;
+  /**
+   * 可读上下文（展示用）：id 仍是机器键，前端优先展示这些标签。
+   * 旧调用方不传 matches / stageRoundWindows 时保持缺省，前端回落到 #id 文案。
+   */
+  matchLabel?: string;
+  relatedMatchLabel?: string;
+  teamName?: string;
+  segmentLabel?: string;
+  relatedSegmentLabel?: string;
 };
 
 /** P2 解释落位：把某场假设放到一个 slot，问「会撞什么、同段别处怎么样」。 */
@@ -559,7 +570,8 @@ export async function loadSeasonData(db: D1Database, seasonId: number): Promise<
       m.kickoffTime != null
   );
   const pools = await loadSeasonPools(db, seasonId, segments);
-  return { season, segments, matches, placements, unmatched, pools };
+  const stageRoundWindows = await listStageRoundWindows(db, seasonId, mappingRows);
+  return { season, segments, matches, placements, unmatched, pools, stageRoundWindows };
 }
 
 /** 解析 round_window.slot_override；口径与 routes/admin/kickoff.ts 的 parseOverride 一致。 */
@@ -891,6 +903,72 @@ export type SeasonMetrics = {
 
 export type SeasonAudit = { violations: SeasonViolation[]; metrics: SeasonMetrics };
 
+type SeasonAuditInput = Pick<SeasonData, "placements" | "segments"> & {
+  pools?: SegmentPool[];
+  season?: SeasonRow | null;
+  /** 0039：给了就连未排场次一起查「没有窗口映射」；不给则维持旧口径（只查已排的）。 */
+  matches?: SeasonMatch[];
+  /** 0039：给了就把段翻成「赛事 · 第 N 轮」可读标签；不给则保持 ID 口径。 */
+  stageRoundWindows?: StageRoundWindowDto[];
+};
+
+const STREAM_LABEL_FALLBACK: Record<string, string> = {
+  league: "联赛",
+  playoff: "季后赛",
+  group: "小组赛",
+  elim: "淘汰赛",
+  qualifier: "资格赛",
+};
+
+const CUP_ELIM_STAGE_NAMES = ["1/4 决赛", "半决赛", "决赛"] as const;
+
+/**
+ * 排期段的人类可读标签（赛事 · 轮次），与前端 roundDisplayOf 同口径。
+ * 缺 tournamentName 或映射时返回 undefined，调用方回落旧文案。
+ */
+function seasonSegmentLabel(
+  seg: SeasonSegment,
+  mappings: StageRoundWindowDto[] | undefined
+): string | undefined {
+  if (!seg.tournamentName) return undefined;
+  const rows = (mappings ?? []).filter((r) => r.windowId === seg.id);
+  const displayRound = rows.length > 0 ? rows[0]!.displayRound : undefined;
+  const stageId = rows[0]?.stageId;
+  const stageRoundCount =
+    stageId == null
+      ? undefined
+      : Math.max(
+          0,
+          ...(mappings ?? [])
+            .filter((r) => r.stageId === stageId && r.displayRound != null)
+            .map((r) => r.displayRound as number)
+        ) || undefined;
+  const legPart = seg.leg != null ? `（第 ${seg.leg} 回合）` : "";
+  let roundText: string;
+  if (displayRound === undefined) {
+    const streamLabel = STREAM_LABEL_FALLBACK[seg.stream] ?? seg.stream;
+    roundText = `${streamLabel}第 ${seg.round} 轮${legPart}`;
+  } else if (displayRound == null) {
+    const legText = seg.leg === 1 ? "首回合" : seg.leg === 2 ? "次回合" : null;
+    roundText = legText ? `升级附加赛 · ${legText}` : "升级附加赛";
+  } else if (seg.competition === "cup" && seg.stream === "elim") {
+    const stageName =
+      stageRoundCount === CUP_ELIM_STAGE_NAMES.length
+        ? CUP_ELIM_STAGE_NAMES[displayRound - 1]
+        : undefined;
+    roundText =
+      stageName != null
+        ? `${stageName}${legPart}`
+        : `淘汰赛第 ${displayRound} 轮${legPart}`;
+  } else if (seg.competition === "sub" && seg.stream === "playoff") {
+    roundText = `决赛阶段第 ${displayRound} 轮`;
+  } else {
+    const streamLabel = STREAM_LABEL_FALLBACK[seg.stream] ?? seg.stream;
+    roundText = `${streamLabel}第 ${displayRound} 轮${legPart}`;
+  }
+  return `${seg.tournamentName} · ${roundText}`;
+}
+
 /**
  * 整季体检 + 指标（S2 完整版）。一次扫描覆盖：
  *   1. 映射不到窗口的场次（hard，0039 起含未排的：给了 matches 就一起查）；
@@ -901,12 +979,7 @@ export type SeasonAudit = { violations: SeasonViolation[]; metrics: SeasonMetric
  * 池检查只对「配了池子的段」生效（库里没配 time_pool 时无从校验，跳过不报假冲突）。
  */
 export function auditSeason(
-  data: Pick<SeasonData, "placements" | "segments"> & {
-    pools?: SegmentPool[];
-    season?: SeasonRow | null;
-    /** 0039：给了就连未排场次一起查「没有窗口映射」；不给则维持旧口径（只查已排的）。 */
-    matches?: SeasonMatch[];
-  },
+  data: SeasonAuditInput,
   rules: SeasonRule[] = []
 ): SeasonAudit {
   const pools = data.pools ?? [];
@@ -925,6 +998,34 @@ export function auditSeason(
   const placements = data.placements;
   const segmentsById = new Map(data.segments.map((s) => [s.id, s]));
   const out: SeasonViolation[] = [];
+
+  // 可读上下文（展示用）：场次对阵、球队名、排期段标签。取不到时保持 undefined，前端回落 #id。
+  const matchesById = new Map((data.matches ?? []).map((m) => [m.id, m]));
+  const placementsByMatchId = new Map(placements.map((p) => [p.matchId, p]));
+  const teamNameById = new Map<number, string>();
+  for (const m of data.matches ?? []) {
+    if (m.homeTeamId != null && m.homeTeamName) teamNameById.set(m.homeTeamId, m.homeTeamName);
+    if (m.awayTeamId != null && m.awayTeamName) teamNameById.set(m.awayTeamId, m.awayTeamName);
+  }
+  const matchLabelOf = (matchId: number): string | undefined => {
+    const m = matchesById.get(matchId);
+    if (!m) return undefined;
+    if (m.homeTeamName == null && m.awayTeamName == null) return undefined;
+    return `${m.homeTeamName ?? "主队"} vs ${m.awayTeamName ?? "客队"}`;
+  };
+  const segmentLabelCache = new Map<number, string | undefined>();
+  const segmentLabelFor = (segmentId: number | null | undefined): string | undefined => {
+    if (segmentId == null) return undefined;
+    if (segmentLabelCache.has(segmentId)) return segmentLabelCache.get(segmentId);
+    const seg = segmentsById.get(segmentId);
+    // 只有带排期窗口映射的调用方（loadSeasonData）才切到可读文案；旧的纯体检调用保持原串。
+    const label =
+      data.stageRoundWindows != null && seg
+        ? seasonSegmentLabel(seg, data.stageRoundWindows)
+        : undefined;
+    segmentLabelCache.set(segmentId, label);
+    return label;
+  };
 
   // 没有窗口映射：已排的从 placements 里查，未排的从 matches 里补（同一场只报一次）。
   const unmappedScheduled = new Set<number>();
@@ -1009,6 +1110,15 @@ export function auditSeason(
       // 两连主：只影响软约束（64h）豁免；48h 硬线一律不豁免
       const exempt =
         rule.consecutiveHomeExempt && prev.p.homeTeamId === team && cur.p.homeTeamId === team;
+      // 有队名 / 对手场次信息时出可读文案；上下文缺失（旧调用方 / 合成数据）保持旧文案不动。
+      const teamName = teamNameById.get(team);
+      const teamLabel = teamName ?? `队伍 ${team}`;
+      const prevMatchLabel = matchLabelOf(prev.p.matchId);
+      const prevSegLabel = segmentLabelFor(prev.p.segmentId);
+      const prevText = prevMatchLabel
+        ? `上一场：${prevMatchLabel}${prevSegLabel ? `（${prevSegLabel}）` : ""}`
+        : null;
+      const readable = teamName != null || prevText != null;
       if (gap < rule.minGapHours) {
         out.push({
           matchId: cur.p.matchId,
@@ -1016,7 +1126,9 @@ export function auditSeason(
           level: "hard",
           teamId: team,
           segmentId: cur.p.segmentId,
-          reason: `队伍 ${team} 间隔 ${gap.toFixed(1)}h < ${rule.minGapHours}h`,
+          reason: readable
+            ? `${teamLabel} 与上一场间隔 ${gap.toFixed(1)}h < ${rule.minGapHours}h${prevText ? `（${prevText}）` : ""}`
+            : `队伍 ${team} 间隔 ${gap.toFixed(1)}h < ${rule.minGapHours}h`,
         });
       } else if (gap < rule.softGapHours && !exempt) {
         out.push({
@@ -1025,7 +1137,9 @@ export function auditSeason(
           level: "soft",
           teamId: team,
           segmentId: cur.p.segmentId,
-          reason: `队伍 ${team} 间隔 ${gap.toFixed(1)}h < ${rule.softGapHours}h（非两连主）`,
+          reason: readable
+            ? `${teamLabel} 与上一场间隔 ${gap.toFixed(1)}h < ${rule.softGapHours}h（非两连主${prevText ? `；${prevText}` : ""}）`
+            : `队伍 ${team} 间隔 ${gap.toFixed(1)}h < ${rule.softGapHours}h（非两连主）`,
         });
       } else if (gap < rule.reportGapHours) {
         out.push({
@@ -1034,7 +1148,9 @@ export function auditSeason(
           level: "report",
           teamId: team,
           segmentId: cur.p.segmentId,
-          reason: `队伍 ${team} 间隔 ${gap.toFixed(1)}h < ${rule.reportGapHours}h（备用报告）`,
+          reason: readable
+            ? `${teamLabel} 与上一场间隔 ${gap.toFixed(1)}h < ${rule.reportGapHours}h（备用报告${prevText ? `；${prevText}` : ""}）`
+            : `队伍 ${team} 间隔 ${gap.toFixed(1)}h < ${rule.reportGapHours}h（备用报告）`,
         });
       }
     }
@@ -1053,12 +1169,15 @@ export function auditSeason(
   for (const p of checkable) {
     if (p.override || p.segmentId == null) continue;
     const seg = segmentsById.get(p.segmentId);
+    const segLabel = segmentLabelFor(p.segmentId);
     if (seg && p.week !== seg.week) {
       out.push({
         matchId: p.matchId,
         level: "hard",
         segmentId: p.segmentId,
-        reason: `第 ${p.week} 周与排期段第 ${seg.week} 周不一致`,
+        reason: segLabel
+          ? `${segLabel}：第 ${p.week} 周与排期段第 ${seg.week} 周不一致`
+          : `第 ${p.week} 周与排期段第 ${seg.week} 周不一致`,
       });
     }
     const pool = poolsById.get(p.segmentId);
@@ -1068,7 +1187,9 @@ export function auditSeason(
         matchId: p.matchId,
         level: "hard",
         segmentId: p.segmentId,
-        reason: `第 ${p.day} 天不在排期段 ${pool.dayStart}–${pool.dayEnd}`,
+        reason: segLabel
+          ? `${segLabel}：第 ${p.day} 天不在排期段 ${pool.dayStart}–${pool.dayEnd}`
+          : `第 ${p.day} 天不在排期段 ${pool.dayStart}–${pool.dayEnd}`,
       });
     }
     // 空池也要先校验天/周，否则 day=0/9 的脏数据会被 continue 放过去。
@@ -1079,7 +1200,9 @@ export function auditSeason(
         matchId: p.matchId,
         level: "hard",
         segmentId: p.segmentId,
-        reason: `时刻 ${p.time} 不在第 ${p.day} 天的池子`,
+        reason: segLabel
+          ? `${segLabel}：时刻 ${p.time} 不在第 ${p.day} 天可用时刻池`
+          : `时刻 ${p.time} 不在第 ${p.day} 天的池子`,
       });
     }
     const key = `${p.segmentId}|${p.day}|${p.time}`;
@@ -1095,13 +1218,16 @@ export function auditSeason(
     // 末轮同开的段：引擎折叠到同档时容量放开到整轮场次（cap=max(playable,1)），审计对齐口径；
     // 是否真的同开由下面的末轮检查单独把关，这里不再重复报容量。
     if (pool?.lastRound && ruleFor(meta.segmentId).lastRoundSimultaneous) continue;
+    const segLabel = segmentLabelFor(meta.segmentId);
     out.push({
       matchId: 0,
       level: "hard",
       segmentId: meta.segmentId,
       day: meta.day,
       time: meta.time,
-      reason: `第 ${meta.day} 天 ${meta.time} 档超出容量 ${n}/${slot.cap}`,
+      reason: segLabel
+        ? `${segLabel}：第 ${meta.day} 天 ${meta.time} 档最多 ${slot.cap} 场，实际排了 ${n} 场`
+        : `第 ${meta.day} 天 ${meta.time} 档超出容量 ${n}/${slot.cap}`,
     });
   }
 
@@ -1121,13 +1247,16 @@ export function auditSeason(
       else counts.set(key, { day: p.day, time: p.time, n: 1, at });
     }
     const ref = [...counts.values()].sort((a, b) => b.n - a.n || a.at - b.at)[0];
+    const segLabel = segmentLabelFor(pool.segmentId);
     for (const p of inSeg) {
       if (p.day === ref.day && p.time === ref.time) continue;
       out.push({
         matchId: p.matchId,
         level: "hard",
         segmentId: pool.segmentId,
-        reason: `末轮应同开：该场在第 ${p.day} 天 ${p.time}，基准是第 ${ref.day} 天 ${ref.time}`,
+        reason: segLabel
+          ? `${segLabel}：末轮应同开，该场在第 ${p.day} 天 ${p.time}，基准是第 ${ref.day} 天 ${ref.time}`
+          : `末轮应同开：该场在第 ${p.day} 天 ${p.time}，基准是第 ${ref.day} 天 ${ref.time}`,
       });
     }
   }
@@ -1144,17 +1273,36 @@ export function auditSeason(
     lateRatio: placements.length === 0 ? 0 : late / placements.length,
     maxConsecutiveLoad: maxLoad,
   };
-  return { violations: out, metrics };
+  // 附加展示标签（不改 id 字段、不影响任何门槛判断）；上下文缺失时保持旧结构。
+  const violations = out.map((v): SeasonViolation => {
+    const enriched: SeasonViolation = { ...v };
+    if (v.matchId > 0) {
+      const label = matchLabelOf(v.matchId);
+      if (label) enriched.matchLabel = label;
+    }
+    if (v.relatedMatchId != null) {
+      const related = matchLabelOf(v.relatedMatchId);
+      if (related) enriched.relatedMatchLabel = related;
+      const relPlacement = placementsByMatchId.get(v.relatedMatchId);
+      const relSeg = segmentLabelFor(relPlacement?.segmentId);
+      if (relSeg) enriched.relatedSegmentLabel = relSeg;
+    }
+    if (v.teamId != null) {
+      const name = teamNameById.get(v.teamId);
+      if (name) enriched.teamName = name;
+    }
+    if (v.segmentId != null) {
+      const label = segmentLabelFor(v.segmentId);
+      if (label) enriched.segmentLabel = label;
+    }
+    return enriched;
+  });
+  return { violations, metrics };
 }
 
 /** 整季体检（只出违规清单；要指标用 auditSeason）。preview/commit/PATCH/publish/restore 统一走它。 */
 export function validateSeason(
-  data: Pick<SeasonData, "placements" | "segments"> & {
-    pools?: SegmentPool[];
-    season?: SeasonRow | null;
-    /** 0039：给了就连未排场次一起查「没有窗口映射」；不给则维持旧口径（只查已排的）。 */
-    matches?: SeasonMatch[];
-  },
+  data: SeasonAuditInput,
   rules: SeasonRule[] = []
 ): SeasonViolation[] {
   return auditSeason(data, rules).violations;
@@ -1912,6 +2060,7 @@ export async function scheduleSeason(
         season: data.season,
         // 0039：候选体检也要看无映射的未排场次，别让它们混进「可以提交」的候选里。
         matches: data.matches,
+        stageRoundWindows: data.stageRoundWindows,
       },
       rules
     );
@@ -2832,7 +2981,14 @@ export async function restoreSeasonRevision(
   }
 
   const violations = validateSeason(
-    { segments: data.segments, placements, pools: data.pools, season: data.season, matches: data.matches },
+    {
+      segments: data.segments,
+      placements,
+      pools: data.pools,
+      season: data.season,
+      matches: data.matches,
+      stageRoundWindows: data.stageRoundWindows,
+    },
     rules
   );
 
