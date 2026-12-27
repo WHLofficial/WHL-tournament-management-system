@@ -11,7 +11,7 @@ import { Hono } from "hono";
 import type { AppEnv } from "../../env";
 import { accountAuditStmt } from "../../lib/audit";
 import { metaSyncLog, syncPlayerMeta } from "../../lib/clubMeta";
-import { fetchClubSquads, syncRosters } from "../../lib/clubRoster";
+import { enqueueFeedForRenamedTeams, fetchClubSquads, syncRosters } from "../../lib/clubRoster";
 import { afterRosterSyncScan } from "../../lib/injury-scan-triggers";
 import { rebuildPlayerHistory, runHistoryBackfill } from "../../lib/playerHistory";
 
@@ -43,7 +43,7 @@ app.post("/sync-rosters", async (c) => {
   } catch (e) {
     return c.json({ message: e instanceof Error ? e.message : "同步失败" }, 400);
   }
-  const { touchedPlayerIds, ...summary } = result;
+  const { touchedPlayerIds, renamedTeams, ...summary } = result;
 
   if (!dryRun) {
     await accountAuditStmt(c.env.DB, c.get("user")!.id, "player.sync_rosters", null, {
@@ -90,6 +90,7 @@ app.post("/sync-rosters", async (c) => {
     // 履历重建后开放窗口已是最终值：先同步伤停归属并入队 players 分片扫描，
     // 再跑历史回填（回填会跳过这批刚重建的人）。钩子内部吞异常，不影响同步响应。
     await afterRosterSyncScan(c.env, touchedPlayerIds, { actorUserId: c.get("user")!.id });
+    if (summary.renamed > 0) await enqueueFeedForRenamedTeams(c.env, renamedTeams);
     try {
       const r = await runHistoryBackfill(c.env, { skip: new Set(touchedPlayerIds) });
       console.log(

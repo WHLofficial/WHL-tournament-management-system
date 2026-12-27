@@ -24,6 +24,7 @@
 import type { Bindings } from "../env";
 import { metaSyncLog, syncPlayerMeta } from "./clubMeta";
 import { afterRosterSyncScan } from "./injury-scan-triggers";
+import { enqueueFeedRebuildForTeam } from "./feed-control";
 
 export interface ClubSquadPlayer {
   fcId: number;
@@ -67,9 +68,11 @@ export interface SyncSummary {
   skipped?: string;
 }
 
-/** 同步结果（touchedPlayerIds 只给 cron/路由内部用，绝不写进 API 响应） */
+/** 同步结果（内部字段只给 cron/路由用，绝不写进 API 响应） */
 export interface SyncResult extends SyncSummary {
   touchedPlayerIds: number[];
+  /** 本轮发生改名的全部队（按出现顺序去重、不受 renamedSample 的上限截断） */
+  renamedTeams: number[];
 }
 
 const SAMPLE_CAP = 20;
@@ -161,6 +164,7 @@ export async function syncRosters(
     renamedSample: [],
     unknownTeams: [],
     touchedPlayerIds: [],
+    renamedTeams: [],
   };
   if (squads.length === 0) {
     return { ...out, skipped: "俱乐部平台回了 0 支球队，按防御策略不动库" };
@@ -263,6 +267,7 @@ export async function syncRosters(
     );
     if (renamed) {
       out.renamed += 1;
+      if (!out.renamedTeams.includes(want.teamId)) out.renamedTeams.push(want.teamId);
       if (out.renamedSample.length < SAMPLE_CAP) {
         out.renamedSample.push({ id: fcId, from: cur.name, to: want.name });
       }
@@ -320,6 +325,28 @@ function awayRatio(absent: number, open: number): number {
   return open > 0 ? absent / open : 0;
 }
 
+/**
+ * 改名球队所属 S 范围内的赛事 → 入队 feed 分段重建。
+ * 只记日志不抛：名册同步成功与否不能取决于 feed 队列状态。
+ */
+export async function enqueueFeedForRenamedTeams(
+  env: Bindings,
+  renamedTeams: number[]
+): Promise<void> {
+  for (const teamId of renamedTeams) {
+    try {
+      const enqueued = await enqueueFeedRebuildForTeam(env, teamId);
+      if (enqueued.length === 0) {
+        console.warn(`[feed] 改名球队 ${teamId} 没有 S 范围赛事，跳过 feed 重建`);
+      }
+    } catch (e) {
+      console.warn(
+        `[feed] 改名球队 ${teamId} 入队失败：${e instanceof Error ? e.message : String(e)}`
+      );
+    }
+  }
+}
+
 /** 一轮名册同步的结果：ok=false 时调用方不得据此做履历回填（库可能没写成） */
 export interface RosterSyncRun {
   ok: boolean;
@@ -347,6 +374,8 @@ export async function runRosterSync(env: Bindings): Promise<RosterSyncRun> {
     // 名册落库后先把伤停归属跟到新队，再入队 players 分片扫描；重算不占请求路径。
     // 钩子内部自己吞异常：伤停是派生数据，不能把一次扫描入队失败记成名册同步失败。
     await afterRosterSyncScan(env, s.touchedPlayerIds, { actorUserId: null });
+    // 改名会进入 feed 条目展示：只对确实有改名的队触发其 S 范围赛事分段重建。
+    if (s.renamed > 0) await enqueueFeedForRenamedTeams(env, s.renamedTeams);
     // 名册对账完再补球员元数据（FC26 属性 / 徽章 / 身高，见 clubMeta.ts）。
     // meta 是附加展示数据：这里再兜一层，任何意外都只记日志，绝不让名册同步看起来失败。
     try {

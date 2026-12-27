@@ -17,6 +17,7 @@ import {
 import { accountAuditStmt } from "../lib/audit";
 import { requireAdminActor } from "../lib/adminActor";
 import { requirePermission, requirePwChanged } from "../middleware/auth";
+import { enqueueFeedFullSeed } from "../lib/feed-control";
 import { finishSettlingGate } from "./admin/settling";
 import teamsRoutes from "./admin/teams";
 import tournamentsRoutes from "./admin/tournaments";
@@ -66,6 +67,12 @@ app.route("/injuries", injuriesRoutes);
 app.route("/proxy-grants", proxyGrantsRoutes);
 // v4.0.0：POST /api/admin/sync-rosters —— 从俱乐部平台强制拉一次名册（定时任务走同一套 lib）
 app.route("/", rostersRoutes);
+
+// 管理台手动修复：强制全量重建公开 feed（只入队，不在请求里调 DO）
+app.post("/feed/rebuild", async (c) => {
+  const result = await enqueueFeedFullSeed(c.env, { force: true });
+  return c.json({ ok: true, queued: result === "enqueued" }, 202);
+});
 
 // 认证中心通道错误的统一分流：业务码原样给前端文案，未配置/不可达归为 502
 function authFail(c: Context<AppEnv>, e: unknown) {

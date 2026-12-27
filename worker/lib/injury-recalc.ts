@@ -9,6 +9,7 @@ import type { InjuryTrigger } from "../../shared/types";
 import { budgetedD1, DbQueryBudgetExceeded } from "./db-budget";
 import { enqueueBackgroundJob } from "./background-jobs";
 import { recalcInjuryLifecycle } from "./injuryLifecycle";
+import { enqueueFeedRebuild } from "./feed-control";
 import {
   dedupeKeys,
   entityKeysForMatchIds,
@@ -711,6 +712,9 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
     .run();
 
   const slice = ids.slice(cursor, cursor + size);
+  // 本 chunk 实际改变了伤停归属/状态的证据：终态落库后据此精确触发 feed 分段重建。
+  const changedMatchIds = new Set<number>();
+  const healedInjuryIds = new Set<number>();
   for (let i = 0; i < slice.length; i += 1) {
     try {
       const outcome = await recalcInjuryLifecycle(
@@ -723,6 +727,10 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
       if (!outcome.ok) {
         skipped += 1;
         lastSkippedCode = outcome.code;
+      } else if (!outcome.dryRun) {
+        for (const mid of outcome.added) changedMatchIds.add(mid);
+        for (const mid of outcome.removed) changedMatchIds.add(mid);
+        if (outcome.healed || outcome.unhealed) healedInjuryIds.add(outcome.injuryId);
       }
     } catch (err) {
       if (err instanceof DbQueryBudgetExceeded) {
@@ -882,6 +890,43 @@ async function runChunk(env: Bindings, scopeId: number): Promise<void> {
   }
 
   await checkpointDb.batch(statements);
+
+  // feed 触发在终态落库之后做，独立于 chunk 记账：解析不到赛事/入队失败只记日志，不影响 chunk 结果。
+  if (env.COMPUTE && (changedMatchIds.size > 0 || healedInjuryIds.size > 0)) {
+    try {
+      const tids = new Set<number>();
+      if (changedMatchIds.size > 0) {
+        const mids = [...changedMatchIds];
+        const placeholders = mids.map(() => "?").join(",");
+        const rows = await env.DB
+          .prepare(
+            `SELECT DISTINCT s.tournament_id AS tid
+               FROM match m JOIN stage s ON s.id = m.stage_id
+              WHERE m.id IN (${placeholders})`,
+          )
+          .bind(...mids)
+          .all<{ tid: number }>();
+        for (const r of rows.results) tids.add(r.tid);
+      }
+      for (const injuryId of healedInjuryIds) {
+        const r = await env.DB
+          .prepare(
+            `SELECT s.tournament_id AS tid
+               FROM injury i
+               JOIN match_event me ON me.id = i.event_id
+               JOIN match m ON m.id = me.match_id
+               JOIN stage s ON s.id = m.stage_id
+              WHERE i.id = ?`,
+          )
+          .bind(injuryId)
+          .first<{ tid: number }>();
+        if (r) tids.add(r.tid);
+      }
+      for (const tid of tids) await enqueueFeedRebuild(env, tid);
+    } catch (e) {
+      console.error("feed enqueue failed:", e instanceof Error ? e.message : String(e));
+    }
+  }
 }
 
 export async function runInjuryRecalcJob(env: Bindings, payload: string): Promise<void> {

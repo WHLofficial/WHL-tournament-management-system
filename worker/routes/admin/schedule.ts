@@ -23,6 +23,7 @@ import {
   type RebuildSource,
 } from "../../lib/rebuild-guard";
 import { enqueueBackgroundJob } from "../../lib/background-jobs";
+import { enqueueFeedRebuild } from "../../lib/feed-control";
 import { DbQueryBudgetExceeded } from "../../lib/db-budget";
 import {
   claimScheduleJob,
@@ -490,6 +491,7 @@ app.delete("/:id/stages/:stageId", async (c) => {
       ...(injuryIds.length ? { injuryIds } : {}),
       readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
     });
+    await enqueueFeedRebuild(c.env, tid);
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
     throw e;
@@ -513,6 +515,7 @@ app.patch("/:id/stages/:stageId/name", async (c) => {
   await c.env.DB.prepare("UPDATE stage SET name = ? WHERE id = ?")
     .bind(name === "" ? null : name, stageId)
     .run();
+  await enqueueFeedRebuild(c.env, tid);
   return c.json({ ok: true, name: name === "" ? null : name });
 });
 
@@ -782,6 +785,7 @@ app.post("/:id/stages/:stageId/generate", async (c) => {
     ...(injuryIds.length ? { injuryIds } : {}),
     readModelQueries: followUpOk ? [`rebuild=toplists,stats&tid=${tid}`] : [],
   });
+  if (followUpOk) await enqueueFeedRebuild(env, tid);
   return c.json({ created, rounds, balanced });
 });
 
@@ -1048,6 +1052,7 @@ async function runGroupScheduleJob(env: AppEnv["Bindings"], job: ScheduleJobExec
       ...(injuryIds.length ? { injuryIds } : {}),
       readModelQueries: followUpOk ? [`rebuild=toplists,stats&tid=${job.tid}`] : [],
     });
+    if (followUpOk) await enqueueFeedRebuild(env, job.tid);
   } catch (e) {
     // 预检/写入失败：只标记任务失败，旧赛程原样保留（DELETE 与写入同批，未执行即无变化）。
     await failScheduleJob(
@@ -1170,6 +1175,7 @@ export async function runScheduleJob(env: AppEnv["Bindings"], jobId: number): Pr
       ...(injuryIds.length ? { injuryIds } : {}),
       readModelQueries: followUpOk ? [`rebuild=toplists,stats&tid=${job.tid}`] : [],
     });
+    if (followUpOk) await enqueueFeedRebuild(env, job.tid);
   } catch (e) {
     // 7) 任何异常：任务标失败 + 记日志，不抛出
     await failScheduleJob(
@@ -1335,6 +1341,7 @@ async function applyBracketChange(
     ...(injuryIds.length ? { injuryIds } : {}),
     readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
   });
+  await enqueueFeedRebuild(env, tid);
 }
 
 // 追加首轮空场次（上限 16 场 = 32 支队），序号接在末尾
@@ -1668,6 +1675,7 @@ async function applyQualifierChange(
     ...(injuryIds.length ? { injuryIds } : {}),
     readModelQueries: [`rebuild=toplists,stats&tid=${stage.tournament_id}`],
   });
+  await enqueueFeedRebuild(env, stage.tournament_id);
 }
 
 app.get("/:id/stages/:stageId/qualifier", async (c) => {
@@ -1765,6 +1773,7 @@ app.delete("/:id/stages/:stageId/qualifier", async (c) => {
       ...(injuryIds.length ? { injuryIds } : {}),
       readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
     });
+    await enqueueFeedRebuild(c.env, tid);
     return c.json({ ok: true, deleted: n });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -1937,6 +1946,7 @@ app.patch("/:id/stages/:stageId/entries/:entryId/group", async (c) => {
     ...(injuryIds.length ? { injuryIds } : {}),
     readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
   });
+  await enqueueFeedRebuild(c.env, tid);
   return c.json({ ok: true, groupId, groupName });
 });
 
@@ -2068,6 +2078,7 @@ app.post("/:id/stages/:stageId/matches", async (c) => {
     matchIds: [matchId],
     readModelQueries: [`rebuild=toplists&tid=${tid}`],
   });
+  await enqueueFeedRebuild(c.env, tid);
   return c.json({ id: r.meta.last_row_id }, 201);
 });
 
@@ -2147,6 +2158,7 @@ app.post("/:id/stages/:stageId/matches/bulk", async (c) => {
     stageId,
     readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
   });
+  await enqueueFeedRebuild(c.env, tid);
   return c.json({ ok: true, created: clean.length, round });
 });
 
@@ -2296,6 +2308,7 @@ app.put("/:id/stages/:stageId/matches/batch", async (c) => {
     ...(injuryIds.length ? { injuryIds } : {}),
     readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
   });
+  await enqueueFeedRebuild(c.env, tid);
   return c.json({ ok: true, created: adds.length, deleted: deleteIds.length });
 });
 
@@ -2443,6 +2456,7 @@ app.delete("/:id/matches/:matchId", async (c) => {
     ...(injuryIds.length ? { injuryIds } : {}),
     readModelQueries: [`rebuild=toplists&tid=${tid}`],
   });
+  await enqueueFeedRebuild(c.env, tid);
   return c.json({ ok: true });
 });
 
@@ -2907,6 +2921,7 @@ app.delete("/:id/stages/:stageId/matches", async (c) => {
       ...(injuryIds.length ? { injuryIds } : {}),
       readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
     });
+    await enqueueFeedRebuild(c.env, tid);
     return c.json({ ok: true });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -3056,6 +3071,7 @@ app.post("/:id/stages/:stageId/complete-double", async (c) => {
       ...(injuryIds.length ? { injuryIds } : {}),
       readModelQueries: [`rebuild=toplists,stats&tid=${tid}`],
     });
+    await enqueueFeedRebuild(c.env, tid);
     return c.json({
       ok: true,
       created: first.length,

@@ -329,13 +329,11 @@ async function phaseCron(
       readModelQueries: [`rebuild=toplists&tid=${job.tournamentId}`],
     }),
   ];
-  // standings/stats 不等伤停；没有 COMPUTE（本地/测试）就不排，read_model_pending 保持 1
+  // standings/stats 与 feed 分段重建不等伤停；没有 COMPUTE（本地/测试）就不排，read_model_pending 保持 1
   if (env.COMPUTE) {
-    stmts.push(
-      env.DB.prepare("INSERT OR IGNORE INTO background_job (kind, payload) VALUES ('read-model', ?)").bind(
-        `rebuild=standings,stats&tid=${job.tournamentId}`,
-      ),
-    );
+    const insert = "INSERT OR IGNORE INTO background_job (kind, payload) VALUES ('read-model', ?)";
+    stmts.push(env.DB.prepare(insert).bind(`rebuild=standings,stats&tid=${job.tournamentId}`));
+    stmts.push(env.DB.prepare(insert).bind(`rebuild=feed&tid=${job.tournamentId}`));
   }
 
   return {

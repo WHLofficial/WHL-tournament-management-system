@@ -4,6 +4,7 @@ import { requirePermission } from "../../middleware/auth";
 import { firstRoundSizeError, type ManualRow } from "../../lib/manualBracket";
 import { publicTournamentUrls, purgePublicUrls } from "../../lib/public-cache";
 import { enqueueReadModelRebuild } from "../../lib/read-model";
+import { enqueueFeedRebuild } from "../../lib/feed-control";
 import { getSuspensionConfig } from "../../lib/suspension";
 import { fetchMatchLineup, LineupError } from "../../lib/lineup";
 import { loadLineupDiff } from "../../lib/lineupDiff";
@@ -174,6 +175,7 @@ app.post("/:id/start", async (c) => {
       c.env.DB.prepare("UPDATE match SET status = 'live' WHERE id = ?").bind(id),
       auditStmt(c.env.DB, c.get("user")!.id, "match_start", id, null),
     ]);
+    await enqueueFeedRebuild(c.env, ctx.tournamentId);
     return c.json({ ok: true });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -368,6 +370,8 @@ app.post("/:id/finish", async (c) => {
       auditStmt(c.env.DB, user.id, action, id, auditDetail),
     ];
     await c.env.DB.batch(statements);
+    // 重算终场（已完赛再加终场）直接重排 feed 分段；首次终场/弃赛由 finish cron phaseCron 入队
+    if (action === "match_rescore") await enqueueFeedRebuild(c.env, ctx.tournamentId);
 
     // 提交后才读最终 generation（并发的另一次终场可能已经把它顶高）
     const job = await c.env.DB.prepare(
@@ -553,6 +557,7 @@ app.post("/:id/events", async (c) => {
     const extras: Record<string, string> = {};
     if (notice) extras.notice = notice;
     if (m.status === "finished") await enqueueEventReadModels(c.env, ctx.tournamentId, id);
+    await enqueueFeedRebuild(c.env, ctx.tournamentId);
     if (live) {
       const score = scoreFromRows(m, (batchRes[2].results ?? []) as ScoreRow[]);
       return c.json({ ok: true, scoreHome: score.home, scoreAway: score.away, ...extras });
@@ -630,6 +635,7 @@ app.delete("/:id/events/:eventId", async (c) => {
       scoreAway = score.away;
     }
     if (m.status === "finished") await enqueueEventReadModels(c.env, ctx.tournamentId, id);
+    await enqueueFeedRebuild(c.env, ctx.tournamentId);
     return c.json({ ok: true, scoreHome, scoreAway });
   } catch (e) {
     if (e instanceof HttpError) return fail(c, e.status, e.message);
@@ -818,6 +824,7 @@ app.put("/:id/events/:eventId", async (c) => {
     const extras: Record<string, string> = {};
     if (notice) extras.notice = notice;
     if (m.status === "finished") await enqueueEventReadModels(c.env, ctx.tournamentId, id);
+    await enqueueFeedRebuild(c.env, ctx.tournamentId);
     if (live) {
       const score = scoreFromRows(m, (batchRes[2].results ?? []) as ScoreRow[]);
       return c.json({ ok: true, scoreHome: score.home, scoreAway: score.away, ...extras });
