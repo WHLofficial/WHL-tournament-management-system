@@ -151,7 +151,8 @@ const finishAndDrain = async (env: Env, matchId: number, body: Record<string, un
   if (res.status === 202) await drainFinish(env, matchId);
   return res;
 };
-const start = (env: Env, matchId: number) => post(env, `/api/admin/matches/${matchId}/start`, {});
+const start = (env: Env, matchId: number, ctx?: ReturnType<typeof execCtx>) =>
+  post(env, `/api/admin/matches/${matchId}/start`, {}, ctx);
 
 const eventUrl = (matchId: number) => `/api/admin/matches/${matchId}/events`;
 const postEvent = (env: Env, matchId: number, body: Record<string, unknown>, ctx?: ReturnType<typeof execCtx>) =>
@@ -318,6 +319,23 @@ describe("读模型触发：终场报分", () => {
   });
 });
 
+describe("读模型触发：开赛", () => {
+  it("开赛 POST 成功入队 rebuild=matches&tid=7，请求路径不调用 DO/waitUntil", async () => {
+    const { env, sqlite } = freshEnv();
+    const compute = stubCompute(env);
+
+    const ctx = execCtx();
+    const res = await start(env, 800, ctx);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=matches&tid=7", status: "pending" },
+    ]);
+  });
+});
+
 describe("读模型触发：已完赛场事件修正", () => {
   it("POST 补录事件入队 toplists/stats/report，且不挂 waitUntil", async () => {
     const { env, sqlite } = freshEnv();
@@ -400,52 +418,52 @@ describe("读模型触发：已完赛场事件修正", () => {
     ]);
   });
 
-  it("live 场录事件不入队（读模型只看完赛数据）", async () => {
+  it("live 场录事件 POST/PUT/DELETE 各入队一条 rebuild=matches&tid=7", async () => {
     const { env, sqlite } = freshEnv();
     addPlayers(sqlite);
     const compute = stubCompute(env);
-    await start(env, 800);
+    sqlite.prepare("UPDATE match SET status = 'live' WHERE id = 800").run();
 
-    const ctx = execCtx();
-    const res = await postEvent(env, 800, { type: "goal", entryId: 500, playerId: 1, minute: 10 }, ctx);
-    expect(res.status).toBe(200);
-    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    const postCtx = execCtx();
+    const postRes = await postEvent(
+      env,
+      800,
+      { type: "goal", entryId: 500, playerId: 1, minute: 10 },
+      postCtx,
+    );
+    expect(postRes.status).toBe(200);
+    expect(postCtx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
-    expect(jobs(sqlite)).toEqual([]);
-  });
-
-  it("live 场 PUT 事件不入队，也不调用 DO/waitUntil", async () => {
-    const { env, sqlite } = freshEnv();
-    addPlayers(sqlite);
-    const compute = stubCompute(env);
-    await start(env, 800);
-    await postEvent(env, 800, { type: "goal", entryId: 500, playerId: 1, minute: 10 });
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=matches&tid=7", status: "pending" },
+    ]);
     const eventId = sqlGet<{ id: number }>(sqlite, "SELECT id FROM match_event WHERE match_id = 800")!.id;
     clearJobs(sqlite);
 
-    const ctx = execCtx();
-    const res = await putEvent(env, 800, eventId, { type: "goal", entryId: 500, playerId: 1, minute: 30 }, ctx);
-    expect(res.status).toBe(200);
-    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    const putCtx = execCtx();
+    const putRes = await putEvent(
+      env,
+      800,
+      eventId,
+      { type: "goal", entryId: 500, playerId: 1, minute: 30 },
+      putCtx,
+    );
+    expect(putRes.status).toBe(200);
+    expect(putCtx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
-    expect(jobs(sqlite)).toEqual([]);
-  });
-
-  it("live 场 DELETE 事件不入队，也不调用 DO/waitUntil", async () => {
-    const { env, sqlite } = freshEnv();
-    addPlayers(sqlite);
-    const compute = stubCompute(env);
-    await start(env, 800);
-    await postEvent(env, 800, { type: "goal", entryId: 500, playerId: 1, minute: 10 });
-    const eventId = sqlGet<{ id: number }>(sqlite, "SELECT id FROM match_event WHERE match_id = 800")!.id;
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=matches&tid=7", status: "pending" },
+    ]);
     clearJobs(sqlite);
 
-    const ctx = execCtx();
-    const res = await delEvent(env, 800, eventId, ctx);
-    expect(res.status).toBe(200);
-    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    const delCtx = execCtx();
+    const delRes = await delEvent(env, 800, eventId, delCtx);
+    expect(delRes.status).toBe(200);
+    expect(delCtx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
-    expect(jobs(sqlite)).toEqual([]);
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=matches&tid=7", status: "pending" },
+    ]);
   });
 
   it("pending 场录事件被拒（400），不入队", async () => {
@@ -587,6 +605,29 @@ describe("读模型触发：伤病/名单/球队", () => {
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=active&kinds=toplists,stats", status: "pending" },
+    ]);
+  });
+
+  it("已归档（已完赛）赛事球队改名入队 active 与 rebuild=matches&tid=8（7 号 running 赛事不重复入队）", async () => {
+    const { env, sqlite } = freshEnv();
+    seedTournament8(sqlite);
+    sqlite.prepare("UPDATE tournament SET status = 'archived' WHERE id = 8").run();
+    const compute = stubCompute(env);
+    clearJobs(sqlite);
+
+    const ctx = execCtx();
+    const res = await request(
+      env,
+      "/api/admin/teams/10",
+      { method: "PATCH", headers: AUTH, body: JSON.stringify({ name: "甲队新名" }) },
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(compute.idFromName).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=active&kinds=toplists,stats", status: "pending" },
+      { kind: "read-model", payload: "rebuild=matches&tid=8", status: "pending" },
     ]);
   });
 
