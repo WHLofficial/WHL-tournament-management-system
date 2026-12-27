@@ -4,8 +4,10 @@
 // - 时刻是**虚拟时刻**：`HH:MM` 只是标签，永不换算真实日期/时区。
 //   时间轴 = ((周-1)*7 + (天-1)) 天，day 1 = 周一；间隔一律按「开球到开球」算。
 // - 排期单位是 round_window（tournament + stream + round + leg），一个窗口 1–N 场。
-// - 拆天：按 slot 排序后前一半放 day_start、后一半放 day_end（联赛 3+3、杯赛 2+2）。
-// - 定序：越疲劳（距上一场越近）越先拿，先拿的人拿最晚的档。
+// - 拆天：按 slot 排序后均匀铺到窗口内**每一个有档位的可用日**（3 天窗口 4 场 → 2+1+1），
+//   不再只看 day_start / day_end 两天。
+// - 定序：越疲劳（距上一场越近）越先拿；档位在可行集合里优先挑「当天占用最少」的，
+//   只有占用相同时才用偏好（默认晚档；可传 early / random）打破平局，避免都挤在同一开球时刻。
 // - 约束：同队两场 ≥48h（硬）；非「两连主」≥64h（软，放宽后记 warning）；<72h 只报告。
 
 export interface Slot {
@@ -29,6 +31,8 @@ export interface TeamHistory {
 
 export type History = Map<number, TeamHistory>;
 
+export type SlotPreference = "late" | "early" | "random";
+
 export interface ScheduleInput {
   week: number;
   dayStart: number;
@@ -37,6 +41,10 @@ export interface ScheduleInput {
   pool: Record<number, Slot[]>;
   matches: SchedMatch[];
   history: History;
+  /** 占用相同时的偏好；默认 late */
+  preference?: SlotPreference;
+  /** 可选的确定性伪随机：连顺序、平局偏好一起随机化，用于候选多样化 */
+  random?: () => number;
 }
 
 export interface Assignment {
@@ -95,23 +103,45 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
-/** 拆天：前半放 day_start，后半放 day_end；窗口只有一天就全放 day_start */
+/** 拆天：按 slot 顺序均匀铺到可用日（默认 dayStart..dayEnd；可传 days 指定），多出的优先靠前天 */
 export function splitByDay<T extends { slot: number }>(
   matches: T[],
   dayStart: number,
-  dayEnd: number
+  dayEnd: number,
+  days?: number[]
 ): Array<{ day: number; matches: T[] }> {
   const sorted = [...matches].sort((a, b) => a.slot - b.slot);
-  if (dayEnd <= dayStart) return [{ day: dayStart, matches: sorted }];
-  const first = Math.ceil(sorted.length / 2);
-  const head = sorted.slice(0, first);
-  const tail = sorted.slice(first);
-  return tail.length === 0
-    ? [{ day: dayStart, matches: head }]
-    : [
-        { day: dayStart, matches: head },
-        { day: dayEnd, matches: tail },
-      ];
+  const list =
+    days && days.length > 0
+      ? [...new Set(days)].sort((a, b) => a - b)
+      : Array.from({ length: Math.max(1, dayEnd - dayStart + 1) }, (_, i) => dayStart + i);
+  if (list.length === 1) return [{ day: list[0], matches: sorted }];
+  const base = Math.floor(sorted.length / list.length);
+  const extra = sorted.length % list.length;
+  const out: Array<{ day: number; matches: T[] }> = [];
+  let cursor = 0;
+  for (let i = 0; i < list.length; i += 1) {
+    const take = base + (i < extra ? 1 : 0);
+    if (take === 0) continue;
+    out.push({ day: list[i], matches: sorted.slice(cursor, cursor + take) });
+    cursor += take;
+  }
+  return out;
+}
+
+function pickSlot(
+  candidates: Slot[],
+  used: Map<string, number>,
+  preference: SlotPreference,
+  random?: () => number
+): Slot {
+  const minUsed = Math.min(...candidates.map((s) => used.get(s.time) ?? 0));
+  const free = candidates
+    .filter((s) => (used.get(s.time) ?? 0) === minUsed)
+    .sort((a, b) => parseTime(b.time) - parseTime(a.time));
+  if (preference === "early") return free[free.length - 1];
+  if (preference === "random" && random) return free[Math.floor(random() * free.length)] ?? free[0];
+  return free[0];
 }
 
 /** 该场双方里最疲劳的一方距窗口起点多少小时（都没有历史 = 无穷大） */
@@ -156,7 +186,17 @@ export function scheduleWindow(input: ScheduleInput): ScheduleResult {
   const assignments: Assignment[] = [];
   const history: History = new Map(input.history);
   const windowStart = absHours(input.week, input.dayStart, "00:00");
-  const days = splitByDay(input.matches, input.dayStart, input.dayEnd);
+  const activeDays: number[] = [];
+  for (let d = input.dayStart; d <= input.dayEnd; d += 1) {
+    if ((input.pool[d]?.length ?? 0) > 0) activeDays.push(d);
+  }
+  const days = splitByDay(
+    input.matches,
+    input.dayStart,
+    input.dayEnd,
+    activeDays.length > 0 ? activeDays : undefined
+  );
+  const preference = input.preference ?? "late";
 
   for (const { day, matches } of days) {
     const slots = [...(input.pool[day] ?? [])].sort(
@@ -170,13 +210,22 @@ export function scheduleWindow(input: ScheduleInput): ScheduleResult {
       continue;
     }
 
-    // 越疲劳越先排（先排的人拿晚档）；同疲劳按 match.id 稳定
-    const ordered = [...matches].sort((a, b) => {
-      const fa = fatigueOf(a, history, windowStart);
-      const fb = fatigueOf(b, history, windowStart);
-      if (fa !== fb) return fa - fb;
-      return a.id - b.id;
-    });
+    // 越疲劳越先排；同疲劳默认按 id，有随机源时用随机顺序（候选多样化）
+    let ordered = [...matches];
+    if (input.random) {
+      const rnd = input.random;
+      ordered = ordered
+        .map((m) => ({ m, k: rnd(), f: fatigueOf(m, history, windowStart) }))
+        .sort((a, b) => (a.f !== b.f ? a.f - b.f : a.k - b.k))
+        .map((x) => x.m);
+    } else {
+      ordered.sort((a, b) => {
+        const fa = fatigueOf(a, history, windowStart);
+        const fb = fatigueOf(b, history, windowStart);
+        if (fa !== fb) return fa - fb;
+        return a.id - b.id;
+      });
+    }
 
     for (const m of ordered) {
       const candidates = slots.filter((s) => (used.get(s.time) ?? 0) < s.cap);
@@ -186,32 +235,33 @@ export function scheduleWindow(input: ScheduleInput): ScheduleResult {
       }
 
       let picked: Slot | null = null;
-      // 1) 满足软约束（64h；两连主 48h）的最晚档
-      for (const s of candidates) {
+      // 1) 满足软约束（64h；两连主 48h）的档里，挑当天占用最少的
+      const softFeasible = candidates.filter((s) => {
         const { gapHours, exempt } = gapFor(m, history, absHours(input.week, day, s.time));
-        if (gapHours >= (exempt ? MIN_GAP_HOURS : SOFT_GAP_HOURS)) {
-          picked = s;
-          break;
-        }
+        return gapHours >= (exempt ? MIN_GAP_HOURS : SOFT_GAP_HOURS);
+      });
+      if (softFeasible.length > 0) {
+        picked = pickSlot(softFeasible, used, preference, input.random);
       }
       // 2) 放宽到硬约束
       if (!picked) {
-        for (const s of candidates) {
-          const { gapHours, exempt } = gapFor(m, history, absHours(input.week, day, s.time));
-          if (gapHours >= MIN_GAP_HOURS) {
-            picked = s;
-            conflicts.push({
-              matchId: m.id,
-              level: "soft",
-              reason: `${gapHours.toFixed(1)}h < 64h（${exempt ? "两连主" : "非两连主"}）`,
-            });
-            break;
-          }
+        const hardFeasible = candidates.filter((s) => {
+          const { gapHours } = gapFor(m, history, absHours(input.week, day, s.time));
+          return gapHours >= MIN_GAP_HOURS;
+        });
+        if (hardFeasible.length > 0) {
+          picked = pickSlot(hardFeasible, used, preference, input.random);
+          const { gapHours, exempt } = gapFor(m, history, absHours(input.week, day, picked.time));
+          conflicts.push({
+            matchId: m.id,
+            level: "soft",
+            reason: `${gapHours.toFixed(1)}h < 64h（${exempt ? "两连主" : "非两连主"}）`,
+          });
         }
       }
-      // 3) 硬约束也不满足：仍落最晚空档，但记账，不静默违规
+      // 3) 硬约束也不满足：仍落一个占用最少的空档，但记账，不静默违规
       if (!picked) {
-        picked = candidates[0];
+        picked = pickSlot(candidates, used, preference, input.random);
         const gap = gapFor(m, history, absHours(input.week, day, picked.time)).gapHours;
         conflicts.push({
           matchId: m.id,

@@ -28,6 +28,12 @@ describe("拆天", () => {
     expect(splitByDay(ms(2), 2, 3).map((d) => d.matches.length)).toEqual([1, 1]);
   });
 
+  it("3 天窗口：6 场 → 2+2+2，4 场 → 2+1+1，中间日不再空着", () => {
+    expect(splitByDay(ms(6), 5, 7).map((d) => d.day)).toEqual([5, 6, 7]);
+    expect(splitByDay(ms(6), 5, 7).map((d) => d.matches.length)).toEqual([2, 2, 2]);
+    expect(splitByDay(ms(4), 5, 7).map((d) => d.matches.length)).toEqual([2, 1, 1]);
+  });
+
   it("窗口只有一天就全放 day_start", () => {
     const days = splitByDay(ms(1), 6, 6);
     expect(days).toHaveLength(1);
@@ -60,6 +66,27 @@ describe("选档", () => {
     expect(assignments.find((a) => a.matchId === 12)?.time).toBe("18:00");
   });
 
+  it("同一天有多个可用档位时先分散占用，不把两场塞进同一时刻", () => {
+    const { assignments, conflicts } = scheduleWindow({
+      week: 8,
+      dayStart: 2,
+      dayEnd: 2,
+      pool: {
+        2: [
+          { time: "18:30", cap: 2 },
+          { time: "21:00", cap: 2 },
+        ],
+      },
+      matches: [
+        { id: 1, slot: 1, homeTeamId: 1, awayTeamId: 2 },
+        { id: 2, slot: 2, homeTeamId: 3, awayTeamId: 4 },
+      ],
+      history: new Map(),
+    });
+    expect(conflicts).toEqual([]);
+    expect(new Set(assignments.map((a) => a.time)).size).toBe(2);
+  });
+
   it("同一档位不能超过容量，满了就落早一档", () => {
     const { assignments, conflicts } = scheduleWindow({
       week: 8,
@@ -80,7 +107,7 @@ describe("选档", () => {
       history: new Map(),
     });
     expect(conflicts).toEqual([]);
-    expect(assignments.map((a) => a.time)).toEqual(["21:00", "21:00", "18:30", "18:30"]);
+    expect(assignments.map((a) => a.time)).toEqual(["21:00", "18:30", "21:00", "18:30"]);
   });
 
   it("48–64h 之间：降到硬约束并记一条 soft", () => {

@@ -63,11 +63,13 @@ export type SeasonViolationDto = {
   day?: number;
   time?: string;
   /** 可读上下文（worker auditSeason 附加；旧响应缺这些键时前端回落 #id 文案） */
-  matchLabel?: string;
-  relatedMatchLabel?: string;
-  teamName?: string;
-  segmentLabel?: string;
-  relatedSegmentLabel?: string;
+  matchLabel?: string | null;
+  relatedMatchLabel?: string | null;
+  teamName?: string | null;
+  segmentLabel?: string | null;
+  relatedSegmentLabel?: string | null;
+  /** 历史遗留（牵涉场次都已完赛/不可重排）：仅展示，不算硬冲突、不阻塞提交/公布 */
+  legacy?: boolean;
 };
 
 /** 违规主体：优先可读的场次对阵 / 排期段标签，旧响应缺标签时回落 #id / 池容量。 */

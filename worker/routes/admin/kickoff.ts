@@ -571,7 +571,7 @@ app.post("/:id/windows/:wid/schedule/preview", async (c) => {
   // 窗口级 hard（档位已满/无可用档）和整季 hard 都必须拦；否则会把半排窗口
   // 当成功提交，revision 里也只看得到已落档的场次。
   const hard = [
-    ...seasonViolations.filter((x) => x.level === "hard"),
+    ...seasonViolations.filter((x) => x.level === "hard" && !x.legacy),
     ...conflicts.filter((x) => x.level === "hard"),
   ];
   return c.json({
@@ -629,7 +629,7 @@ app.post("/:id/windows/:wid/schedule/commit", async (c) => {
       409
     );
   const hard = [
-    ...seasonViolations.filter((x) => x.level === "hard"),
+    ...seasonViolations.filter((x) => x.level === "hard" && !x.legacy),
     ...conflicts.filter((x) => x.level === "hard"),
   ];
   const bypassReason = typeof body.reason === "string" ? body.reason.trim() : "";
@@ -841,7 +841,7 @@ app.post("/:id/windows/:wid/publish", async (c) => {
   }
   // Important-10：旧窗口公布同样不能绕过整季硬冲突；确有无解时用 reason 放行并留痕。
   const seasonViolations = windowRelatedViolations(state.violations, window, windowMatches);
-  const hard = seasonViolations.filter((v) => v.level === "hard");
+  const hard = seasonViolations.filter((v) => v.level === "hard" && !v.legacy);
   if (hard.length > 0 && !bypassReason) {
     return c.json(
       { message: "存在硬冲突，不能公布（确认无解可带 reason 放行）", violations: hard },

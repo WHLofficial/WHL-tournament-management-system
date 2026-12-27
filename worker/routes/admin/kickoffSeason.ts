@@ -1524,7 +1524,8 @@ app.post("/:id/schedule/publish", async (c) => {
 
   const rules = await loadSeasonRules(c.env.DB, seasonId);
   const violations = validateSeason(data, rules);
-  const hard = violations.filter((v) => v.level === "hard");
+  // 历史遗留（已完赛场次）无法通过重排修复，不阻塞公布
+  const hard = violations.filter((v) => v.level === "hard" && !v.legacy);
   if (hard.length > 0) {
     return c.json({ message: "存在硬冲突，不能公布", violations: hard }, 409);
   }

@@ -374,6 +374,29 @@ describe("赛季级排期 S2：scheduleSeason 整季求解", () => {
     expect(JSON.stringify(r2)).toBe(JSON.stringify(r1));
   });
 
+  it("三套候选应给出不同的排法，且同一窗口内尽量分散开球", async () => {
+    const { db } = fullEnv();
+    const r = await scheduleSeason(db, 1);
+    const fingerprints = r.candidates.map((c) =>
+      [...c.assignments]
+        .sort((a, b) => a.matchId - b.matchId)
+        .map((a) => `${a.matchId}:${a.week}:${a.day}:${a.time}`)
+        .join("|")
+    );
+    expect(new Set(fingerprints).size).toBeGreaterThanOrEqual(2);
+
+    // 联赛第 2 轮（segment 202，4 场，D6/D7 各有 ≥2 个可用档）：每天两场应分到不同时刻
+    for (const c of r.candidates) {
+      const r2 = c.assignments.filter((a) => a.segmentId === 202);
+      const d6 = r2.filter((a) => a.day === 6);
+      const d7 = r2.filter((a) => a.day === 7);
+      expect(d6).toHaveLength(2);
+      expect(d7).toHaveLength(2);
+      expect(new Set(d6.map((a) => a.time)).size).toBe(2);
+      expect(new Set(d7.map((a) => a.time)).size).toBe(2);
+    }
+  });
+
   it("末轮折叠与 slot_override：第 10 轮整轮同开、小组第 3 轮压到覆盖档", async () => {
     const { db } = fullEnv();
     const r = await scheduleSeason(db, 1);
@@ -815,6 +838,33 @@ describe("赛季级排期 S2：整季体检规则", () => {
     expect(seasonCommitGate([soft, report])).toEqual({ canCommit: true, hard: [] });
     expect(seasonCommitGate([])).toEqual({ canCommit: true, hard: [] });
   });
+
+  it("已完赛场上无法改动的历史硬冲突标 legacy：展示但不算指标、不卡提交", () => {
+    const segments = [mkSeg({ id: 1 })];
+    const pools = [mkPool({ segmentId: 1 })];
+    // 16:00 不在池子里 → 硬违规；但该场已 finished，重排改不了
+    const placements = [mkPlace({ matchId: 1, override: false, day: 6, time: "16:00" })];
+    const matches = [
+      { id: 1, segmentId: 1, status: "finished" },
+    ] as unknown as SeasonMatch[];
+    const { violations, metrics } = auditSeason(
+      { segments, placements, pools, matches },
+      RULES
+    );
+    expect(violations).toHaveLength(1);
+    expect(violations[0].legacy).toBe(true);
+    expect(metrics.hard).toBe(0);
+    expect(seasonCommitGate(violations).canCommit).toBe(true);
+
+    // 同一违规若场次仍 pending，则不是 legacy、照常拦截
+    const liveMatches = [
+      { id: 1, segmentId: 1, status: "pending" },
+    ] as unknown as SeasonMatch[];
+    const live = auditSeason({ segments, placements, pools, matches: liveMatches }, RULES);
+    expect(live.violations[0].legacy).toBeFalsy();
+    expect(live.metrics.hard).toBe(1);
+    expect(seasonCommitGate(live.violations).canCommit).toBe(false);
+  });
 });
 
 // ---------- S3：赛季级五端点（走 app.request 全链路） ----------
@@ -956,6 +1006,28 @@ describe("赛季级排期 S3：preview / commit / publish / restore", () => {
     // 整季求解（3 套候选 × 固定步数）单跑已 ~5.2s 压默认 5s 线：全量并行时被其他文件挤过线必超时。
     // P0-1 给 loadSeasonMatches 加 team JOIN 又添了一点耗时，这里放宽到 15s（只放宽基建参数，断言不动）
   }, 15_000);
+
+  it("已完赛场的历史遗留硬冲突不阻塞 commit 与 publish", async () => {
+    const { sqlite } = fullEnv();
+    const env = routeEnvOf(sqlite);
+    // 把一场已完赛的冻结场次改到一个不在池子里的时刻 → 产生无法重排的历史硬冲突
+    sqlite.prepare("UPDATE match SET kickoff_time = '03:00' WHERE id = 101").run();
+
+    const preview = (await (await post(env, "/api/admin/seasons/1/schedule/preview")).json()) as PreviewBody;
+    for (const c of preview.candidates) {
+      expect(c.metrics.hard).toBe(0);
+      expect(c.violations.some((v) => v.level === "hard" && v.legacy === true)).toBe(true);
+    }
+    const pick = preview.candidates[0];
+    const commit = await post(env, "/api/admin/seasons/1/schedule/commit", {
+      key: pick.key,
+      hash: pick.hash,
+    });
+    expect(commit.status).toBe(200);
+
+    const publish = await post(env, "/api/admin/seasons/1/schedule/publish", {});
+    expect(publish.status).toBe(200);
+  }, 20_000);
 
   it("硬冲突 commit 直接 409，一场都不落库", async () => {
     const { sqlite } = fullEnv();
