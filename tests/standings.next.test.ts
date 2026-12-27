@@ -1,15 +1,21 @@
 // 积分榜末列「下轮」：worker/lib/standings.ts 的 attachNextOpponents / overlayNextOnStandingsBody。
-// 钉六件事：
-//   1) 下一场只认 pending 且非轮空；排序 kickoff_week(NULL 最后) → day → time → 阶段 sort_order → round → leg → id
-//   2) 每个 entry 只取首场；对手 team 信息来自对侧 entry 的 team，logo 走 mediaUrl
+// 钉七件事：
+//   1) 下一场只认本阶段 pending 且非轮空；阶段内排序 kickoff_week(NULL 最后) → day → time → round → leg → id
+//   2) 每个 entry 在本阶段只取首场；对手 team 信息来自对侧 entry 的 team，logo 走 mediaUrl
 //   3) 对手 entry/team 未定 → nextOpponent === null；首次占位后不被后面的场次覆盖
-//   4) live 不产生 nextOpponent 但让阶段 finished=false；轮空不产生下一场也不让阶段未完成
+//   4) live 不产生 nextOpponent 但让阶段 finished=false；轮空不产生下一场也不让阶段未完成；
+//      live 在前、后面还有 pending 时下一场取后面的 pending
 //   5) 淘汰赛/资格赛的 pending/live 不参与 finished 与下一场
-//   6) overlay 保留 rankZones/tiebreakers 等字段；非法 JSON / 顶层非对象 / standings 非数组返回 null
+//   6) 不同非淘汰赛阶段各自取本阶段下一场，不跨阶段串场；查询计划以 stage 为外循环
+//   7) overlay 保留 rankZones/tiebreakers 等字段；非法 JSON / 顶层非对象 / standings 或其元素结构畸形返回 null
 import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { applyMigrations, createTestD1 } from "./d1";
-import { attachNextOpponents, overlayNextOnStandingsBody } from "../worker/lib/standings";
+import { applyMigrations, createTestD1, sqlAll } from "./d1";
+import {
+  NEXT_OPPONENTS_SQL,
+  attachNextOpponents,
+  overlayNextOnStandingsBody,
+} from "../worker/lib/standings";
 import { BYE_NOTE } from "../shared/matchNotes";
 import type { StageStandingDTO, StandingRowDTO } from "../shared/types";
 
@@ -174,18 +180,46 @@ describe("attachNextOpponents：下一场排序", () => {
     expect(st.finished).toBe(false);
   });
 
-  it("kickoff 全空时先按阶段 sort_order，再按 round", async () => {
+  it("kickoff 全空时阶段内按 round：各阶段只看本阶段比赛，不跨阶段串场", async () => {
     const { db, sqlite } = freshEnv();
-    // 400：阶段 301 r1 vs 阶段 300 r5 → 阶段 300 优先（sort_order 1 < 2）
-    addMatch(sqlite, { id: 600, stage: 301, round: 1, slot: 1, home: 400, away: 401 });
+    // 阶段 300：601 r5 400 vs 402 → 400→402、402→400；401/403 在本阶段无比赛
     addMatch(sqlite, { id: 601, stage: 300, round: 5, slot: 1, home: 400, away: 402 });
-    // 401：同阶段 301 的 r1(600) vs r2(603) → r1 优先
+    // 阶段 301：600 r1 400 vs 401 先占位；603 r2 401 vs 403 不覆盖 401 的首场，403→401
+    addMatch(sqlite, { id: 600, stage: 301, round: 1, slot: 1, home: 400, away: 401 });
     addMatch(sqlite, { id: 603, stage: 301, round: 2, slot: 1, home: 401, away: 403 });
 
     const standings = mkStandings([300, 301]);
     await attachNextOpponents(db, 30, standings);
-    expect(nextOf(standings[0], 400)).toEqual({ teamId: 12, teamName: "丙队", teamLogoUrl: "/api/media/logo-c.webp" });
-    expect(nextOf(standings[1], 401)).toEqual({ teamId: 10, teamName: "甲队", teamLogoUrl: "/api/media/logo-a.png" });
+    const s300 = standings[0];
+    const s301 = standings[1];
+    expect(nextOf(s300, 400)).toEqual({ teamId: 12, teamName: "丙队", teamLogoUrl: "/api/media/logo-c.webp" });
+    expect(nextOf(s300, 402)).toEqual({ teamId: 10, teamName: "甲队", teamLogoUrl: "/api/media/logo-a.png" });
+    // 修复前 401/403 会串到阶段 301 的对手
+    expect(nextOf(s300, 401)).toBeNull();
+    expect(nextOf(s300, 403)).toBeNull();
+    expect(nextOf(s301, 400)).toEqual({ teamId: 11, teamName: "乙队", teamLogoUrl: null });
+    expect(nextOf(s301, 401)).toEqual({ teamId: 10, teamName: "甲队", teamLogoUrl: "/api/media/logo-a.png" });
+    expect(nextOf(s301, 403)).toEqual({ teamId: 11, teamName: "乙队", teamLogoUrl: null });
+  });
+
+  it("不同非淘汰赛阶段各自取本阶段下一场，不跨阶段串场", async () => {
+    const { db, sqlite } = freshEnv();
+    // 同一个 entry 400 在两个阶段各有 pending 比赛：各自取所在阶段的对手
+    addMatch(sqlite, { id: 650, stage: 300, round: 1, slot: 1, home: 400, away: 401, week: 1, day: 1 });
+    addMatch(sqlite, { id: 651, stage: 301, round: 1, slot: 1, home: 400, away: 402, week: 1, day: 1 });
+
+    const standings = mkStandings([300, 301]);
+    await attachNextOpponents(db, 30, standings);
+    const s300 = standings[0];
+    const s301 = standings[1];
+    expect(nextOf(s300, 400)).toEqual({ teamId: 11, teamName: "乙队", teamLogoUrl: null });
+    expect(nextOf(s300, 401)).toEqual({ teamId: 10, teamName: "甲队", teamLogoUrl: "/api/media/logo-a.png" });
+    expect(nextOf(s300, 402)).toBeNull();
+    expect(nextOf(s301, 400)).toEqual({ teamId: 12, teamName: "丙队", teamLogoUrl: "/api/media/logo-c.webp" });
+    expect(nextOf(s301, 402)).toEqual({ teamId: 10, teamName: "甲队", teamLogoUrl: "/api/media/logo-a.png" });
+    expect(nextOf(s301, 401)).toBeNull();
+    expect(standings[0].finished).toBe(false);
+    expect(standings[1].finished).toBe(false);
   });
 
   it("同阶段同轮按 leg，再按 id", async () => {
@@ -202,6 +236,18 @@ describe("attachNextOpponents：下一场排序", () => {
     const st = standings[0];
     expect(nextOf(st, 400)).toEqual({ teamId: 12, teamName: "丙队", teamLogoUrl: "/api/media/logo-c.webp" });
     expect(nextOf(st, 403)).toEqual({ teamId: 11, teamName: "乙队", teamLogoUrl: null });
+  });
+});
+
+describe("attachNextOpponents：查询计划", () => {
+  it("以 stage 为外循环：先 idx_stage_tournament 再 idx_match_stage_tree，不扫全局 idx_match_status", () => {
+    const { sqlite } = freshEnv();
+    const plan = sqlAll<{ detail: string }>(sqlite, `EXPLAIN QUERY PLAN ${NEXT_OPPONENTS_SQL}`)
+      .map((r) => r.detail)
+      .join(" | ");
+    expect(plan).toContain("SEARCH s USING INDEX idx_stage_tournament");
+    expect(plan).toContain("SEARCH m USING INDEX idx_match_stage_tree");
+    expect(plan).not.toContain("idx_match_status");
   });
 });
 
@@ -283,6 +329,43 @@ describe("attachNextOpponents：轮空、live 与 finished", () => {
     expect(nextOf(standings[0], 401)).toBeNull();
   });
 
+  it("当前 live、之后还有 pending：live 不让位，下一场取后面的 pending", async () => {
+    const { db, sqlite } = freshEnv();
+    // 400/401 当前场 live；之后 400 还有一场 pending 对 402
+    addMatch(sqlite, {
+      id: 660,
+      stage: 300,
+      round: 1,
+      slot: 1,
+      home: 400,
+      away: 401,
+      status: "live",
+      week: 1,
+      day: 1,
+    });
+    addMatch(sqlite, {
+      id: 661,
+      stage: 300,
+      round: 2,
+      slot: 1,
+      home: 400,
+      away: 402,
+      status: "pending",
+      week: 2,
+      day: 1,
+    });
+    const standings = mkStandings([300]);
+    await attachNextOpponents(db, 30, standings);
+    const st = standings[0];
+    expect(st.finished).toBe(false);
+    // 400 跳过前面的 live，下一场取后面的 pending 对手 402
+    expect(nextOf(st, 400)).toEqual({ teamId: 12, teamName: "丙队", teamLogoUrl: "/api/media/logo-c.webp" });
+    // 401 只有当前 live，没有后续 pending → null
+    expect(nextOf(st, 401)).toBeNull();
+    // 402 的下一场对手是 400
+    expect(nextOf(st, 402)).toEqual({ teamId: 10, teamName: "甲队", teamLogoUrl: "/api/media/logo-a.png" });
+  });
+
   it("pending 非轮空让阶段 finished=false；全 finished 阶段 finished=true", async () => {
     const { db, sqlite } = freshEnv();
     addMatch(sqlite, { id: 632, stage: 300, round: 1, slot: 1, home: 400, away: 401 });
@@ -360,6 +443,27 @@ describe("overlayNextOnStandingsBody", () => {
     ];
     for (const body of cases) {
       await expect(overlayNextOnStandingsBody(db, 30, body)).resolves.toBeNull();
+    }
+  });
+
+  it("standings 元素/分组/行结构畸形时返回 null，不抛错", async () => {
+    const { db } = freshEnv();
+    const cases = [
+      { standings: [1] },
+      { standings: [null] },
+      { standings: [[]] },
+      { standings: [{}] },
+      { standings: [{ stageId: "300", groups: [] }] },
+      { standings: [{ stageId: 300 }] },
+      { standings: [{ stageId: 300, groups: {} }] },
+      { standings: [{ stageId: 300, groups: [null] }] },
+      { standings: [{ stageId: 300, groups: [{}] }] },
+      { standings: [{ stageId: 300, groups: [{ groupId: null, name: "", rows: null }] }] },
+      { standings: [{ stageId: 300, groups: [{ groupId: null, name: "", rows: [null] }] }] },
+      { standings: [{ stageId: 300, groups: [{ groupId: null, name: "", rows: [[]] }] }] },
+    ];
+    for (const obj of cases) {
+      await expect(overlayNextOnStandingsBody(db, 30, JSON.stringify(obj))).resolves.toBeNull();
     }
   });
 });

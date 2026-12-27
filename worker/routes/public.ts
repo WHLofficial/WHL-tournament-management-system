@@ -1442,7 +1442,7 @@ app.get("/tournaments/:id/standings", async (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isFinite(id) || id <= 0) return c.json({ message: "赛事 ID 无效" }, 400);
 
-  // 读模型：DO 把完整响应体物化到 D1 的一行；命中只做一次主键读。
+  // 读模型：DO 把完整响应体物化到 D1 的一行；命中时读这一行，再按赛事作用域现算下一场对手/阶段完赛 overlay。
   // 未命中且有 COMPUTE：只入队后台重建并返回 503，请求路径不调 DO、不现算。
   const t = await c.env.DB.prepare(
     "SELECT id, config_json FROM tournament WHERE id = ? AND status != 'draft'"
@@ -1456,9 +1456,9 @@ app.get("/tournaments/:id/standings", async (c) => {
     let overlaid: string | null = null;
     try {
       overlaid = await overlayNextOnStandingsBody(c.env.DB, id, body);
-    } catch {
-      // 旧读模型 body 畸形时原样返回，不让接口 500
-      overlaid = null;
+    } catch (err) {
+      // 畸形 body 已在 overlay 内返回 null；走到这里只可能是库/附加查询真出错，记日志后回退原 body
+      console.error("public standings overlay failed", err);
     }
     return readModelResponse(c, overlaid ?? body);
   }

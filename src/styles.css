@@ -3531,7 +3531,7 @@ button.add-stage {
     padding: 10px 12px;
     font-size: 18px;
   }
-  /* 积分榜窄屏瘦身：压缩后 10 列可塞进 360px 屏；队名过长仍靠上面的表格横滚兜底 */
+  /* 积分榜窄屏瘦身：近 5 场隐藏后仍有 11 列（含「下轮」），塞不下时靠上面的表格横滚兜底 */
   .standings-grid {
     grid-template-columns: 1fr;
   }
@@ -3550,10 +3550,7 @@ button.add-stage {
   .standings-table .form-col {
     display: none;
   }
-  /* 「下轮」列窄屏保留可见：表格本身就是横滚容器，列宽固定不压缩、不挤队名列 */
-  .standings-table .next-col {
-    width: 3.2em;
-  }
+  /* 「下轮」列窄屏不隐藏也不覆盖宽度（沿用全局 3.2em 规则），表格本身就是横滚容器 */
   /* 扣分面板窄屏改底部抽屉：赛事表在窄屏是横滚容器，绝对定位面板会被裁掉 */
   .deduct-panel {
     position: fixed;

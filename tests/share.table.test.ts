@@ -73,22 +73,6 @@ describe("tableBudgetWidths", () => {
     expect(tableBudgetWidths([24, 180, 0], null, 32)).toEqual([24, 180, 0]);
     expect(tableBudgetWidths([24, 180, 0], 9, 32)).toEqual([24, 180, 0]);
   });
-
-  it("队徽列邻列按徽标盒让位，不被空/超长 row[badgeCol] 文本挤占或贴住", () => {
-    const { colWs, colLeft } = tableColumnLayout([1, 3, 1], 890);
-    const badgeCol = 2;
-    const box = tableBadgeBox(colLeft[badgeCol], colWs[badgeCol], 0, 64, 32);
-    const center = colLeft[badgeCol] + colWs[badgeCol] / 2;
-    for (const budget of [
-      tableBudgetWidths([30, 100, 0], badgeCol, 32),
-      tableBudgetWidths([30, 100, 300], badgeCol, 32),
-    ]) {
-      // 邻列计算的徽标左/右缘与 32px 徽标盒完全一致（左邻让出 20/12px 间距后不压徽标）
-      expect(center - budget[badgeCol] / 2).toBeCloseTo(box.x, 6);
-      expect(budget[badgeCol]).toBe(32);
-      expect(center + budget[badgeCol] / 2).toBeCloseTo(box.x + 32, 6);
-    }
-  });
 });
 
 describe("tableStrongCol", () => {

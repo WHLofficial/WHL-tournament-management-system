@@ -146,6 +146,8 @@ describe("StandingsTables 下轮列", () => {
     const table = host!.querySelector("table.standings-table")!;
     const headers = [...table.querySelectorAll("thead th")];
     expect(headers).toHaveLength(12);
+    expect(headers[10]?.textContent?.trim()).toBe("近 5 场");
+    expect(headers[11]?.textContent?.trim()).toBe("下轮");
     expect(headers.at(-1)?.textContent?.trim()).toBe("下轮");
     expect(table.querySelector("thead th.next-col")?.textContent?.trim()).toBe("下轮");
 
@@ -218,7 +220,10 @@ describe("StandingsTables 下轮列", () => {
     };
     mount(<StandingsTables standings={[st]} />);
     const table = host!.querySelector("table.standings-table")!;
-    expect(table.querySelectorAll("thead th")).toHaveLength(12);
+    const headers = [...table.querySelectorAll("thead th")];
+    expect(headers).toHaveLength(12);
+    expect(headers[10]?.textContent?.trim()).toBe("近 5 场");
+    expect(headers[11]?.textContent?.trim()).toBe("下轮");
     expect(table.querySelector("th.next-col")?.textContent?.trim()).toBe("下轮");
     expect(table.querySelector("tbody tr")?.querySelectorAll("td")).toHaveLength(12);
   });
@@ -249,7 +254,10 @@ describe("StandingsTables 下轮列", () => {
     const tables = [...host!.querySelectorAll("table.standings-table")];
     expect(tables).toHaveLength(2);
     for (const t of tables) {
-      expect(t.querySelectorAll("thead th")).toHaveLength(12);
+      const headers = [...t.querySelectorAll("thead th")];
+      expect(headers).toHaveLength(12);
+      expect(headers[10]?.textContent?.trim()).toBe("近 5 场");
+      expect(headers[11]?.textContent?.trim()).toBe("下轮");
       expect(t.querySelector("th.next-col")?.textContent?.trim()).toBe("下轮");
       const dividerCell = t.querySelector("tr.standings-divider td") as HTMLTableCellElement;
       expect(dividerCell).not.toBeNull();
@@ -357,5 +365,75 @@ describe("StandingsTables 下轮列", () => {
     expect(done.columns).toHaveLength(11);
     expect(done.colWidths).toHaveLength(11);
     expect(done.rows?.[0]).toHaveLength(11);
+  });
+
+  it("多组阶段分享卡：rows 不传，groups 按组分块，badges 按组/行顺序展平", async () => {
+    const share = {
+      tournamentName: "2026 春季联赛",
+      url: "https://example.com/t/1?tab=standings",
+    };
+    const st = stage({
+      groups: [
+        {
+          groupId: 21,
+          name: "A",
+          rows: [
+            row({
+              entryId: 1,
+              teamName: "甲队",
+              nextOpponent: {
+                teamId: 3,
+                teamName: "丙队",
+                teamLogoUrl: "https://cdn.example/c.png",
+              },
+            }),
+            row({ entryId: 2, teamName: "乙队", nextOpponent: null }),
+          ],
+        },
+        {
+          groupId: 22,
+          name: "B",
+          rows: [
+            row({
+              entryId: 3,
+              teamName: "丙队",
+              nextOpponent: { teamId: 1, teamName: "甲队", teamLogoUrl: null },
+            }),
+            row({ entryId: 4, teamName: "丁队", nextOpponent: null }),
+            row({ entryId: 5, teamName: "戊队", nextOpponent: null }),
+          ],
+        },
+      ],
+    });
+    mount(<StandingsTables standings={[st]} share={share} />);
+    await act(async () => {
+      (host!.querySelector("button.share-btn") as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(drawTableCardMock).toHaveBeenCalledTimes(1);
+    const data = drawTableCardMock.mock.calls[0][1] as TableCardData;
+    expect(data.width).toBe(954);
+    expect(data.badgeCol).toBe(11);
+    expect(data.rows).toBeUndefined();
+    expect(data.groups).toHaveLength(2);
+    expect(data.groups?.[0]?.label).toBe("A 组");
+    expect(data.groups?.[0]?.rows).toHaveLength(2);
+    expect(data.groups?.[1]?.label).toBe("B 组");
+    expect(data.groups?.[1]?.rows).toHaveLength(3);
+    // 分组行与单表同宽（12 列），下轮列为空文本占位
+    for (const block of data.groups ?? []) {
+      for (const r of block.rows) {
+        expect(r).toHaveLength(12);
+        expect(r[11]).toBe("");
+      }
+    }
+    // badges 按组/行顺序展平（A 组 2 行 + B 组 3 行）
+    expect(data.badges).toEqual([
+      { name: "丙队", logoUrl: "https://cdn.example/c.png" },
+      null,
+      { name: "甲队", logoUrl: null },
+      null,
+      null,
+    ]);
   });
 });
