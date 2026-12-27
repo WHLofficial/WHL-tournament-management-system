@@ -74,6 +74,9 @@
   "observability": {
     "enabled": true
   },
+  // 2026-12-27：临时恢复 CPU 遥测（按路由 cpuTime），用于评估 v5.25.3 的 Free 剩余卡点。
+  // Tail Workers 仅 Paid/Enterprise；降 Free 前必须删掉本行并重新部署（见 monitoring/cpu-tail/README.md）。
+  "tail_consumers": [{ "service": "whl-cpu-tail" }],
   // 同主域子系统共享登录态（竞猜系统 guess.whleague.win）：设为主域根
   // 注意：vars 会被 wrangler deploy 覆盖，用 secret 更稳：npx wrangler secret put COOKIE_DOMAIN  ->  ".whleague.win"
   // "vars": { "COOKIE_DOMAIN": ".whleague.win" },
