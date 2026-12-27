@@ -1,6 +1,7 @@
 import type {
   CarryMode,
   FormLetter,
+  NextOpponentDTO,
   StageStandingDTO,
   StandingGroupDTO,
   TiebreakerKey,
@@ -1067,4 +1068,109 @@ export function stageDisplayName(st?: Pick<StageLite, "kind" | "name">): string 
   if (!st) return "";
   if (st.name) return st.name;
   return st.kind === "group" ? "小组赛" : "循环赛";
+}
+
+// ---------- 下一场对手（积分榜末列「下轮」+ 分享卡；接口响应时现算，不进读模型快照） ----------
+// 口径：仅本赛事非淘汰/资格赛阶段里 status='pending' 且非轮空的比赛；
+// 排序 = 开球周（未排期排最后）→ 开球日 → 开球时刻 → 阶段 sort_order → 轮次 → 回合 → 场次 id，
+// 每个 entry 只取首场（首次占位后不再被后续场次覆盖），对手信息取对侧 entry 的 team。
+// 阶段 finished：该阶段没有 pending/live 的非轮空比赛即视为已打完。
+type NextMatchRow = {
+  id: number;
+  stage_id: number;
+  status: "pending" | "live";
+  home_entry_id: number | null;
+  away_entry_id: number | null;
+  home_team_id: number | null;
+  home_team_name: string | null;
+  home_logo_key: string | null;
+  away_team_id: number | null;
+  away_team_name: string | null;
+  away_logo_key: string | null;
+};
+
+function toNextOpponent(
+  teamId: number | null,
+  teamName: string | null,
+  logoKey: string | null
+): NextOpponentDTO | null {
+  if (teamId == null || teamName == null) return null;
+  return { teamId, teamName, teamLogoUrl: mediaUrl(logoKey) };
+}
+
+export async function attachNextOpponents(
+  db: D1Database,
+  tournamentId: number,
+  standings: StageStandingDTO[]
+): Promise<void> {
+  if (standings.length === 0) return;
+  const res = await db
+    .prepare(
+      `SELECT m.id, m.stage_id, m.status, m.home_entry_id, m.away_entry_id,
+              he.team_id AS home_team_id, ht.name AS home_team_name, ht.logo_key AS home_logo_key,
+              ae.team_id AS away_team_id, at.name AS away_team_name, at.logo_key AS away_logo_key
+       FROM match m
+       JOIN stage s ON s.id = m.stage_id
+       LEFT JOIN entry he ON he.id = m.home_entry_id
+       LEFT JOIN team ht ON ht.id = he.team_id
+       LEFT JOIN entry ae ON ae.id = m.away_entry_id
+       LEFT JOIN team at ON at.id = ae.team_id
+       WHERE s.tournament_id = ?
+         AND s.kind NOT IN ('elim', 'qualifier')
+         AND m.status IN ('pending', 'live')
+         AND COALESCE(m.note, '') != ?
+       ORDER BY (m.kickoff_week IS NULL), m.kickoff_week, m.kickoff_day, m.kickoff_time,
+                s.sort_order, m.round, m.leg, m.id`
+    )
+    .bind(tournamentId, BYE_NOTE)
+    .all<NextMatchRow>();
+
+  const unfinishedStages = new Set<number>();
+  const nextByEntry = new Map<number, NextOpponentDTO | null>();
+  for (const m of res.results ?? []) {
+    unfinishedStages.add(m.stage_id);
+    if (m.status !== "pending") continue;
+    // 首次占位：已占位的 entry 不被后续场次覆盖（哪怕首场对手未定 → null 也占位）
+    if (m.home_entry_id != null && !nextByEntry.has(m.home_entry_id)) {
+      nextByEntry.set(
+        m.home_entry_id,
+        toNextOpponent(m.away_team_id, m.away_team_name, m.away_logo_key)
+      );
+    }
+    if (m.away_entry_id != null && !nextByEntry.has(m.away_entry_id)) {
+      nextByEntry.set(
+        m.away_entry_id,
+        toNextOpponent(m.home_team_id, m.home_team_name, m.home_logo_key)
+      );
+    }
+  }
+
+  for (const st of standings) {
+    st.finished = !unfinishedStages.has(st.stageId);
+    for (const g of st.groups) {
+      for (const row of g.rows) {
+        row.nextOpponent = nextByEntry.get(row.entryId) ?? null;
+      }
+    }
+  }
+}
+
+// 公开读模型 body overlay：解析 JSON，只对 standings 附加下一场与 finished，其余字段原样保留；
+// 解析失败或结构不符返回 null（调用方回退原 body）。
+export async function overlayNextOnStandingsBody(
+  db: D1Database,
+  tournamentId: number,
+  body: string
+): Promise<string | null> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as { standings?: unknown };
+  if (!Array.isArray(obj.standings)) return null;
+  await attachNextOpponents(db, tournamentId, obj.standings as StageStandingDTO[]);
+  return JSON.stringify(obj);
 }
