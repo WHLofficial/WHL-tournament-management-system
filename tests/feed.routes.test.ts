@@ -217,6 +217,30 @@ describe("/api/public/feed 读路径", () => {
     expect(buildReactionCounts).not.toHaveBeenCalled();
   });
 
+  it("无 COMPUTE 的 live 回退也支持 withReactions=1", async () => {
+    const { env, sqlite } = freshEnv();
+    buildFeed.mockResolvedValueOnce([item(0), item(1), item(2)]);
+
+    const res = await get(env, "/api/public/feed?limit=3&withReactions=1");
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-read-model")).toBeNull();
+    const body = (await res.json()) as FeedBody;
+    expect(body.items.map((i) => i.id)).toEqual(["match:900000", "match:900001", "match:900002"]);
+    expect(body.reactions).toEqual({
+      "match:900000": { fire: 1 },
+      "match:900001": { fire: 1 },
+      "match:900002": { fire: 1 },
+    });
+    expect(buildFeed).toHaveBeenCalledWith(env.DB, { limit: 3 });
+    expect(buildReactionCounts).toHaveBeenCalledWith(env.DB, [
+      "match:900000",
+      "match:900001",
+      "match:900002",
+    ]);
+    expect(jobs(sqlite)).toEqual([]);
+  });
+
   it("?before 仍走 live buildFeed，不读 D1、不入队", async () => {
     const { env, sqlite } = freshEnv();
     env.COMPUTE = computeThatMustNotBeCalled;
@@ -233,6 +257,33 @@ describe("/api/public/feed 读路径", () => {
     });
     const body = (await res.json()) as FeedBody;
     expect(body.items.map((i) => i.id)).toEqual(["match:900030"]);
+    expect(jobs(sqlite)).toEqual([]);
+  });
+
+  it("?before 搭配 withReactions=1：仍 live 现算，并按返回 items 计算 reactions", async () => {
+    const { env, sqlite } = freshEnv();
+    env.COMPUTE = computeThatMustNotBeCalled;
+    seedFeed(sqlite, allItems);
+    buildFeed.mockResolvedValueOnce([item(30), item(31)]);
+
+    const res = await get(
+      env,
+      "/api/public/feed?limit=2&before=2026-03-01T00%3A00%3A00.000Z&withReactions=1",
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-read-model")).toBeNull();
+    expect(buildFeed).toHaveBeenCalledWith(env.DB, {
+      limit: 2,
+      before: "2026-03-01T00:00:00.000Z",
+    });
+    const body = (await res.json()) as FeedBody;
+    expect(body.items.map((i) => i.id)).toEqual(["match:900030", "match:900031"]);
+    expect(body.reactions).toEqual({
+      "match:900030": { fire: 1 },
+      "match:900031": { fire: 1 },
+    });
+    expect(buildReactionCounts).toHaveBeenCalledWith(env.DB, ["match:900030", "match:900031"]);
     expect(jobs(sqlite)).toEqual([]);
   });
 
@@ -259,6 +310,43 @@ describe("/api/public/feed 读路径", () => {
       expect(buildFeed).not.toHaveBeenCalled();
     },
   );
+
+  it("items 数组里坏元素（null/非对象/无字符串 id）被过滤，不因 map(i=>i.id) 抛 500", async () => {
+    const { env, sqlite } = freshEnv();
+    env.COMPUTE = computeThatMustNotBeCalled;
+    const good = item(5);
+    sqlite
+      .prepare("INSERT INTO public_read_model (kind, model_key, body) VALUES ('feed', '0', ?)")
+      .run(JSON.stringify({ items: [null, "bad", 42, [], { id: 99 }, { title: "无 id" }, good] }));
+
+    const res = await get(env, "/api/public/feed?limit=10&withReactions=1");
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-read-model")).toBe("d1");
+    const body = (await res.json()) as FeedBody;
+    expect(body.items).toEqual([good]);
+    expect(body.reactions).toEqual({ [good.id]: { fire: 1 } });
+    expect(buildReactionCounts).toHaveBeenCalledWith(env.DB, [good.id]);
+    expect(buildFeed).not.toHaveBeenCalled();
+  });
+
+  it("过滤后为空数组仍算读模型命中：{\"items\":[null]} 返回 200 空 items，不 500 不 503", async () => {
+    const { env, sqlite } = freshEnv();
+    env.COMPUTE = computeThatMustNotBeCalled;
+    sqlite
+      .prepare("INSERT INTO public_read_model (kind, model_key, body) VALUES ('feed', '0', ?)")
+      .run(JSON.stringify({ items: [null] }));
+
+    const res = await get(env, "/api/public/feed?withReactions=1");
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-read-model")).toBe("d1");
+    const body = (await res.json()) as FeedBody;
+    expect(body.items).toEqual([]);
+    expect(body.reactions).toEqual({});
+    expect(buildFeed).not.toHaveBeenCalled();
+    expect(jobs(sqlite)).toEqual([]);
+  });
 });
 
 describe("feed 读模型 miss 的受守卫入队", () => {
@@ -307,6 +395,23 @@ describe("feed 读模型 miss 的受守卫入队", () => {
 
     const second = await get(env, "/api/public/feed");
     expect(second.status).toBe(503);
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=feed&top=1", status: "pending" },
+    ]);
+    expect(buildFeed).not.toHaveBeenCalled();
+  });
+
+  it("seeded 但 feed/0 坏行的 /feed miss：走 top=1 刷新，不重新全量 seed", async () => {
+    const { env, sqlite } = freshEnv();
+    env.COMPUTE = computeThatMustNotBeCalled;
+    seedMeta(sqlite, "seeded", "1");
+    sqlite
+      .prepare("INSERT INTO public_read_model (kind, model_key, body) VALUES ('feed', '0', ?)")
+      .run("{ 不是 JSON");
+
+    const res = await get(env, "/api/public/feed");
+
+    expect(res.status).toBe(503);
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=feed&top=1", status: "pending" },
     ]);

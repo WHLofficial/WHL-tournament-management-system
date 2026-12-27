@@ -126,14 +126,8 @@ export async function enqueueReadModelRebuildSafe(env: Bindings, query: string):
   }
 }
 
-/** 未命中：先入队重建，再回 503 让客户端重试。 */
-export async function readModelMiss(c: Context<AppEnv>, query: string): Promise<Response> {
-  // 入队失败也不能把本应返回的 503 变成请求异常；读模型是派生数据。
-  try {
-    await enqueueReadModelRebuild(c.env, query);
-  } catch (e) {
-    console.error("read-model enqueue failed:", e instanceof Error ? e.message : e);
-  }
+/** 读模型未命中的统一 503 响应；不负责入队，由调用方选择触发策略。 */
+export function readModelMissResponse(c: Context<AppEnv>): Response {
   return c.body(
     JSON.stringify({ error: "read_model_missing", message: "数据准备中，请稍后重试" }),
     503,
@@ -143,4 +137,15 @@ export async function readModelMiss(c: Context<AppEnv>, query: string): Promise<
       "retry-after": "10",
     }
   );
+}
+
+/** 未命中：先入队重建，再回 503 让客户端重试。 */
+export async function readModelMiss(c: Context<AppEnv>, query: string): Promise<Response> {
+  // 入队失败也不能把本应返回的 503 变成请求异常；读模型是派生数据。
+  try {
+    await enqueueReadModelRebuild(c.env, query);
+  } catch (e) {
+    console.error("read-model enqueue failed:", e instanceof Error ? e.message : e);
+  }
+  return readModelMissResponse(c);
 }

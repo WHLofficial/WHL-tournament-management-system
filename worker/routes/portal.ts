@@ -14,7 +14,12 @@ import { buildFeed, buildRoundRecap, buildWeekly } from "../lib/feedNews";
 import { buildMatchReport } from "../lib/report";
 import { enqueueFeedFullSeed, enqueueFeedTopRefresh } from "../lib/feed-control";
 import { getFeedMeta } from "../lib/feed-store";
-import { readReadModel, readModelMiss, readModelResponse } from "../lib/read-model";
+import {
+  readModelMissResponse,
+  readModelMiss,
+  readModelResponse,
+  readReadModel,
+} from "../lib/read-model";
 import { buildTournamentList, buildUpcomingList } from "./public";
 import { buildReactionCounts } from "./interact";
 import type { AnnouncementDTO, FeedItemDTO } from "../../shared/news";
@@ -39,7 +44,17 @@ app.get("/announcement", pubCache(300), async (c) => {
 // pubCache 不缓存非 2xx，503 的 no-store 原样透出。
 // 命中：x-read-model=d1；有 COMPUTE 且 miss：受守卫入队 + 503（前端 withReadModelRetry
 // 跨 alarm 周期重试）；无 COMPUTE（测试/本地）：保留 live 回退。
-// 已知残留（P2-B 范围外）：带 before 的翻页是历史冷路径，仍现算 buildFeed，不伪装成 Free-safe。
+// 已知残留（P2-B 范围外）：带 before 的翻页是历史冷路径，仍现算 buildFeed，不伪装成 Free-safe；
+// 显式带 withReactions=1 时同样按返回 items 现算 reactions。
+function isFeedItem(it: unknown): it is FeedItemDTO {
+  return (
+    it !== null &&
+    typeof it === "object" &&
+    !Array.isArray(it) &&
+    typeof (it as { id?: unknown }).id === "string"
+  );
+}
+
 async function readFeedSlice(c: Context<AppEnv>, limit: number): Promise<FeedItemDTO[] | null> {
   const body = await readReadModel(c.env.DB, "feed", 0);
   if (body === null) return null;
@@ -51,9 +66,10 @@ async function readFeedSlice(c: Context<AppEnv>, limit: number): Promise<FeedIte
     return null;
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const items = (parsed as { items?: unknown }).items;
-  if (!Array.isArray(items)) return null;
-  return (items as FeedItemDTO[]).slice(0, limit);
+  const rawItems = (parsed as { items?: unknown }).items;
+  if (!Array.isArray(rawItems)) return null;
+  // 数组元素逐个校验：只保留含字符串 id 的对象；过滤后为空仍是合法命中。
+  return rawItems.filter(isFeedItem).slice(0, limit);
 }
 
 // feed 读模型 miss 的受守卫入口：未 seeded → 全量首建，已 seeded 但 feed/0 缺失 → top 刷新。
@@ -66,15 +82,13 @@ async function feedMiss(c: Context<AppEnv>): Promise<Response> {
   } catch (e) {
     console.error("feed miss enqueue failed:", e instanceof Error ? e.message : e);
   }
-  return c.body(
-    JSON.stringify({ error: "read_model_missing", message: "数据准备中，请稍后重试" }),
-    503,
-    {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      "retry-after": "10",
-    },
-  );
+  return readModelMissResponse(c);
+}
+
+async function feedBody(c: Context<AppEnv>, items: FeedItemDTO[], withReactions: boolean) {
+  return withReactions
+    ? { items, reactions: await buildReactionCounts(c.env.DB, items.map((i) => i.id)) }
+    : { items };
 }
 
 app.get("/feed", pubCache(10), async (c) => {
@@ -83,22 +97,19 @@ app.get("/feed", pubCache(10), async (c) => {
   const before = c.req.query("before") || undefined;
   const withReactions = c.req.query("withReactions") === "1";
 
-  // 设计明确 before 翻页不做读模型，保持 live 现算。
-  if (before) return c.json({ items: await buildFeed(c.env.DB, { limit, before }) });
+  // 设计明确 before 翻页不做读模型，保持 live 现算；withReactions=1 仍按返回 items 现算。
+  if (before) {
+    const items = await buildFeed(c.env.DB, { limit, before });
+    return c.json(await feedBody(c, items, withReactions));
+  }
 
   const items = await readFeedSlice(c, limit);
   if (items !== null) {
-    const body = withReactions
-      ? { items, reactions: await buildReactionCounts(c.env.DB, items.map((i) => i.id)) }
-      : { items };
-    return c.json(body, 200, { "x-read-model": "d1" });
+    return c.json(await feedBody(c, items, withReactions), 200, { "x-read-model": "d1" });
   }
   if (c.env.COMPUTE) return feedMiss(c);
   const live = await buildFeed(c.env.DB, { limit });
-  const body = withReactions
-    ? { items: live, reactions: await buildReactionCounts(c.env.DB, live.map((i) => i.id)) }
-    : { items: live };
-  return c.json(body);
+  return c.json(await feedBody(c, live, withReactions));
 });
 
 // 首页聚合端点（v5.0.2）：把首屏 5 个公开读面合成一个响应，前端一轮从 6 个请求降到 2 个
