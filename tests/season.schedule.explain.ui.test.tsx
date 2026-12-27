@@ -173,10 +173,12 @@ async function mountInspector(placements: OverviewDto["placements"]): Promise<vo
 
 const dialog = (): HTMLElement | null => host!.querySelector('[role="dialog"]');
 
-/** inspector 里某个场次的行（按 data-match-id 定位，界面不再展示内部编号） */
-function rowOf(matchId: number): HTMLTableRowElement {
-  const rows = [...host!.querySelectorAll<HTMLTableRowElement>(".sb-match-table tbody tr")];
-  const found = rows.find((r) => r.getAttribute("data-match-id") === String(matchId));
+/** inspector 里某个场次的行（按 #matchId 定位） */
+function rowOf(matchId: number): HTMLElement {
+  const rows = [...host!.querySelectorAll<HTMLElement>(".match-row[data-match-id], .sb-match-table tbody tr")];
+  const found = rows.find(
+    (r) => r.dataset.matchId === String(matchId) || (r.textContent ?? "").includes(`#${matchId}`),
+  );
   if (!found) throw new Error(`找不到 #${matchId} 的行：${rows.map((r) => r.textContent).join(" | ")}`);
   return found;
 }
@@ -250,7 +252,7 @@ describe("赛季排期 · 解释（宽屏总览 inspector）", () => {
 
     const sheet = dialog()!;
     expect(sheet).not.toBeNull();
-    expect(sheet.textContent).toContain("解释 红一 vs 蓝二");
+    expect(sheet.textContent).toContain("解释 #9101");
     // 完整违规文案 + 级别都要出现（R58：DTD 保留 level，不只 reason）
     expect(sheet.textContent).toContain("队伍 1 间隔 24.0h < 48h（#9102）");
     expect(sheet.textContent).toContain("必须解决");
@@ -301,7 +303,7 @@ describe("赛季排期 · 解释（宽屏总览 inspector）", () => {
     await click(rowButton(9101, "解释"));
 
     expect(dialog()).not.toBeNull();
-    expect(dialog()!.textContent).toContain("解释 红一 vs 蓝二");
+    expect(dialog()!.textContent).toContain("解释 #9101");
     expect(dialog()!.querySelector('[role="alert"]')!.textContent).toContain("时刻不合法：time 必须是 HH:MM");
   });
 

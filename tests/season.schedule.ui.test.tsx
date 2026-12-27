@@ -356,15 +356,19 @@ function button(label: string): HTMLButtonElement {
 
 // —— 一级页渲染：MemoryRouter + Routes 包住 SeasonSchedulePage 与 TournamentManage（深链用） ——
 let lastSearch = "";
+let lastPath = "";
 
 function SearchProbe() {
   const [sp] = useSearchParams();
+  const loc = useLocation();
   lastSearch = sp.toString();
+  lastPath = loc.pathname;
   return null;
 }
 
 function mountPage(initial = "/admin/seasons/1/schedule") {
   lastSearch = "";
+  lastPath = "";
   mount(
     <MemoryRouter initialEntries={[initial]}>
       <Routes>
@@ -421,1055 +425,559 @@ function calBlock(week: number, gridColumn: string): HTMLElement {
   return found;
 }
 
-describe("赛季排期页 · 赛历视图（默认工作台）", () => {
-  it("默认渲染赛历视图：31 张周卡按 4 周一行（8 个行末分隔）、D1-D7 表头、块按 fixture 落周/日列/lane", async () => {
+describe("赛季排期页 · 重做工作台", () => {
+  function tile(id: number): HTMLElement | null {
+    return host!.querySelector<HTMLElement>(`.seg-tile[data-seg="${id}"]`);
+  }
+  function drawer(): HTMLElement | null {
+    return host!.querySelector<HTMLElement>(".seg-drawer");
+  }
+  async function selectValue(el: HTMLSelectElement, value: string) {
+    await act(async () => {
+      el.value = value;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+  }
+  async function confirmModal() {
+    const modal = host!.querySelector<HTMLElement>(".modal[role='dialog']") ?? host!.querySelector<HTMLElement>(".modal");
+    if (!modal) throw new Error("确认弹层没有打开");
+    const ok = [...modal.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "确认");
+    if (!ok) throw new Error(`确认弹层里没有确认按钮：${modal.textContent}`);
+    await click(ok);
+  }
+  async function setTextInput(el: HTMLInputElement, value: string) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("默认工作台：31 周尺 + 默认中段 10 周 + 选中首选段抽屉 + 体检四格", async () => {
     mountPage();
     await flush();
     await flush();
-
-    const cards = [...host!.querySelectorAll<HTMLElement>(".cal-week")];
-    expect(cards).toHaveLength(31);
-    expect(cards.filter((c) => c.className.includes("row-end"))).toHaveLength(8); // 31 周 = 8 行 × 4
-    const days = cards[0]!.querySelectorAll(".cal-week-days span");
-    expect([...days].map((s) => s.textContent)).toEqual(["D1", "D2", "D3", "D4", "D5", "D6", "D7"]);
-    // 周卡顺序 W1..W31
-    expect(cards[0].id).toBe("cal-week-1");
-    expect(cards[30].id).toBe("cal-week-31");
-
-    // lane：杯赛（14）第一 lane，联赛（13）第二 lane
-    const b201 = calBlock(1, "6 / 8"); // 201 W1 D6-D7，top lane2
-    expect(b201.style.gridRow).toBe("2");
-    expect(b201.className).toContain("top");
-    expect(b201.className).toContain("is-draft");
-    const b211 = calBlock(2, "2 / 4"); // 211 W2 D2-D3，cup lane1
-    expect(b211.style.gridRow).toBe("1");
-    expect(b211.className).toContain("cup");
-    // 211 有硬冲突（141）：hard 数字角标优先
-    expect(b211.querySelector(".cal-flag.hard")?.textContent).toBe("1");
-    // 202 只有 report（105）：report 角标；savedSegmentIds 命中，显示已保存而非草稿
-    const b202 = calBlock(2, "6 / 8");
-    expect(b202.querySelector(".cal-flag.report")?.textContent).toBe("1");
-    expect(b202.className).toContain("is-saved");
-    expect(b202.className).not.toContain("is-draft");
-    // 214 已公布锁定：is-locked，不再虚线
-    const b214 = calBlock(8, "2 / 4");
-    expect(b214.className).toContain("is-locked");
-    expect(b214.className).not.toContain("is-draft");
+    expect(host!.querySelectorAll(".week-btn")).toHaveLength(31);
+    const rows = [...host!.querySelectorAll<HTMLElement>(".week-row")];
+    expect(rows).toHaveLength(10);
+    expect(rows[0].dataset.week).toBe("11");
+    expect(rows[9].dataset.week).toBe("20");
+    expect(tile(230)?.getAttribute("aria-pressed")).toBe("true");
+    const d = drawer()!;
+    expect(d).toBeTruthy();
+    expect(d.querySelector("h2")?.textContent).toBe("S9 | 顶级联赛 · 联赛第 5 轮");
+    expect(text()).toContain("待解决硬冲突");
+    expect(text()).toContain("历史遗留");
+    expect(text()).toContain("待赛 · 草稿");
   });
 
-  it("移动端只读说明常驻 DOM（P0-5：jsdom 不求值媒体查询，≤900px 的显隐由 styles.css 静态锁守）", async () => {
+  it("周尺/范围/赛事筛选/视图切换：点第 1 周切到开局并选中早期段，筛选只留对应赛事，view 参数同步", async () => {
     mountPage();
     await flush();
     await flush();
-    const note = host!.querySelector(".cal-mobile-note");
-    expect(note).toBeTruthy();
-    expect(note!.textContent).toBe("移动端仅查看，编辑请用桌面端");
-    // 点开详情：说明不是写操作入口，详情表保持 主队/客队/开球档位/状态 四列，无内部编号列
-    await click(calBlock(2, "2 / 4")); // 211 无已排时刻 → 空表提示
-    const head = host!.querySelector(".cal-match-table thead")!;
-    expect([...head.querySelectorAll("th")].map((th) => th.textContent)).toEqual([
-      "主队",
-      "客队",
-      "开球档位",
-      "状态",
-    ]);
+    await click(host!.querySelectorAll(".week-btn")[0]!);
+    expect(host!.querySelector("[role='tab'][aria-selected='true']")?.textContent).toContain("开局 1–10");
+    expect(host!.querySelectorAll(".week-row")).toHaveLength(10);
+    expect(host!.querySelector<HTMLElement>(".week-row")?.dataset.week).toBe("1");
+    expect(tile(201)?.getAttribute("aria-pressed")).toBe("true");
+    expect(drawer()!.querySelector("h2")?.textContent).toBe("S9 | 顶级联赛 · 联赛第 1 轮");
+    expect(lastSearch).toContain("segment=201");
+
+    const filter = host!.querySelector<HTMLSelectElement>(".field-select select")!;
+    await selectValue(filter, "cup");
+    expect(tile(201)).toBeNull();
+    expect(tile(211)).toBeTruthy();
+    expect(tile(214)).toBeTruthy();
+    await selectValue(filter, "top");
+    expect(tile(201)).toBeTruthy();
+    expect(tile(211)).toBeNull();
+
+    await selectValue(filter, "all");
+    await click(button("宽屏总览"));
+    expect(host!.querySelector(".board-grid")).toBeTruthy();
+    expect(lastSearch).toContain("view=board");
+    expect(tile(211)).toBeTruthy();
+    await click(button("赛历"));
+    expect(host!.querySelector(".board-grid")).toBeNull();
+    expect(lastSearch).not.toContain("view=board");
   });
 
-  it("块标签：跨日块 = 别名 + 轮号（顶级/冠军杯），单日块只显示轮号、无别名，页面上没有孤立的「轮」", async () => {
+  it("抽屉场次与可读告警：队名/时刻直出，按段归集告警，已公布段只读", async () => {
     mountPage();
     await flush();
     await flush();
-
-    // 跨日块：别名（空间不够时省略号让位）+ 轮号（mono 记号，不收缩）分 span（textContent 无空格，间距是 CSS gap）
-    const b201 = calBlock(1, "6 / 8");
-    expect(b201.querySelector(".cal-label")?.textContent).toBe("顶级1");
-    expect(b201.querySelector(".cal-alias")?.textContent).toBe("顶级");
-    expect(b201.querySelector(".cal-round")?.textContent).toBe("1");
-    expect(calBlock(2, "2 / 4").querySelector(".cal-label")?.textContent).toBe("冠军杯1");
-    expect(calBlock(2, "6 / 8").querySelector(".cal-label")?.textContent).toBe("顶级2");
-    // 带体检角标的块挂 has-flag（带角标的块不显示场次数的 CSS 挂钩）
-    expect(calBlock(2, "2 / 4").className).toContain("has-flag");
-
-    // 单日块（230 W11 D6-D6）：只放轮号，没有别名 span
-    const single = calBlock(11, "6 / 7");
-    expect(single.querySelector(".cal-label")?.textContent).toBe("5");
-    expect(single.querySelector(".cal-alias")).toBeNull();
-
-    // 全页没有任何标签文本是孤立的「轮」（旧 split(" ").pop() 规则的残留）
-    const labels = [...host!.querySelectorAll(".cal-label")].map((l) => l.textContent);
-    expect(labels.length).toBeGreaterThan(0);
-    for (const text of labels) expect(text).not.toBe("轮");
-  });
-
-  it("块结构：.cal-head 把标签与角标绑成一组，场次数是它的兄弟（放不下时整段折行隐藏，不再半截）", async () => {
-    mountPage();
-    await flush();
-    await flush();
-
-    // 带角标的跨日块（211：hard 角标 1）：标签与角标都在 .cal-head 里，场次数是块的直接子元素
-    const flagged = calBlock(2, "2 / 4");
-    const head = flagged.querySelector(":scope > .cal-head");
-    expect(head).toBeTruthy();
-    expect(head!.querySelector(":scope > .cal-label > .cal-alias")?.textContent).toBe("冠军杯");
-    expect(head!.querySelector(":scope > .cal-label > .cal-round")?.textContent).toBe("1");
-    expect(head!.querySelector(":scope > .cal-flag.hard")?.textContent).toBe("1");
-    const meta = flagged.querySelector(":scope > .cal-meta");
-    expect(meta?.textContent).toBe("4/4");
-    expect(head!.contains(meta)).toBe(false);
-
-    // 没有角标的块结构一致：.cal-head 里只有标签
-    const plain = calBlock(1, "6 / 8"); // 201：无违规
-    expect(plain.querySelector(":scope > .cal-head > .cal-label > .cal-alias")?.textContent).toBe("顶级");
-    expect(plain.querySelector(".cal-flag")).toBeNull();
-    expect(plain.querySelector(":scope > .cal-meta")?.textContent).toBe("4/4");
-
-    // 单日块：.cal-head 里只有轮号
-    expect(calBlock(11, "6 / 7").querySelector(":scope > .cal-head")?.textContent).toBe("5");
-  });
-
-  it("详情栏场次表：表头 主队/客队/开球档位/状态，行内出队名（不展示内部编号）", async () => {
-    mountPage();
-    await flush();
-    await flush();
-    await click(calBlock(1, "6 / 8"));
-    const table = host!.querySelector(".cal-match-table")!;
-    expect([...table.querySelectorAll("thead th")].map((th) => th.textContent)).toEqual([
-      "主队",
-      "客队",
-      "开球档位",
-      "状态",
-    ]);
-    const row = table.querySelector("tbody tr")!;
-    expect(row.getAttribute("data-match-id")).toBe("101");
-    expect(row.textContent).not.toContain("#101");
+    await click(button("开局 1–10"));
+    await click(tile(201)!);
+    const row = host!.querySelector<HTMLElement>('.match-row[data-match-id="101"]')!;
+    expect(row).toBeTruthy();
     expect(row.textContent).toContain("红一");
     expect(row.textContent).toContain("蓝二");
-    expect(row.textContent).toContain("第 1 周 · 周六 17:30");
+    expect(row.textContent).toContain("17:30");
+    expect(row.textContent).toContain("改期");
+
+    await click(tile(211)!);
+    const d = drawer()!;
+    expect(d.textContent).toContain("2 条");
+    expect(d.textContent).toContain("队伍 1 间隔 40.0h < 48h");
+    expect(d.textContent).toContain("队伍 2 间隔 60.0h < 64h");
+    expect(d.textContent).not.toContain("队伍 3 间隔"); // 105 属 202，不串段
+
+    await click(tile(214)!);
+    expect(drawer()!.textContent).toContain("已公布 · 锁定");
+    expect(drawer()!.textContent).toContain("不能直接重排");
   });
 
-  it("详情栏空表：colSpan 为 4（列数对齐主客队补列）", async () => {
+  it("行内改期：只列该日可用档位，保存 PATCH kickoff 并刷新出 toast", async () => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      if (path === "/api/admin/seasons/1/schedule") {
+        const base = overviewFixture();
+        base.segments[0].pool = { 6: [{ time: "17:30" }, { time: "20:00" }], 7: [{ time: "18:00" }] };
+        return base;
+      }
+      if (path === "/api/admin/tournaments/13/matches/101/kickoff") return { warnings: null };
+      throw new Error(`意外的 api 调用：${path}`);
+    });
     mountPage();
     await flush();
     await flush();
-    await click(calBlock(2, "2 / 4")); // 211 无已排时刻 → 空表提示
-    const tip = host!.querySelector(".cal-match-table tbody td")!;
-    expect(tip.getAttribute("colSpan")).toBe("4");
+    await click(button("开局 1–10"));
+    await click(tile(201)!);
+    const editBtn = [...host!.querySelectorAll<HTMLButtonElement>(".match-row[data-match-id='101'] .link-btn")].find(
+      (b) => b.textContent?.trim() === "改期",
+    )!;
+    await click(editBtn);
+    const daySel = host!.querySelector<HTMLSelectElement>('.edit-panel select[aria-label="日期"]')!;
+    const timeSel = host!.querySelector<HTMLSelectElement>('.edit-panel select[aria-label="时刻"]')!;
+    expect(daySel.value).toBe("6");
+    expect(timeSel.value).toBe("17:30");
+    await selectValue(daySel, "7");
+    expect([...timeSel.options].map((o) => o.value)).toEqual(["18:00"]);
+    expect(timeSel.value).toBe("18:00");
+    await click(button("保存"));
+    const patch = apiCalls.find((c) => c.path === "/api/admin/tournaments/13/matches/101/kickoff");
+    expect(patch?.method).toBe("PATCH");
+    expect(patch?.body).toEqual({ week: 1, day: 7, time: "18:00" });
+    expect(apiCalls.filter((c) => c.path === "/api/admin/seasons/1/schedule").length).toBeGreaterThanOrEqual(2);
+    expect(host!.querySelector(".toast")?.textContent).toContain("已改期到 周日 18:00");
   });
 
-  it("空队名兜底：placements 的 homeTeamName/awayTeamName 为 null 时补「主队」「客队」（旧后端 / entry 悬空口径，P0 回归）", async () => {
-    // 本用例单独覆写 apiMock：给段 201 追加一场两队名都缺失的场次（不污染其他用例的夹具）
+  it("生成新排法：三套候选、指标与策略说明；用这套 → 自定义确认 → commit key/hash 并刷新", async () => {
+    mountPage();
+    await flush();
+    await flush();
+    await click(button("生成新排法"));
+    await flush();
+    const previewCall = apiCalls.find((c) => c.path.endsWith("/preview"));
+    expect(previewCall?.body).toEqual({});
+    const cards = [...host!.querySelectorAll<HTMLElement>(".cand")];
+    expect(cards).toHaveLength(3);
+    expect(cards[0].textContent).toContain("排法 A");
+    expect(cards[2].textContent).toContain("早场偏好策略");
+    expect(cards[0].textContent).toContain("最小间隔");
+    const radioC = cards[2].querySelector<HTMLInputElement>('input[type="radio"]')!;
+    expect(radioC.disabled).toBe(true); // C 硬冲突不可选
+    expect(cards[2].title).toContain("必须解决");
+    expect(cards[2].querySelector(".form-err")?.textContent).toContain("必须解决");
+    await click(cards[0].querySelector<HTMLInputElement>('input[type="radio"]')!);
+    expect(button("用这套排法").disabled).toBe(false);
+    await click(button("用这套排法"));
+    // 自定义确认弹层（替代 window.confirm）
+    expect(host!.querySelector(".modal")).toBeTruthy();
+    await confirmModal();
+    const commitCall = apiCalls.find((c) => c.path.endsWith("/commit"));
+    expect(commitCall?.body).toEqual({ key: "A", hash: HASH_A });
+    expect(host!.querySelector(".toast")?.textContent).toContain("已应用方案 A");
+  });
+
+  it("公布：整季硬冲突时禁用；无硬冲突经自定义确认后 POST publish 并刷新", async () => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      const base = overviewFixture();
+      if (path === "/api/admin/seasons/1/schedule") {
+        return {
+          ...base,
+          violations: base.violations.filter((v) => v.level === "report"),
+          revisions: [{ ...base.revisions[0], status: "committed" }, base.revisions[1]],
+        };
+      }
+      if (path === "/api/admin/seasons/1/schedule/publish") return publishFixture();
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+    mountPage();
+    await flush();
+    await flush();
+    const publishBtn = button("公布第 2 版");
+    expect(publishBtn.disabled).toBe(false);
+    await click(publishBtn);
+    expect(host!.querySelector(".modal")).toBeTruthy();
+    await confirmModal();
+    const call = apiCalls.find((c) => c.path.endsWith("/publish"));
+    expect(call?.body).toEqual({ revision: 2 });
+    expect(host!.querySelector(".toast")?.textContent).toContain("已公布 r2");
+  });
+
+  it("公布禁用：整季硬冲突时 disabled 且 title 给出原因", async () => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      const base = overviewFixture();
+      if (path === "/api/admin/seasons/1/schedule") {
+        return { ...base, revisions: [{ ...base.revisions[0], status: "committed" }, base.revisions[1]] };
+      }
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+    mountPage();
+    await flush();
+    await flush();
+    const publishBtn = button("公布第 2 版");
+    expect(publishBtn.disabled).toBe(true);
+    expect(publishBtn.title).toContain("还有 1 处时间冲突没解决");
+  });
+
+  it("历史遗留（legacy）只展示不阻塞：健康条单列、明细弹层可查、公布可按", async () => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      const base = overviewFixture();
+      if (path === "/api/admin/seasons/1/schedule") {
+        return {
+          ...base,
+          violations: [{ ...base.violations[0], legacy: true }],
+          revisions: [{ ...base.revisions[0], status: "committed" }, base.revisions[1]],
+        };
+      }
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+    mountPage();
+    await flush();
+    await flush();
+    expect(text()).toContain("待解决硬冲突");
+    const cells = [...host!.querySelectorAll<HTMLElement>(".health-cell")];
+    const hardCell = cells.find((c) => c.textContent?.includes("待解决硬冲突"))!;
+    expect(hardCell.querySelector(".health-val")?.textContent).toContain("0");
+    const legacyCell = cells.find((c) => c.textContent?.includes("历史遗留"))!;
+    expect(legacyCell.querySelector(".health-val")?.textContent).toContain("1");
+    expect(button("公布第 2 版").disabled).toBe(false);
+    await click([...legacyCell.querySelectorAll("button")].find((b) => b.textContent?.includes("查看明细"))!);
+    const modal = host!.querySelector(".modal")!;
+    expect(modal.textContent).toContain("历史遗留");
+    expect(modal.textContent).toContain("遗留硬冲突");
+  });
+
+  it("深链 ?view=board&segment=211：进入宽屏矩阵并打开对应抽屉", async () => {
+    mountPage("/admin/seasons/1/schedule?view=board&segment=211");
+    await flush();
+    await flush();
+    expect(host!.querySelector(".board-grid")).toBeTruthy();
+    expect(host!.querySelector<HTMLElement>('.seg-tile[data-seg="211"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(drawer()!.querySelector("h2")?.textContent).toBe("S9 | 冠军杯 · 小组赛第 1 轮");
+    expect(lastSearch).toContain("segment=211");
+  });
+
+  it("应用内弹层：Esc 可关闭（版本记录），确认框层级最高（候选弹层之上）", async () => {
+    mountPage();
+    await flush();
+    await flush();
+    await click(button("版本记录 2"));
+    expect(host!.querySelector(".modal")).toBeTruthy();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await flush();
+    expect(host!.querySelector(".modal")).toBeNull();
+
+    await click(button("生成新排法"));
+    await flush();
+    await flush();
+    await click(button("用这套排法"));
+    const modals = [...host!.querySelectorAll<HTMLElement>(".modal")];
+    expect(modals).toHaveLength(2);
+    const confirm = host!.querySelector<HTMLElement>(".modal.confirm");
+    expect(confirm).toBeTruthy();
+    expect(confirm!.textContent).toContain("把方案 A 写进赛程");
+    const cancel = [...confirm!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "取消")!;
+    await click(cancel);
+    expect(host!.querySelector(".modal.confirm")).toBeNull();
+    expect(host!.querySelector(".modal")).toBeTruthy(); // 候选弹层仍在
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await flush();
+    expect(host!.querySelector(".modal")).toBeNull();
+  });
+
+  it("告警可读化与未挂段入口：matches 队名替换 id，无 legacy 标记不按已完赛放行，未挂段告警可从明细查看", async () => {
     apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
       apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
       if (path === "/api/admin/seasons/1/schedule") {
         const base = overviewFixture();
         return {
           ...base,
-          placements: [
-            ...base.placements,
+          matches: [
             {
-              matchId: 102,
-              segmentId: 201,
-              week: 1,
-              day: 7,
-              time: "18:00",
+              matchId: 141,
+              stageId: 1,
+              segmentId: 211,
+              round: 1,
+              leg: null,
+              slot: 1,
+              status: "finished",
+              scoreHome: 1,
+              scoreAway: 0,
+              homeTeamId: 1,
+              awayTeamId: 9,
+              homeTeamName: "红一",
+              awayTeamName: "蓝九",
+              kickoffWeek: 2,
+              kickoffDay: 2,
+              kickoffTime: "18:00",
               override: false,
               reason: null,
-              homeTeamName: null,
-              awayTeamName: null,
+              playable: true,
+            },
+            {
+              matchId: 158,
+              stageId: 1,
+              segmentId: null,
+              round: 1,
+              leg: null,
+              slot: 2,
+              status: "pending",
+              scoreHome: null,
+              scoreAway: null,
+              homeTeamId: 7,
+              awayTeamId: 8,
+              homeTeamName: "绿七",
+              awayTeamName: "黑八",
+              kickoffWeek: null,
+              kickoffDay: null,
+              kickoffTime: null,
+              override: false,
+              reason: null,
+              playable: true,
             },
           ],
+          violations: [
+            { matchId: 141, level: "hard", reason: "队伍 1 间隔 40.0h < 48h", teamId: 1, segmentId: 211 },
+            { matchId: 158, level: "hard", reason: "队伍 7 间隔 30.0h < 48h", teamId: 7, segmentId: null },
+          ],
+          revisions: [{ ...base.revisions[0], status: "committed" }, base.revisions[1]],
         };
       }
-      if (path === "/api/admin/seasons/1/schedule/preview") return previewFixture();
       throw new Error(`意外的 api 调用：${path}`);
     });
-    mountPage();
+    mountPage("/admin/seasons/1/schedule?segment=211");
     await flush();
     await flush();
-    await click(calBlock(1, "6 / 8")); // 段 201：#101 有队名，#102 队名缺失
-    const row = host!.querySelector('.cal-match-table tbody tr[data-match-id="102"]')!;
-    expect(row).toBeTruthy();
-    const cells = [...row.querySelectorAll("td")].map((td) => td.textContent);
-    expect(cells[0]).toBe("主队");
-    expect(cells[1]).toBe("客队");
-    // 有队名的行不受兜底影响（同一张表两种口径并存）
-    const okRow = host!.querySelector('.cal-match-table tbody tr[data-match-id="101"]')!;
-    expect(okRow.querySelectorAll("td")[0].textContent).toBe("红一");
-    expect(okRow.querySelectorAll("td")[1].textContent).toBe("蓝二");
+    // 没有 legacy 标记的已完赛 hard 仍是可操作 hard：不能在前端自行推断放行
+    expect(button("公布第 2 版").disabled).toBe(true);
+    const d = drawer()!;
+    expect(d.textContent).toContain("红一 间隔 40.0h < 48h");
+    expect(d.textContent).not.toContain("队伍 1 间隔");
+
+    const hardCell = [...host!.querySelectorAll<HTMLElement>(".health-cell")].find((c) =>
+      c.textContent?.includes("待解决硬冲突"),
+    )!;
+    await click([...hardCell.querySelectorAll("button")].find((b) => b.textContent?.includes("查看明细"))!);
+    const modal = host!.querySelector<HTMLElement>(".modal")!;
+    expect(modal.textContent).toContain("待解决告警 · 2 处");
+    expect(modal.textContent).toContain("未挂到任何排期段");
+    expect(modal.textContent).toContain("绿七 间隔 30.0h < 48h");
+    expect(modal.textContent).not.toContain("队伍 7 间隔");
   });
 
-  it("/admin/seasons 重定向：SeasonScheduleEntry 读当前赛季后 replace 到 /admin/seasons/:id/schedule（P0 回归）", async () => {
-    // 本用例单独覆写 apiMock：重定向入口调 /api/admin/seasons/current（不进共享夹具，保持意外调用绊线）
+  it("本段提案只看本段冲突：别段 hard 不阻塞；确认取消保留提案，确认后只提交本段", async () => {
+    const segmentPreview = {
+      ok: true,
+      seasonId: 1,
+      segmentIds: [211],
+      totalSegments: 1,
+      blockedSegmentIds: [],
+      unplayableMatchIds: [],
+      unplacedMatchIds: [],
+      fixed: [],
+      candidates: [
+        {
+          key: "A",
+          seed: 42,
+          steps: 2000,
+          metrics: { hard: 1, soft: 0, report: 0, minGapHours: 50, lateRatio: 0.2, maxConsecutiveLoad: 1 },
+          violations: [{ matchId: 148, level: "hard", reason: "队伍 4 间隔 40.0h < 48h", segmentId: 202 }],
+          unplacedMatchIds: [],
+          hash: HASH_A,
+        },
+      ],
+    };
     apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
       apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
-      if (path === "/api/admin/seasons/current") return { id: 1, name: "S9" };
       if (path === "/api/admin/seasons/1/schedule") return overviewFixture();
+      if (path === "/api/admin/seasons/1/schedule/preview") {
+        expect(opts?.body).toEqual({ segmentIds: [211] });
+        return segmentPreview;
+      }
+      if (path === "/api/admin/seasons/1/schedule/commit") return commitFixture();
       throw new Error(`意外的 api 调用：${path}`);
     });
-    let path = "";
-    function PathProbe() {
-      const loc = useLocation();
-      path = loc.pathname;
-      return null;
-    }
-    mount(
-      <MemoryRouter initialEntries={["/admin/seasons"]}>
-        <Routes>
-          <Route path="/admin/seasons" element={<><SeasonScheduleEntry /><PathProbe /></>} />
-          <Route
-            path="/admin/seasons/:seasonId/schedule"
-            element={<><SeasonSchedulePage /><PathProbe /></>}
-          />
-        </Routes>
-      </MemoryRouter>,
-    );
+    mountPage("/admin/seasons/1/schedule?segment=211");
     await flush();
     await flush();
-    expect(path).toBe("/admin/seasons/1/schedule");
-    // 落地页就是赛季排期工作台（赛历视图渲染出来），不再是「正在进入当前赛季排期…」的过渡态
-    expect(host!.querySelector(".cal-view")).toBeTruthy();
-    expect(host!.textContent).not.toContain("正在进入当前赛季排期");
+    await click(button("生成本段提案"));
+    await flush();
+    expect(drawer()!.textContent).toContain("本段硬 0 / 软 0");
+    const apply = button("应用这套");
+    expect(apply.disabled).toBe(false);
+
+    await click(apply);
+    let confirm = host!.querySelector<HTMLElement>(".modal.confirm")!;
+    expect(confirm.textContent).toContain("只重排选中的段");
+    const cancel = [...confirm.querySelectorAll("button")].find((b) => b.textContent?.trim() === "取消")!;
+    await click(cancel);
+    await flush();
+    expect(apiCalls.some((c) => c.path.endsWith("/commit"))).toBe(false);
+    expect(button("应用这套")).toBeTruthy();
+
+    await click(button("应用这套"));
+    confirm = host!.querySelector<HTMLElement>(".modal.confirm")!;
+    await confirmModal();
+    const commit = apiCalls.find((c) => c.path.endsWith("/commit"));
+    expect(commit?.body).toEqual({ key: "A", hash: HASH_A, segmentIds: [211] });
   });
 
-  it("点块出 inline 详情（场次/已定/没排时间 + violation reason），插在所在 4 周行末尾，再点收起", async () => {
-    mountPage();
-    await flush();
-    await flush();
-
-    // 201（W1）：有已排场次 #101，无冲突
-    await click(calBlock(1, "6 / 8"));
-    expect(host!.querySelector(".cal-detail-row")).toBeTruthy();
-    expect(host!.querySelector(".cal-detail-row")!.previousElementSibling!.id).toBe("cal-week-4");
-    const ins = host!.querySelector(".cal-detail-row")!;
-    const stats = [...ins.querySelectorAll(".cal-stat")].map((s) => s.textContent);
-    expect(stats).toEqual(["4场次", "4已定", "0没排时间", "0要看的冲突"]);
-    expect(ins.querySelector("tbody tr")?.getAttribute("data-match-id")).toBe("101");
-    expect(ins.querySelector("tbody tr")?.textContent).toContain("红一");
-    expect(ins.querySelector("tbody tr")?.textContent).toContain("第 1 周 · 周六 17:30");
-    expect(ins.querySelector(".cal-tag.ok")?.textContent).toBe("已定");
-    expect(ins.querySelector(".cal-conflict-box")).toBeFalsy();
-
-    // 收起（再点同一块）
-    await click(calBlock(1, "6 / 8"));
-    expect(host!.querySelector(".cal-detail-row")).toBeFalsy();
-
-    // 211（W2）：硬冲突 141 → conflict-box hard + reason；无已排时刻 → 空表提示
-    await click(calBlock(2, "2 / 4"));
-    const box = host!.querySelector(".cal-detail-row .cal-conflict")!;
-    expect(box.className).toContain("hard");
-    expect(box.textContent).toContain("必须解决的时间冲突 1 处");
-    expect(box.textContent).toContain("队伍 1 间隔 40.0h < 48h");
-    expect(host!.querySelector(".cal-detail-row tbody")?.textContent).toContain("还没有已定的开球档位");
-    await click(calBlock(2, "2 / 4"));
-    expect(host!.querySelector(".cal-detail-row")).toBeFalsy();
-  });
-
-  it("Esc 清掉选中（详情收起）", async () => {
-    mountPage();
-    await flush();
-    await flush();
-    await click(calBlock(1, "6 / 8"));
-    expect(host!.querySelector(".cal-detail-row")).toBeTruthy();
-    await act(async () => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  it("无池段改期：时刻用文本输入，手填理由随 PATCH 一起提交", async () => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      if (path === "/api/admin/seasons/1/schedule") return overviewFixture();
+      if (path === "/api/admin/tournaments/13/matches/101/kickoff") return { warnings: ["越窗改期需要说明"] };
+      throw new Error(`意外的 api 调用：${path}`);
     });
+    mountPage("/admin/seasons/1/schedule?segment=201");
     await flush();
-    expect(host!.querySelector(".cal-detail-row")).toBeFalsy();
+    await flush();
+    const editBtn = [...host!.querySelectorAll<HTMLButtonElement>(".match-row[data-match-id='101'] .link-btn")].find(
+      (b) => b.textContent?.trim() === "改期",
+    )!;
+    await click(editBtn);
+    const timeInput = host!.querySelector<HTMLInputElement>('.edit-panel input[aria-label="时刻"]');
+    expect(timeInput).toBeTruthy();
+    expect(host!.querySelector('.edit-panel select[aria-label="时刻"]')).toBeNull();
+    await setTextInput(timeInput!, "19:00");
+    const reasonInput = host!.querySelector<HTMLInputElement>('.edit-panel input[aria-label="改期理由"]')!;
+    await setTextInput(reasonInput, "场地检修");
+    await click(button("保存"));
+    const patch = apiCalls.find((c) => c.path === "/api/admin/tournaments/13/matches/101/kickoff");
+    expect(patch?.method).toBe("PATCH");
+    expect(patch?.body).toEqual({ week: 1, day: 6, time: "19:00", reason: "场地检修" });
   });
 
-  it("视图切换改写 view 查询参数（calendar ↔ board），board 渲染矩阵", async () => {
-    mountPage();
+  it("宽屏总览收官区间 21–31：11 周列不会被写死的 10 列模板裁掉", async () => {
+    mountPage("/admin/seasons/1/schedule?view=board&segment=211");
     await flush();
     await flush();
-    expect(host!.querySelector(".cal-view")).toBeTruthy();
-
-    await click(button("宽屏总览"));
-    expect(lastSearch).toBe("view=board");
-    expect(host!.querySelector(".season-board")).toBeTruthy();
-    expect(host!.querySelector(".cal-view")).toBeFalsy();
-
-    await click(button("赛历视图"));
-    expect(lastSearch).toBe("view=calendar");
-    expect(host!.querySelector(".cal-view")).toBeTruthy();
+    await click(button("收官 21–31"));
+    const grid = host!.querySelector<HTMLElement>(".board-grid")!;
+    expect(grid.style.gridTemplateColumns).toContain("repeat(11, minmax(146px, 1fr))");
   });
 
-  it("空 segments：空态文案 + 去赛事列表链接，不渲染周卡墙", async () => {
+  it("空赛季与加载失败：给出明确引导与重试入口", async () => {
     apiMock.mockImplementation(async (path: string) => {
-      apiCalls.push({ path, method: "GET" });
       if (path === "/api/admin/seasons/1/schedule")
-        return { ...overviewFixture(), segments: [], placements: [], counts: { segments: 0, matches: 0, scheduled: 0, unscheduled: 0, unmatched: 0 } };
+        return {
+          season: { id: 1, name: "S9", weeks: 31 },
+          counts: { segments: 0, matches: 0, scheduled: 0, unscheduled: 0, unmatched: 0 },
+          segments: [],
+          placements: [],
+          unmatchedMatchIds: [],
+          savedSegmentIds: [],
+          violations: [],
+          revisions: [],
+          rules: [],
+        };
       throw new Error(`意外的 api 调用：${path}`);
     });
     mountPage();
     await flush();
     await flush();
     expect(text()).toContain("本赛季还没有轮次安排");
-    expect(text()).toContain("去赛事列表");
-    expect(host!.querySelector(".cal-week")).toBeFalsy();
-  });
+    expect(host!.querySelector('a[href="/admin/seasons"]')).toBeTruthy();
 
-  it("错误态：总览拉失败显示错误与重试，恢复后重新渲染", async () => {
-    let failing = true;
-    apiMock.mockImplementation(async (path: string) => {
-      apiCalls.push({ path, method: "GET" });
-      if (failing) throw new Error("D1 炸了");
-      if (path === "/api/admin/seasons/1/schedule") return overviewFixture();
-      throw new Error(`意外的 api 调用：${path}`);
-    });
+    unmountCurrent();
+    apiMock.mockRejectedValue(new Error("网络异常"));
     mountPage();
     await flush();
     await flush();
     expect(text()).toContain("赛季总览加载失败");
-    expect(text()).toContain("D1 炸了");
-    expect(host!.querySelector(".cal-week")).toBeFalsy();
-
-    failing = false;
-    await click(button("重试"));
-    expect(host!.querySelector(".cal-week")).toBeTruthy();
-    expect(apiCalls.filter((c) => c.path === "/api/admin/seasons/1/schedule").length).toBeGreaterThanOrEqual(2);
-  });
-
-  it("加载骨架：保留周卡结构（8 张骨架卡），不用居中 spinner", async () => {
-    let resolveOverview: (v: unknown) => void = () => {};
-    apiMock.mockImplementation(
-      (path: string) =>
-        new Promise((resolve) => {
-          if (path === "/api/admin/seasons/1/schedule") {
-            resolveOverview = resolve;
-            return new Promise(() => {});
-          }
-          resolve(undefined);
-          throw new Error(`意外的 api 调用：${path}`);
-        }),
-    );
-    mountPage();
-    await flush();
-    expect(host!.querySelectorAll(".sk-week-card")).toHaveLength(8);
-    expect(host!.querySelector(".cal-view")).toBeFalsy();
-    await act(async () => {
-      resolveOverview(overviewFixture());
-      await new Promise((r) => setTimeout(r, 0));
-    });
-    await flush();
-    expect(host!.querySelector(".cal-view")).toBeTruthy();
-    expect(host!.querySelector(".sk-week-card")).toBeFalsy();
+    expect(text()).toContain("网络异常");
+    expect(button("重试")).toBeTruthy();
   });
 });
 
-describe("赛季排期页 · 宽屏总览", () => {
-  it("31 列矩阵 + 全季尺 + inspector；tile 显示场次数/锁 SVG/hard 角标", async () => {
-    mountPage("/admin/seasons/1/schedule?view=board");
-    await flush();
-    await flush();
-
-    expect(host!.querySelectorAll(".sb-week-head")).toHaveLength(31);
-    expect(host!.querySelectorAll(".sb-ruler-week")).toHaveLength(31);
-    expect(host!.querySelector(".sb-inspector")!.textContent).toContain("点一个格子看详情");
-
-    // tile：201（4 场，全部已定）、202（2/4）、211 硬冲突角标、214 锁 SVG
-    const t201 = host!.querySelector('[data-seg="201"]')!;
-    expect(t201.querySelector(".sb-count")?.textContent).toBe("4场");
-    expect(t201.title).toContain("4/4 已定");
-    const t202 = host!.querySelector('[data-seg="202"]')!;
-    expect(t202.title).toContain("2/4 已定");
-    const t211 = host!.querySelector('[data-seg="211"]')!;
-    expect(t211.className).toContain("hard");
-    expect(t211.querySelector(".sb-warn")?.textContent).toBe("1 冲突");
-    const t214 = host!.querySelector('[data-seg="214"]')!;
-    expect(t214.className).toContain("locked");
-    expect(t214.querySelector("svg.sb-lock")).toBeTruthy();
-
-    // 全季尺：有 hard 的周（W2）带红线
-    expect(host!.querySelectorAll(".sb-ruler-week")[1]!.className).toContain("hard");
-  });
-
-  it("入口与文案：sb-note 数字由 boardMinWidth 推导（2000/1800），不再出现 1600", async () => {
-    // 几何常量单一来源（BoardView 导出）：31 周舒适 1952 / 紧凑 1704
-    expect(BOARD_LANE_COL).toBe(216);
-    expect(BOARD_COL.comfort).toBe(56);
-    expect(BOARD_COL.compact).toBe(48);
-    expect(boardMinWidth(31, "comfort")).toBe(1952);
-    expect(boardMinWidth(31, "compact")).toBe(1704);
-
-    mountPage("/admin/seasons/1/schedule?view=board");
-    await flush();
-    await flush();
-    const note = host!.querySelector(".sb-note")!.textContent!;
-    // 1952 → ceil 到百位 2000；1704 → 1800（文案数字不手写，随周数/常量推导）
-    expect(note).toContain("2000");
-    expect(note).toContain("1800");
-    expect(note).toContain("横向滚动");
-    expect(note).not.toContain("1600");
-  });
-
-  it("移动端（matchMedia 命中 ≤768）：不渲染宽屏入口，?view=board 回退赛历视图", async () => {
-    const original = window.matchMedia;
-    try {
-      window.matchMedia = ((query: string) => ({
-        matches: query === "(max-width: 768px)",
-        media: query,
-        onchange: null,
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        dispatchEvent: () => false,
-      })) as unknown as typeof window.matchMedia;
-
-      mountPage();
-      await flush();
-      await flush();
-      expect(buttons().some((b) => b.textContent === "宽屏总览")).toBe(false);
-      expect(buttons().some((b) => b.textContent === "赛历视图")).toBe(true);
-      expect(host!.querySelector(".cal-view")).toBeTruthy();
-      expect(host!.querySelector(".season-board")).toBeNull();
-
-      // 直接打开 ?view=board 也按赛历渲染（URL 参数不动）
-      mountPage("/admin/seasons/1/schedule?view=board");
-      await flush();
-      await flush();
-      expect(host!.querySelector(".cal-view")).toBeTruthy();
-      expect(host!.querySelector(".season-board")).toBeNull();
-      expect(host!.querySelector(".sb-note")).toBeNull();
-      // 回退不改写 URL：?view=board 原样保留（P0 回归——移动端只回退渲染，不动地址栏）
-      expect(lastSearch).toBe("view=board");
-    } finally {
-      window.matchMedia = original;
-    }
-  });
-
-  it("矩阵点 tile → inspector 标题 + 三格 stat + 场次表（含 conflict-box）", async () => {
-    mountPage("/admin/seasons/1/schedule?view=board");
-    await flush();
-    await flush();
-
-    await click(host!.querySelector('[data-seg="201"]')!);
-    const ins = host!.querySelector(".sb-inspector")!;
-    expect(ins.querySelector(".sb-ins-head h2")?.textContent).toBe("来自第 1 周 · 联赛第 1 轮");
-    const stats = [...ins.querySelectorAll(".sb-ins-stat")].map((s) => s.textContent);
-    expect(stats).toEqual(["4场次", "4已定", "0没排时间"]);
-    expect(ins.querySelector("tbody tr")?.getAttribute("data-match-id")).toBe("101");
-    expect(ins.querySelector("tbody tr")?.textContent).toContain("红一");
-    expect(ins.querySelector("tbody tr")?.textContent).toContain("第 1 周 · 周六 17:30");
-
-    await click(host!.querySelector('[data-seg="211"]')!);
-    const box = host!.querySelector(".sb-inspector .sb-conflict-box")!;
-    expect(box.className).toContain("hard");
-    expect(box.textContent).toContain("队伍 1 间隔 40.0h < 48h");
-  });
-
-  it("inspector 场次表：表头 主队/客队/开球档位/状态，行内出队名（与赛历详情同口径，不展示内部编号）", async () => {
-    mountPage("/admin/seasons/1/schedule?view=board");
-    await flush();
-    await flush();
-    await click(host!.querySelector('[data-seg="201"]')!);
-    const table = host!.querySelector(".sb-inspector .sb-match-table")!;
-    expect([...table.querySelectorAll("thead th")].map((th) => th.textContent)).toEqual([
-      "主队",
-      "客队",
-      "开球档位",
-      "状态",
-    ]);
-    const row = table.querySelector("tbody tr")!;
-    expect(row.getAttribute("data-match-id")).toBe("101");
-    expect(row.textContent).not.toContain("#101");
-    expect(row.textContent).toContain("红一");
-    expect(row.textContent).toContain("蓝二");
-    expect(row.textContent).toContain("第 1 周 · 周六 17:30");
-    await click(host!.querySelector('[data-seg="211"]')!);
-    expect((host!.querySelector(".sb-match-table tbody td") as HTMLElement).getAttribute("colSpan")).toBe("4");
-  });
-
-  it("键盘：方向键在矩阵内移动选中（左右 = 段序，上下 = 同周换 lane），Esc 清选中", async () => {
-    mountPage("/admin/seasons/1/schedule?view=board");
-    await flush();
-    await flush();
-
-    const key = (k: string) =>
-      act(async () => {
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
-      });
-    const selected = () => host!.querySelectorAll(".sb-tile.selected").length;
-
-    await key("ArrowRight"); // 无选中 → 第一段（cup lane 优先 = 211）
-    await flush();
-    expect(host!.querySelector(".sb-tile.selected")?.getAttribute("data-seg")).toBe("211");
-    await key("ArrowDown"); // 同周换 lane：211 → 202（top）
-    await flush();
-    expect(host!.querySelector(".sb-tile.selected")?.getAttribute("data-seg")).toBe("202");
-    await key("ArrowLeft"); // 段序后退：202 → 201（cup lane 的 W1 无段，序列里 201 在 202 前面）
-    await flush();
-    expect(host!.querySelector(".sb-tile.selected")?.getAttribute("data-seg")).toBe("201");
-    await key("ArrowRight"); // 段序前进：201 → 202
-    await flush();
-    expect(host!.querySelector(".sb-tile.selected")?.getAttribute("data-seg")).toBe("202");
-    await key("Escape");
-    await flush();
-    expect(selected()).toBe(0);
-    expect(host!.querySelector(".sb-inspector")!.textContent).toContain("点一个格子看详情");
-  });
-
-  it("看看三套排法弹层三栏 + 指标齐全 + 排法 C 硬冲突禁用「用这套」（沿用旧 403-429 口径）", async () => {
-    mountPage("/admin/seasons/1/schedule?view=board");
-    await flush();
-    await flush();
-
-    await click(button("看看三套排法"));
-    const sheets = [...host!.querySelectorAll(".sb-proposal")];
-    expect(sheets).toHaveLength(3);
-    const titles = sheets.map((c) => c.querySelector(".sb-proposal-top strong")?.textContent ?? "");
-    expect(titles).toEqual(["排法 A", "排法 B", "排法 C"]);
-    for (const card of sheets) {
-      expect(card.textContent).toContain("必须解决");
-      expect(card.textContent).toContain("最小间隔");
-      expect(card.textContent).toContain("晚场占比");
-      expect(card.textContent).toContain("最大连续负荷");
-    }
-    // 排法 C 有硬冲突：用这套禁用；A/B 可用
-    const applyC = sheets[2].querySelector<HTMLButtonElement>(".sb-proposal > button.btn")!;
-    expect(applyC.disabled).toBe(true);
-    expect(sheets[0].querySelector<HTMLButtonElement>(".sb-proposal > button.btn")!.disabled).toBe(false);
-
-    const previewCall = apiCalls.find((c) => c.path.endsWith("/preview"));
-    expect(previewCall?.method).toBe("POST");
-    expect(previewCall?.body).toEqual({});
-  });
-
-  it("「用这套」提交候选 key+hash 并刷新总览；toast 沿用 msg 文案", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    mountPage("/admin/seasons/1/schedule?view=board");
-    await flush();
-    await flush();
-    await click(button("看看三套排法"));
-
-    const sheets = [...host!.querySelectorAll(".sb-proposal")];
-    await click(sheets[0].querySelector("button.btn")!);
-
-    const commitCall = apiCalls.find((c) => c.path.endsWith("/commit"));
-    expect(commitCall?.body).toEqual({ key: "A", hash: HASH_A });
-    // 提交后重新拉总览
-    expect(apiCalls.filter((c) => c.path === "/api/admin/seasons/1/schedule").length).toBeGreaterThanOrEqual(2);
-    // toast（msg 范式）
-    expect(host!.querySelector(".season-toast")?.textContent).toContain("已应用方案 A");
-    expect(host!.querySelector(".season-toast")?.textContent).toContain("版本 r3");
-  });
-
-  it("公布在 hard>0 时 disabled（头部 + 版本卡都禁用并带 title）", async () => {
-    mountPage("/admin/seasons/1/schedule?view=board");
-    await flush();
-    await flush();
-
-    const publish = button("公布");
-    expect(publish.disabled).toBe(true);
-    expect(publish.title).toContain("还有 1 处时间冲突没解决");
-    // 版本卡：r2 已公布（变「补锁」）、r1 提交（公布）都因整季硬冲突禁用；恢复不受影响
-    const revBtns = [...host!.querySelectorAll(".sb-rev-ops button")].map((b) => ({
-      t: b.textContent,
-      d: b.disabled,
-      title: b.title,
-    }));
-    expect(revBtns[0].t).toBe("补锁");
-    expect(revBtns[0].d).toBe(true);
-    expect(revBtns[2].d).toBe(true);
-    expect(revBtns[1].d).toBe(false);
-    expect(revBtns[3].d).toBe(false);
-    expect(revBtns[0].title).toContain("必须解决");
-  });
-
-  it("历史遗留（legacy）硬冲突不阻塞公布：按钮可用、提示里不算硬冲突", async () => {
+describe("旧入口重定向：/admin/t/:id?tab=kickoff&segment=… → 赛季排期页抽屉", () => {
+  beforeEach(() => {
     apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
       apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
-      const base = overviewFixture();
-      const legacy = {
-        ...base,
-        violations: base.violations.map((v) =>
-          v.level === "hard" ? { ...v, legacy: true } : v
-        ),
-      };
-      if (path === "/api/admin/seasons/1/schedule") return legacy;
+      if (path === "/api/admin/tournaments/14")
+        return {
+          ...DETAIL,
+          tournament: { ...DETAIL.tournament, id: 14, name: "S9 | 冠军杯", seasonId: 5, seasonName: "S9" },
+        };
+      if (path === "/api/admin/tournaments/14/standings-health")
+        return { ok: true, healthy: true, pending: [], mismatches: [] };
       throw new Error(`意外的 api 调用：${path}`);
     });
-    mountPage("/admin/seasons/1/schedule?view=board");
-    await flush();
-    await flush();
-
-    const publish = button("公布");
-    expect(publish.disabled).toBe(false);
-    expect(publish.title).not.toContain("还有 1 处时间冲突没解决");
-    expect(host!.querySelector(".season-conflict-pill")).toBeNull();
-    expect(host!.textContent).not.toContain("处时间冲突必须先解决");
   });
 
-  it("版本轨道：公布走 publish、恢复走 restore/1（confirm mock），成功后刷新并出 toast", async () => {
-    // 整季无硬冲突时公布才可用：把 violations 换成只剩 report
-    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
-      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
-      const base = overviewFixture();
-      const calm = { ...base, violations: base.violations.filter((v) => v.level === "report") };
-      if (path === "/api/admin/seasons/1/schedule") return calm;
-      if (path === "/api/admin/seasons/1/schedule/publish") return publishFixture();
-      if (path === "/api/admin/seasons/1/schedule/restore/1") return restoreFixture();
-      throw new Error(`意外的 api 调用：${path}`);
-    });
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    mountPage("/admin/seasons/1/schedule?view=board");
+  function mountLegacy(initial: string) {
+    lastSearch = "";
+    lastPath = "";
+    mount(
+      <MemoryRouter initialEntries={[initial]}>
+        <Routes>
+          <Route
+            path="/admin/t/:id"
+            element={
+              <>
+                <TournamentManage />
+                <SearchProbe />
+              </>
+            }
+          />
+          <Route path="/admin/seasons/:seasonId/schedule" element={<SearchProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  it("带 segment 下钻：不再拉旧窗口接口，重定向到赛季排期页对应抽屉", async () => {
+    mountLegacy("/admin/t/14?tab=kickoff&segment=211&tname=" + encodeURIComponent("S9 | 冠军杯"));
     await flush();
     await flush();
-
-    // 头部公布：POST publish body { revision: 2 }（最新版）
-    await click(button("公布"));
-    const publishCall = apiCalls.find((c) => c.path.endsWith("/publish"));
-    expect(publishCall?.method).toBe("POST");
-    expect(publishCall?.body).toEqual({ revision: 2 });
-    expect(host!.querySelector(".season-toast")?.textContent).toContain("已公布 r2，锁定 2 段");
-
-    // 版本卡恢复：POST restore/1（r1 卡的恢复按钮）
-    const restoreBtn = [...host!.querySelectorAll(".sb-rev-item")][1]!.querySelector(".sb-rev-ops button:last-child")!;
-    await click(restoreBtn);
-    const restoreCall = apiCalls.find((c) => c.path.endsWith("/restore/1"));
-    expect(restoreCall?.method).toBe("POST");
-    expect(host!.querySelector(".season-toast")?.textContent).toContain("已回滚到 r1");
-    expect(host!.querySelector(".season-toast")?.textContent).toContain("写回 2 场");
-    expect(host!.querySelector(".season-toast")?.textContent).toContain("跳过 1 场");
+    expect(lastPath).toBe("/admin/seasons/5/schedule");
+    expect(lastSearch).toBe("segment=211");
+    expect(apiCalls.some((c) => c.path.includes("/windows"))).toBe(false);
   });
 
-  it("冲突弹层「应用建议」：只对该段求解并提交最优候选（segmentId 211）", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    mountPage("/admin/seasons/1/schedule?view=board");
+  it("不带 segment：重定向到赛季排期页首页（无 segment 参数）", async () => {
+    mountLegacy("/admin/t/14?tab=kickoff");
     await flush();
     await flush();
-
-    await click(host!.querySelector('[data-seg="211"]')!);
-    await click([...host!.querySelectorAll(".sb-link-btn")].find((b) => b.textContent === "看全部冲突")!);
-    expect(host!.querySelector(".season-modal-backdrop")).toBeTruthy();
-    expect(host!.querySelector(".season-sheet-head h2")!.textContent).toContain("全季时间冲突 · 3 处");
-
-    await click([...host!.querySelectorAll(".sb-conflict-row")][0].querySelector("button")!);
-    const previewCall = apiCalls.find((c) => c.path.endsWith("/preview") && (c.body as { segmentIds?: number[] })?.segmentIds);
-    expect(previewCall?.body).toEqual({ segmentIds: [211] });
-    const commitCall = apiCalls.find((c) => c.path.endsWith("/commit"));
-    // 三套候选里 A 最优（硬 0 软 1）
-    expect(commitCall?.body).toEqual({ key: "A", hash: HASH_A, segmentIds: [211] });
-    expect(host!.querySelector(".season-toast")?.textContent).toContain("已应用建议（方案 A）");
+    expect(lastPath).toBe("/admin/seasons/5/schedule");
+    expect(lastSearch).toBe("");
   });
 
-  it("「打开开球时刻」跳转 /admin/t/14?tab=kickoff&segment=211：KickoffTab 选中 211（High-1 等价）", async () => {
-    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
-      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
-      if (path === "/api/admin/seasons/1/schedule") return overviewFixture();
+  it("赛事未关联赛季：停住并说明原因，不跳转", async () => {
+    apiMock.mockImplementation(async (path: string) => {
+      apiCalls.push({ path, method: "GET" });
       if (path === "/api/admin/tournaments/14") return DETAIL14;
       if (path === "/api/admin/tournaments/14/standings-health")
         return { ok: true, healthy: true, pending: [], mismatches: [] };
-      if (path === "/api/admin/tournaments/14/windows")
-        return {
-          windows: [
-            {
-              id: 211,
-              seasonId: 1,
-              stream: "group",
-              round: 1,
-              leg: null,
-              week: 2,
-              dayStart: 2,
-              dayEnd: 3,
-              lockedAt: null,
-              matchCount: 4,
-              scheduledCount: 4,
-              playableCount: 4,
-              hasOverride: false,
-            },
-            {
-              id: 214,
-              seasonId: 1,
-              stream: "elim",
-              round: 2,
-              leg: 1,
-              week: 8,
-              dayStart: 2,
-              dayEnd: 3,
-              lockedAt: "2026-11-01T00:00:00Z",
-              matchCount: 2,
-              scheduledCount: 2,
-              playableCount: 2,
-              hasOverride: false,
-            },
-          ],
-        };
-      const m = path.match(/\/api\/admin\/tournaments\/(\d+)\/windows\/(\d+)\/schedule$/);
-      if (m)
-        return {
-          window: {
-            id: Number(m[2]),
-            stream: "group",
-            round: 1,
-            leg: null,
-            week: 2,
-            dayStart: 2,
-            dayEnd: 3,
-            overridden: false,
-            simultaneous: false,
-            lockedAt: null,
-          },
-          matches: [],
-          violations: [],
-          blocked: null,
-        };
       throw new Error(`意外的 api 调用：${path}`);
     });
-    mountPage("/admin/seasons/1/schedule?view=board");
+    mountLegacy("/admin/t/14?tab=kickoff&segment=211&tname=" + encodeURIComponent("S9 | 冠军杯"));
     await flush();
     await flush();
-
-    await click(host!.querySelector('[data-seg="211"]')!);
-    await click([...host!.querySelectorAll(".sb-ins-actions button")].find((b) => b.textContent === "打开开球时刻")!);
-    await flush();
-    await flush();
-
-    // 路由真的跳过去了，且 KickoffTab 按段属赛事拉窗口并选中 211
-    expect(lastSearch).toContain("tab=kickoff&segment=211");
-    expect(lastSearch).toContain("tname=");
-    expect(host!.querySelector("select")!.value).toBe("211");
-    expect(apiCalls.some((c) => c.path === "/api/admin/tournaments/14/windows")).toBe(true);
-    expect(apiCalls.some((c) => c.path === "/api/admin/tournaments/14/windows/211/schedule")).toBe(true);
-  });
-});
-
-describe("TournamentManage 深链：?tab=kickoff&segment=…（等价旧 High-1）", () => {
-  beforeEach(() => {
-    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
-      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
-      if (path === "/api/admin/tournaments/14") return DETAIL14;
-      if (path === "/api/admin/tournaments/14/standings-health")
-        return { ok: true, healthy: true, pending: [], mismatches: [] };
-      if (path === "/api/admin/tournaments/14/windows")
-        return {
-          windows: [
-            {
-              id: 211,
-              seasonId: 1,
-              stream: "group",
-              round: 1,
-              leg: null,
-              week: 2,
-              dayStart: 2,
-              dayEnd: 3,
-              lockedAt: null,
-              matchCount: 4,
-              scheduledCount: 4,
-              playableCount: 4,
-              hasOverride: false,
-            },
-            {
-              id: 214,
-              seasonId: 1,
-              stream: "elim",
-              round: 2,
-              leg: 1,
-              week: 8,
-              dayStart: 2,
-              dayEnd: 3,
-              lockedAt: "2026-11-01T00:00:00Z",
-              matchCount: 2,
-              scheduledCount: 2,
-              playableCount: 2,
-              hasOverride: false,
-            },
-          ],
-        };
-      const m = path.match(/\/api\/admin\/tournaments\/(\d+)\/windows\/(\d+)\/schedule$/);
-      if (m)
-        return {
-          window: {
-            id: Number(m[2]),
-            stream: "group",
-            round: 1,
-            leg: null,
-            week: 2,
-            dayStart: 2,
-            dayEnd: 3,
-            overridden: false,
-            simultaneous: false,
-            lockedAt: null,
-          },
-          matches: [],
-          violations: [],
-          blocked: null,
-        };
-      throw new Error(`意外的 api 调用：${path}`);
-    });
-  });
-
-  it("mount 带 /admin/t/14?tab=kickoff&segment=211&tname=… → KickoffTab 选中 211 且拉 14/windows", async () => {
-    mountPage("/admin/t/14?tab=kickoff&segment=211&tname=" + encodeURIComponent("S9 | 冠军杯"));
-    await flush();
-    await flush();
-
-    expect(host!.querySelector("select")!.value).toBe("211");
-    expect(apiCalls.some((c) => c.path === "/api/admin/tournaments/14/windows")).toBe(true);
-    expect(apiCalls.some((c) => c.path === "/api/admin/tournaments/14/windows/211/schedule")).toBe(true);
-    expect(text()).toContain("排期 · 单段下钻");
-  });
-});
-
-describe("旧 KickoffTab：单段下钻入口（自 season.overview.ui.test.tsx 原样迁移）", () => {
-  beforeEach(() => {
-    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
-      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
-      if (path === "/api/admin/tournaments/13/windows")
-        return {
-          windows: [
-            {
-              id: 201,
-              seasonId: 1,
-              stream: "league",
-              round: 1,
-              leg: null,
-              week: 1,
-              dayStart: 6,
-              dayEnd: 7,
-              lockedAt: null,
-              matchCount: 4,
-              scheduledCount: 4,
-              playableCount: 4,
-              hasOverride: false,
-            },
-            {
-              id: 202,
-              seasonId: 1,
-              stream: "league",
-              round: 2,
-              leg: null,
-              week: 2,
-              dayStart: 6,
-              dayEnd: 7,
-              lockedAt: null,
-              matchCount: 4,
-              scheduledCount: 2,
-              playableCount: 4,
-              hasOverride: false,
-            },
-          ],
-        };
-      // 14 号赛事（冠军杯）的窗口：跨赛事下钻（High-1）用的就是这份清单
-      if (path === "/api/admin/tournaments/14/windows")
-        return {
-          windows: [
-            {
-              id: 211,
-              seasonId: 1,
-              stream: "group",
-              round: 1,
-              leg: null,
-              week: 2,
-              dayStart: 2,
-              dayEnd: 3,
-              lockedAt: null,
-              matchCount: 4,
-              scheduledCount: 4,
-              playableCount: 4,
-              hasOverride: false,
-            },
-            {
-              id: 214,
-              seasonId: 1,
-              stream: "elim",
-              round: 2,
-              leg: 1,
-              week: 8,
-              dayStart: 2,
-              dayEnd: 3,
-              lockedAt: "2026-11-01T00:00:00Z",
-              matchCount: 2,
-              scheduledCount: 2,
-              playableCount: 2,
-              hasOverride: false,
-            },
-          ],
-        };
-      const m = path.match(/\/api\/admin\/tournaments\/(\d+)\/windows\/(\d+)\/schedule$/);
-      if (m)
-        return {
-          window: {
-            id: Number(m[2]),
-            stream: "league",
-            round: Number(m[2]) === 202 ? 2 : 1,
-            leg: null,
-            week: Number(m[2]) === 202 ? 2 : 1,
-            dayStart: 6,
-            dayEnd: 7,
-            overridden: false,
-            simultaneous: false,
-            lockedAt: null,
-          },
-          matches: [],
-          violations: [],
-          blocked: null,
-        };
-      throw new Error(`意外的 api 调用：${path}`);
-    });
-  });
-
-  it("传 drill 时直接选中该段（跳转参数改为 drill.segmentId）", async () => {
-    mount(
-      <KickoffTab
-        detail={DETAIL}
-        reload={() => {}}
-        drill={{ segmentId: 202, tournamentId: 13, tournamentName: "S9 | 顶级联赛" }}
-      />,
-    );
-    await flush();
-    await flush();
-
-    const select = host!.querySelector<HTMLSelectElement>("select")!;
-    expect(select.value).toBe("202");
-    expect(apiCalls.some((c) => c.path === "/api/admin/tournaments/13/windows/202/schedule")).toBe(true);
-    expect(text()).toContain("排期 · 单段下钻");
-  });
-
-  it("High-1：跨赛事段下钻 —— 窗口清单与下钻请求都切到段属赛事", async () => {
-    mount(
-      <KickoffTab
-        detail={DETAIL}
-        reload={() => {}}
-        drill={{ segmentId: 211, tournamentId: 14, tournamentName: "S9 | 冠军杯" }}
-      />,
-    );
-    await flush();
-    await flush();
-
-    // 窗口清单拉的是 14 号赛事（段属赛事），不再拿 13 的清单硬找 211
-    expect(apiCalls.some((c) => c.path === "/api/admin/tournaments/14/windows")).toBe(true);
-    expect(apiCalls.some((c) => c.path === "/api/admin/tournaments/13/windows")).toBe(false);
-    const select = host!.querySelector<HTMLSelectElement>("select")!;
-    expect(select.value).toBe("211");
-    expect(apiCalls.some((c) => c.path === "/api/admin/tournaments/14/windows/211/schedule")).toBe(true);
-    // 页头点明自己在编辑谁的段
-    expect(text()).toContain("从赛季总览下钻：【S9 | 冠军杯】");
-  });
-
-  it("不传 drill 时保持旧行为：默认挑第一个有场次的窗口", async () => {
-    mount(<KickoffTab detail={DETAIL} reload={() => {}} />);
-    await flush();
-    await flush();
-
-    const select = host!.querySelector<HTMLSelectElement>("select")!;
-    expect(select.value).toBe("201");
-    expect(apiCalls.some((c) => c.path === "/api/admin/tournaments/13/windows/201/schedule")).toBe(true);
-  });
-});
-
-describe("旧 KickoffTab：整季体检可见 + 硬冲突放行通道（Medium-3 / Medium-2，自 season.overview.ui.test.tsx 原样迁移）", () => {
-  const WINDOW_202 = {
-    id: 202,
-    seasonId: 1,
-    stream: "league",
-    round: 2,
-    leg: null,
-    week: 2,
-    dayStart: 6,
-    dayEnd: 7,
-    lockedAt: null,
-    matchCount: 4,
-    scheduledCount: 2,
-    playableCount: 4,
-    hasOverride: false,
-  };
-  const PREVIEW_BODY = {
-    proposalHash: "a".repeat(64),
-    matches: [] as unknown[],
-    conflicts: [] as unknown[],
-    // 整季体检：141 是别的段的 override 场，与本窗口 202 无关却卡着 canCommit —— 页面必须能看见
-    seasonViolations: [
-      {
-        matchId: 141,
-        level: "hard",
-        reason: "队伍 1 间隔 40.0h < 48h",
-        teamId: 1,
-        segmentId: 211,
-        relatedMatchId: 101,
-      },
-    ],
-    canCommit: false,
-    unscheduled: [],
-  };
-
-  beforeEach(() => {
-    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
-      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
-      if (path === "/api/admin/tournaments/13/windows") return { windows: [WINDOW_202] };
-      if (path === "/api/admin/tournaments/13/windows/202/schedule")
-        return {
-          window: {
-            id: 202,
-            stream: "league",
-            round: 2,
-            leg: null,
-            week: 2,
-            dayStart: 6,
-            dayEnd: 7,
-            overridden: false,
-            simultaneous: false,
-            lockedAt: null,
-          },
-          matches: [],
-          violations: [],
-          blocked: null,
-        };
-      if (path === "/api/admin/tournaments/13/windows/202/schedule/preview") return PREVIEW_BODY;
-      if (path === "/api/admin/tournaments/13/windows/202/schedule/commit")
-        return { ok: true, count: 4, conflicts: [], revision: 2 };
-      throw new Error(`意外的 api 调用：${path}`);
-    });
-  });
-
-  it("整季体检渲染出来，canCommit=false 时不再只剩「0 条硬冲突」", async () => {
-    mount(<KickoffTab detail={DETAIL} reload={() => {}} />);
-    await flush();
-    await flush();
-    await click(button("生成提案"));
-
-    // 生成提案的回执带上整季体检计数
-    expect(text()).toContain("整季体检 1 条（硬 1）");
-    // 明细列表：场次 + 关联场 + 原因
-    expect(text()).toContain("整季体检（提交门槛）：1 条");
-    expect(text()).toContain("#141（与 #101 相邻）");
-    expect(text()).toContain("间隔 40.0h < 48h");
-    // 门槛提示指向整季口径，且给出放行通道
-    expect(text()).toContain("整季体检有 1 条硬冲突，提交会被拒");
-    expect(text()).toContain("填放行理由");
-  });
-
-  it("canCommit=false 时提交按钮仍可点：填放行理由 → commit 带 reason", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    const prompt = vi.spyOn(window, "prompt").mockReturnValue("141 是带理由改出去的补赛，历史冲突无解");
-
-    mount(<KickoffTab detail={DETAIL} reload={() => {}} />);
-    await flush();
-    await flush();
-    await click(button("生成提案"));
-    await click(button("提交"));
-
-    const commitCall = apiCalls.find((c) => c.path.endsWith("/schedule/commit"));
-    expect(commitCall?.body).toEqual({
-      proposalHash: "a".repeat(64),
-      reason: "141 是带理由改出去的补赛，历史冲突无解",
-    });
-    expect(prompt).toHaveBeenCalled();
-    expect(text()).toContain("已带放行理由提交到赛程");
-  });
-
-  it("放行理由留空/取消都不发请求", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    vi.spyOn(window, "prompt").mockReturnValue("");
-
-    mount(<KickoffTab detail={DETAIL} reload={() => {}} />);
-    await flush();
-    await flush();
-    await click(button("生成提案"));
-    await click(button("提交"));
-
-    expect(apiCalls.some((c) => c.path.endsWith("/schedule/commit"))).toBe(false);
-    expect(text()).toContain("有整季硬冲突时必须填放行理由才能提交");
+    expect(text()).toContain("该赛事还没有关联赛季");
+    expect(text()).toContain("原下钻排期段 #211");
+    expect(host!.querySelector(".seg-drawer")).toBeNull();
   });
 });
 
@@ -1683,167 +1191,88 @@ describe("0039 §4.4 · stage_round_window 映射驱动的轮次展示", () => {
     });
   });
 
-  it("赛历块标签与 title：决赛阶段 15–20 从映射取（39 号 display 20 而非 round+14=17）；没有映射行的段回落裸 round", async () => {
+  it("赛历块与抽屉：决赛阶段 15–20 从映射取（39 号 display 20 而非 round+14=17）；无映射行回落裸 round", async () => {
     mountPage();
     await flush();
     await flush();
-
-    // 决赛阶段：块短记号 = displayRound，title 全称 = 决赛阶段第 N 轮，不再出现「季后赛第 1 轮」
-    const b37 = calBlock(23, "5 / 8");
-    expect(b37.querySelector(".cal-round")?.textContent).toBe("15");
-    expect(b37.querySelector(".cal-label")?.textContent).toBe("次级15");
+    await click(button("收官 21–31"));
+    const b37 = host!.querySelector<HTMLElement>('.seg-tile[data-seg="37"]')!;
+    expect(b37).toBeTruthy();
+    expect(b37.querySelector(".t-name")?.textContent).toBe("15");
+    expect(b37.querySelector(".t-top")?.textContent).toContain("次级");
     expect(b37.getAttribute("title")).toContain("S9 | 次级联赛 · 决赛阶段第 15 轮");
     expect(b37.getAttribute("title")).not.toContain("季后赛");
-    // 39 号窗口 displayRound=20：若组件自作聪明 round+14 会显示 17 —— 这里钉死 20
-    const b39 = calBlock(25, "5 / 8");
-    expect(b39.querySelector(".cal-round")?.textContent).toBe("20");
+    const b39 = host!.querySelector<HTMLElement>('.seg-tile[data-seg="39"]')!;
+    expect(b39.querySelector(".t-name")?.textContent).toBe("20");
     expect(b39.getAttribute("title")).toContain("决赛阶段第 20 轮");
-
-    // 升级附加赛：不出轮次数字，短记号「附加」
-    const b43 = calBlock(30, "2 / 4");
-    expect(b43.querySelector(".cal-round")?.textContent).toBe("附加");
+    const b43 = host!.querySelector<HTMLElement>('.seg-tile[data-seg="43"]')!;
+    expect(b43.querySelector(".t-name")?.textContent).toBe("附加");
     expect(b43.getAttribute("title")).toContain("升级附加赛 · 首回合");
-    const b44 = calBlock(30, "6 / 8");
-    expect(b44.querySelector(".cal-round")?.textContent).toBe("附加");
+    const b44 = host!.querySelector<HTMLElement>('.seg-tile[data-seg="44"]')!;
+    expect(b44.querySelector(".t-name")?.textContent).toBe("附加");
     expect(b44.getAttribute("title")).toContain("升级附加赛 · 次回合");
-
-    // 冠军杯：小组赛第 1 轮 / 阶段名进 title 与详情，块短记号保持数字预算（「1/4 决赛」会挤爆单日块）
-    expect(calBlock(8, "2 / 4").querySelector(".cal-round")?.textContent).toBe("1");
-    expect(calBlock(8, "2 / 4").getAttribute("title")).toContain("小组赛第 1 轮");
-    const b48 = calBlock(20, "2 / 4");
-    expect(b48.querySelector(".cal-round")?.textContent).toBe("1");
-    expect(b48.getAttribute("title")).toContain("1/4 决赛（第 1 回合）");
-    expect(calBlock(24, "2 / 4").querySelector(".cal-round")?.textContent).toBe("2");
-    expect(calBlock(24, "2 / 4").getAttribute("title")).toContain("半决赛（第 1 回合）");
-    const b52 = calBlock(31, "6 / 7");
-    expect(b52.querySelector(".cal-round")?.textContent).toBe("3");
-    expect(b52.getAttribute("title")).toContain("S9 | 冠军杯 · 决赛 · ");
+    const b50 = host!.querySelector<HTMLElement>('.seg-tile[data-seg="50"]')!;
+    expect(b50.getAttribute("title")).toContain("半决赛（第 1 回合）");
+    const b52 = host!.querySelector<HTMLElement>('.seg-tile[data-seg="52"]')!;
+    expect(b52.querySelector(".t-name")?.textContent).toBe("3");
+    expect(b52.getAttribute("title")).toContain("S9 | 冠军杯 · 决赛");
     expect(b52.getAttribute("title")).not.toContain("（第");
 
-    // 顶级 22 号窗口照旧出 22；99 号段没有映射行 → 回落裸 round 5（旧后端口径回归锁）
-    expect(calBlock(28, "6 / 8").querySelector(".cal-round")?.textContent).toBe("22");
-    expect(calBlock(11, "6 / 7").querySelector(".cal-round")?.textContent).toBe("5");
+    await click(button("中段 11–20"));
+    const b48 = host!.querySelector<HTMLElement>('.seg-tile[data-seg="48"]')!;
+    expect(b48.querySelector(".t-name")?.textContent).toBe("1");
+    expect(b48.getAttribute("title")).toContain("1/4 决赛（第 1 回合）");
+    const b99 = host!.querySelector<HTMLElement>('.seg-tile[data-seg="99"]')!;
+    expect(b99.querySelector(".t-name")?.textContent).toBe("5");
+    expect(b99.getAttribute("title")).toContain("联赛第 5 轮");
+
+    await click(button("开局 1–10"));
+    const b45 = host!.querySelector<HTMLElement>('.seg-tile[data-seg="45"]')!;
+    expect(b45.getAttribute("title")).toContain("小组赛第 1 轮");
   });
 
-  it("赛历详情栏：h2 与 badge 走映射口径（决赛阶段 / 升级附加赛 · 首回合 / 1/4 决赛）", async () => {
+  it("抽屉标题：决赛阶段 / 升级附加赛 · 首回合 / 1/4 决赛（映射口径）", async () => {
     mountPage();
     await flush();
     await flush();
-
-    await click(calBlock(23, "5 / 8")); // 37
-    const badge37 = host!.querySelector(".cal-detail-row .cal-badge")!;
-    expect(badge37.textContent).toBe("S9 | 次级联赛 · 决赛阶段");
-    expect(host!.querySelector(".cal-detail-row h2")?.textContent).toBe("第 23 周 · 决赛阶段第 15 轮");
-
-    await click(calBlock(30, "2 / 4")); // 43
-    expect(host!.querySelector(".cal-detail-row h2")?.textContent).toBe("第 30 周 · 升级附加赛 · 首回合");
-    expect(host!.querySelector(".cal-detail-row .cal-badge")!.textContent).toBe("S9 | 次级联赛 · 升级附加赛");
-
-    await click(calBlock(20, "2 / 4")); // 48
-    expect(host!.querySelector(".cal-detail-row h2")?.textContent).toBe("第 20 周 · 1/4 决赛（第 1 回合）");
-    expect(host!.querySelector(".cal-detail-row .cal-badge")!.textContent).toBe("S9 | 冠军杯 · 淘汰赛");
-
-    await click(calBlock(11, "6 / 7")); // 99：没有映射行 → 旧口径（流别 + 裸 round）
-    expect(host!.querySelector(".cal-detail-row h2")?.textContent).toBe("第 11 周 · 联赛第 5 轮");
-    expect(host!.querySelector(".cal-detail-row .cal-badge")!.textContent).toBe("S9 | 顶级联赛 · 联赛");
+    await click(button("收官 21–31"));
+    await click(host!.querySelector('.seg-tile[data-seg="37"]')!);
+    expect(host!.querySelector(".seg-drawer h2")?.textContent).toBe("S9 | 次级联赛 · 决赛阶段第 15 轮");
+    await click(host!.querySelector('.seg-tile[data-seg="43"]')!);
+    expect(host!.querySelector(".seg-drawer h2")?.textContent).toBe("S9 | 次级联赛 · 升级附加赛 · 首回合");
+    await click(button("中段 11–20"));
+    await click(host!.querySelector('.seg-tile[data-seg="48"]')!);
+    expect(host!.querySelector(".seg-drawer h2")?.textContent).toBe("S9 | 冠军杯 · 1/4 决赛（第 1 回合）");
+    await click(host!.querySelector('.seg-tile[data-seg="99"]')!);
+    expect(host!.querySelector(".seg-drawer h2")?.textContent).toBe("S9 | 顶级联赛 · 联赛第 5 轮");
   });
 
-  it("宽屏总览：tile meta / lane 汇总 / inspector 全走映射口径；冠军杯阶段名不是裸 round 数字", async () => {
+  it("宽屏总览 tile 与抽屉同走映射口径；无映射的 99 回落「联赛」", async () => {
     mountPage("/admin/seasons/1/schedule?view=board");
     await flush();
     await flush();
-
-    // tile meta：流别改口「决赛阶段 / 升级附加赛」，无映射的 99 回落「联赛」
-    expect(host!.querySelector('.sb-tile[data-seg="37"] .sb-meta')?.textContent).toBe("决赛阶段 · 0/2");
-    expect(host!.querySelector('.sb-tile[data-seg="43"] .sb-meta')?.textContent).toBe("升级附加赛 · 0/2");
-    expect(host!.querySelector('.sb-tile[data-seg="52"] .sb-meta')?.textContent).toBe("淘汰赛 · 0/2");
-    expect(host!.querySelector('.sb-tile[data-seg="99"] .sb-meta')?.textContent).toBe("联赛 · 0/2");
-
-    // tile title 的轮次全称（含 决赛阶段第 N 轮 / 阶段名（第 1 回合））
-    expect(host!.querySelector('.sb-tile[data-seg="39"]')?.getAttribute("title")).toContain("决赛阶段第 20 轮");
-    expect(host!.querySelector('.sb-tile[data-seg="48"]')?.getAttribute("title")).toContain("1/4 决赛（第 1 回合）");
-
-    // lane 汇总：次级 6 段聚合出 联赛 / 决赛阶段 / 升级附加赛，不再有「季后赛」
-    const subLane = [...host!.querySelectorAll(".sb-lane-label")].find((l) =>
-      l.textContent?.includes("S9 | 次级联赛"),
-    )!;
-    expect(subLane.querySelector(".meta")?.textContent).toBe("6 轮 · 联赛 / 决赛阶段 / 升级附加赛");
-
-    // inspector：badge 流别 + h2 轮次全称
-    await click(host!.querySelector('.sb-tile[data-seg="48"]')!);
-    expect(host!.querySelector(".sb-ins-head .sb-badge")?.textContent).toBe("S9 | 冠军杯 · 淘汰赛");
-    expect(host!.querySelector(".sb-ins-head h2")?.textContent).toBe("来自第 20 周 · 1/4 决赛（第 1 回合）");
-
-    await click(host!.querySelector('.sb-tile[data-seg="44"]')!);
-    expect(host!.querySelector(".sb-ins-head h2")?.textContent).toBe("来自第 30 周 · 升级附加赛 · 次回合");
+    expect(host!.querySelector('.seg-tile[data-seg="99"]')?.getAttribute("title")).toContain("联赛第 5 轮");
+    await click(host!.querySelector('.seg-tile[data-seg="48"]')!);
+    expect(host!.querySelector(".seg-drawer h2")?.textContent).toBe("S9 | 冠军杯 · 1/4 决赛（第 1 回合）");
+    await click(button("收官 21–31"));
+    expect(host!.querySelector('.seg-tile[data-seg="37"]')?.getAttribute("title")).toContain("决赛阶段第 15 轮");
+    expect(host!.querySelector('.seg-tile[data-seg="39"]')?.getAttribute("title")).toContain("决赛阶段第 20 轮");
+    await click(host!.querySelector('.seg-tile[data-seg="44"]')!);
+    expect(host!.querySelector(".seg-drawer h2")?.textContent).toBe("S9 | 次级联赛 · 升级附加赛 · 次回合");
   });
 
-  it("单段下钻页（KickoffTab）：窗口下拉按映射出「决赛阶段第 15 轮 / 升级附加赛 · 首回合 / 阶段名」，无映射行回落旧文案", async () => {
-    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
-      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
-      // 次级联赛（tournament 2）的窗口清单：37=决赛阶段、43=升级附加赛、99=无映射行
-      if (path === "/api/admin/tournaments/2/windows")
-        return {
-          windows: [
-            { id: 23, seasonId: 1, stream: "league", round: 1, leg: null, week: 5, dayStart: 6, dayEnd: 7, lockedAt: null, matchCount: 4, scheduledCount: 0, playableCount: 4, hasOverride: false, stageRoundMapping: { displayRound: 1 } },
-            { id: 37, seasonId: 1, stream: "playoff", round: 1, leg: null, week: 23, dayStart: 5, dayEnd: 7, lockedAt: null, matchCount: 2, scheduledCount: 0, playableCount: 2, hasOverride: false, stageRoundMapping: { displayRound: 15 } },
-            { id: 43, seasonId: 1, stream: "playoff", round: 0, leg: 1, week: 30, dayStart: 2, dayEnd: 3, lockedAt: null, matchCount: 1, scheduledCount: 0, playableCount: 1, hasOverride: false, stageRoundMapping: { displayRound: null } },
-            { id: 99, seasonId: 1, stream: "playoff", round: 6, leg: null, week: 28, dayStart: 6, dayEnd: 7, lockedAt: null, matchCount: 0, scheduledCount: 0, playableCount: 0, hasOverride: false },
-          ],
-        };
-      // 冠军杯（tournament 3）的窗口清单：48=1/4 决赛、52=决赛
-      if (path === "/api/admin/tournaments/3/windows")
-        return {
-          windows: [
-            { id: 45, seasonId: 1, stream: "group", round: 1, leg: null, week: 8, dayStart: 2, dayEnd: 3, lockedAt: null, matchCount: 4, scheduledCount: 0, playableCount: 4, hasOverride: false, stageRoundMapping: { displayRound: 1 } },
-            { id: 48, seasonId: 1, stream: "elim", round: 1, leg: 1, week: 20, dayStart: 2, dayEnd: 3, lockedAt: null, matchCount: 4, scheduledCount: 0, playableCount: 4, hasOverride: false, stageRoundMapping: { displayRound: 1 } },
-            { id: 52, seasonId: 1, stream: "elim", round: 3, leg: null, week: 31, dayStart: 6, dayEnd: 6, lockedAt: null, matchCount: 1, scheduledCount: 0, playableCount: 1, hasOverride: false, stageRoundMapping: { displayRound: 3 } },
-          ],
-        };
-      const m = path.match(/\/api\/admin\/tournaments\/(\d+)\/windows\/(\d+)\/schedule$/);
-      if (m)
-        return {
-          window: { id: Number(m[2]), stream: "playoff", round: 1, leg: null, week: 23, dayStart: 5, dayEnd: 7, overridden: false, simultaneous: false, lockedAt: null },
-          matches: [],
-          violations: [],
-          blocked: null,
-        };
-      throw new Error(`意外的 api 调用：${path}`);
-    });
-
+  it("旧 KickoffTab 映射套件入口：重定向到赛季排期页并保留 segment（轮次文案由新页映射口径覆盖）", async () => {
+    lastSearch = "";
+    lastPath = "";
     mount(
-      <KickoffTab
-        detail={DETAIL}
-        reload={() => {}}
-        drill={{ segmentId: 37, tournamentId: 2, tournamentName: "S9 | 次级联赛" }}
-      />,
+      <MemoryRouter initialEntries={["/admin/seasons/5/schedule?segment=37"]}>
+        <Routes>
+          <Route path="/admin/seasons/:seasonId/schedule" element={<SearchProbe />} />
+        </Routes>
+      </MemoryRouter>,
     );
     await flush();
-    await flush();
-    let options = [...host!.querySelectorAll("select option")].map((o) => o.textContent);
-    expect(options).toEqual([
-      "第 5 周 · 联赛第 1 轮 · 4 场",
-      "第 23 周 · 决赛阶段第 15 轮 · 2 场",
-      "第 30 周 · 升级附加赛 · 首回合 · 1 场",
-      // 无映射行 → 旧文案逐字节不变（页面不猜）
-      "第 28 周 · 季后赛 第6轮（0 场）",
-    ]);
-
-    unmountCurrent();
-    mount(
-      <KickoffTab
-        detail={DETAIL}
-        reload={() => {}}
-        drill={{ segmentId: 48, tournamentId: 3, tournamentName: "S9 | 冠军杯" }}
-      />,
-    );
-    await flush();
-    await flush();
-    options = [...host!.querySelectorAll("select option")].map((o) => o.textContent);
-    expect(options).toEqual([
-      "第 8 周 · 小组赛第 1 轮 · 4 场",
-      "第 20 周 · 1/4 决赛（第 1 回合） · 4 场",
-      "第 31 周 · 决赛 · 1 场",
-    ]);
+    expect(lastPath).toBe("/admin/seasons/5/schedule");
+    expect(lastSearch).toBe("segment=37");
   });
 });

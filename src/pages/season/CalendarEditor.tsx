@@ -34,7 +34,13 @@ export type CalendarEditorProps = {
   onSaved: () => void | Promise<void>;
   /** 行内草稿是否偏离原始行；页面据此在切赛季/规则/离开前拦一道 */
   onDirtyChange?: (dirty: boolean) => void;
+  /** 可选的应用内确认框；不传时回退 window.confirm */
+  ask?: (message: string) => Promise<boolean>;
 };
+
+function confirmWith(ask: CalendarEditorProps["ask"], message: string): Promise<boolean> | boolean {
+  return ask ? ask(message) : window.confirm(message);
+}
 
 type RowDraft = { week: string; dayStart: string; dayEnd: string };
 
@@ -113,6 +119,7 @@ export function CalendarEditor({
   onClose,
   onSaved,
   onDirtyChange,
+  ask,
 }: CalendarEditorProps) {
   const [tournaments, setTournaments] = useState<TournamentDTO[]>([]);
   const [tournamentsError, setTournamentsError] = useState<string | null>(null);
@@ -241,8 +248,10 @@ export function CalendarEditor({
   };
 
   const requestClose = () => {
-    if (dirty && !window.confirm("有未保存的窗口改动，确定关闭？")) return;
-    onClose();
+    void (async () => {
+      if (dirty && !(await confirmWith(ask, "有未保存的窗口改动，确定关闭？"))) return;
+      onClose();
+    })();
   };
 
   // 上报 dirty：页面据此在切赛季 / 打开规则 / 卸载前拦一道
@@ -351,7 +360,7 @@ export function CalendarEditor({
   };
 
   const removeRow = async (w: SeasonWindowDto) => {
-    if (!window.confirm(`删除「${windowRoundLabel(w)}」的窗口？窗口上的阶段映射会一并删除。`)) return;
+    if (!(await confirmWith(ask, `删除「${windowRoundLabel(w)}」的窗口？窗口上的阶段映射会一并删除。`))) return;
     setRowBusy(w.id);
     setError(null);
     setNotice(null);
