@@ -66,18 +66,26 @@ export function StandingsTables({
         const stageName = st.name || stageTitle[st.kind];
         const allRows = st.groups.flatMap((g) => g.rows.map((r) => ({ g, r })));
         const multi = st.groups.length > 1;
+        // 阶段已打完（finished=true）整列不显示「下轮」；缺省视为未打完
+        const showNext = st.finished !== true;
         // 分组榜分享卡每组独立小节（组标+自带表头），不再用「组」列
         // 末列「近 5 场」在表格里是圆点（FormCell），分享卡里由 drawTableCard 按 formCol 画
-        const columns = ["#", "球队", "赛", "胜", "平", "负", "进", "失", "净", "积分", "近 5 场"];
-        // 权重只作用于分享卡（网页表格列宽走 CSS）：卡片宽度固定 890（share.ts 的 CARD_W）。
-        // 权重直接按像素写（和 = 890 − 96 = 794，归一化后 1 权重 = 1px，便于核对）：
+        // 未完成阶段最右追加「下轮」列（只放对手队徽）
+        const columns = showNext
+          ? ["#", "球队", "赛", "胜", "平", "负", "进", "失", "净", "积分", "近 5 场", "下轮"]
+          : ["#", "球队", "赛", "胜", "平", "负", "进", "失", "净", "积分", "近 5 场"];
+        // 权重只作用于分享卡（网页表格列宽走 CSS）：默认卡宽 890（share.ts 的 CARD_W）。
+        // 权重直接按像素写（原 11 列和 = 890 − 96 = 794，归一化后 1 权重 = 1px，便于核对）：
         // 数字列一律按「24px 字号下 3 位数也放得下」定宽 54.5px —— 数字居中，
         // 两位数时相邻数字的实际空档 ≈25px（原来 45px 列宽只剩 16px，用户嫌密密麻麻）。
         // 净列 52px 容「-10」这类 3 个字符的负数，积分列 61px 容 28px 粗体的 3 位数；
         // 球队列 230px：名称可用宽 ≈165px，够 6 个汉字（156px）满字号；
-        // 近 5 场列 84px 放得下圆点 76px + 右缘留白 8px，表头与圆点同右缘。
+        // 近 5 场列 84px 放得下圆点 76px + 右缘留白 8px，表头与圆点同右缘；
+        // 未完成阶段追加「下轮」队徽列权重 64，卡宽随之加宽到 954（share.ts width 参数）。
         // 见 share.ts 的 padL / NAME_GAP / GAP 与预算协商逻辑。
-        const colWidths = [40, 230, 54.5, 54.5, 54.5, 54.5, 54.5, 54.5, 52, 61, 84];
+        const colWidths = showNext
+          ? [40, 230, 54.5, 54.5, 54.5, 54.5, 54.5, 54.5, 52, 61, 84, 64]
+          : [40, 230, 54.5, 54.5, 54.5, 54.5, 54.5, 54.5, 52, 61, 84];
         const ptsCol = 9;
         const formCol = 10;
         const teamCol = 1;
@@ -92,7 +100,8 @@ export function StandingsTables({
           String(r.goalsAgainst),
           String(r.goalsFor - r.goalsAgainst),
           String(r.pts),
-          "",
+          "", // 近 5 场：圆点由 share.ts 按 formCol 画，文本占位
+          ...(showNext ? [""] : []), // 下轮：队徽由 share.ts 按 badgeCol 画，文本占位
         ];
         const tableRows = allRows.map(({ r }) => rowStr(r));
         const forms = allRows.map(({ r }) => r.form ?? []);
@@ -156,6 +165,8 @@ export function StandingsTables({
                     tournamentName: share.tournamentName,
                     title: `${stageName}积分榜`,
                     coverUrl: share.coverUrl ?? null,
+                    // 未完成阶段追加「下轮」列：卡宽 954，最右列居中画 32px 队徽 / 灰色「—」
+                    width: showNext ? 954 : undefined,
                     columns,
                     colWidths,
                     nameCol: teamCol,
@@ -166,6 +177,17 @@ export function StandingsTables({
                     formCol,
                     forms,
                     strongCol: ptsCol,
+                    badgeCol: showNext ? 11 : undefined,
+                    badges: showNext
+                      ? allRows.map(({ r }) =>
+                          r.nextOpponent
+                            ? {
+                                name: r.nextOpponent.teamName,
+                                logoUrl: r.nextOpponent.teamLogoUrl,
+                              }
+                            : null,
+                        )
+                      : undefined,
                     rows: multi ? undefined : tableRows,
                     groups: multi ? groupBlocks : undefined,
                     zones: stageZoneColors(zoneRowColors, zoneLegendForStage, zoneDividers),
@@ -183,6 +205,8 @@ export function StandingsTables({
                 group={g}
                 zoneStyle={zoneStyle}
                 zones={zones}
+                showNext={showNext}
+                colCount={columns.length}
               />
             ))}
           </div>
@@ -253,17 +277,45 @@ function FormCell({ r }: { r: StandingRowDTO }) {
   );
 }
 
+// 「下轮」格：只放下一场对手的 20px 队徽（无则 muted「—」）；对手队名在 title/aria-label 里
+function NextOppCell({ r }: { r: StandingRowDTO }) {
+  const opp = r.nextOpponent;
+  if (!opp) {
+    return (
+      <td className="next-col">
+        <span className="muted" title="暂无下一场对手">—</span>
+      </td>
+    );
+  }
+  return (
+    <td className="next-col">
+      <span
+        className="next-opp"
+        title={`下一场对手：${opp.teamName}`}
+        role="img"
+        aria-label={`下一场对手：${opp.teamName}`}
+      >
+        <TeamLogo name={opp.teamName} url={opp.teamLogoUrl} size={20} />
+      </span>
+    </td>
+  );
+}
+
 // 单张积分表：排名段渲染（strip=左缘色条+图例；divider=区间分隔线）与普通行共用一套列。
 function RankZoneTable({
   stageId,
   group,
   zoneStyle,
   zones,
+  showNext,
+  colCount,
 }: {
   stageId: number;
   group: StageStandingDTO["groups"][number];
   zoneStyle: "strip" | "divider";
   zones: RankZone[];
+  showNext: boolean;
+  colCount: number;
 }) {
   const applicable = zonesForTable(
     zones,
@@ -297,6 +349,7 @@ function RankZoneTable({
           <td className="num">{r.goalsFor - r.goalsAgainst}</td>
           <PtsCell r={r} />
           <FormCell r={r} />
+          {showNext && <NextOppCell r={r} />}
         </tr>,
       );
     } else {
@@ -318,6 +371,7 @@ function RankZoneTable({
           <td className="num">{r.goalsFor - r.goalsAgainst}</td>
           <PtsCell r={r} />
           <FormCell r={r} />
+          {showNext && <NextOppCell r={r} />}
         </tr>,
       );
       // 分隔线跟随名次区间末行：范围超出本表行数时画在最后一行之后
@@ -325,7 +379,7 @@ function RankZoneTable({
         if (z.to === r.rank || (isLast && z.to > r.rank)) {
           bodyRows.push(
             <tr key={`${r.entryId}-div-${z.id}`} className="standings-divider">
-              <td colSpan={11}>
+              <td colSpan={colCount}>
                 <div className="standings-divider-line" style={{ borderTopColor: z.color }}>
                   <span className="standings-divider-label" style={{ background: z.color }}>
                     {z.name}
@@ -358,13 +412,14 @@ function RankZoneTable({
           <th className="form-col" title="近 5 场：本赛事全部已完赛场次，绿=胜、灰=平、红=负，最近一场在最右">
             近 5 场
           </th>
+          {showNext && <th className="next-col">下轮</th>}
         </tr>
       </thead>
       <tbody>{bodyRows}</tbody>
       {zoneStyle === "strip" && applicable.length > 0 && (
         <tfoot>
           <tr>
-            <td colSpan={11}>
+            <td colSpan={colCount}>
               <div className="standings-legend">
                 {applicable.map((z) => (
                   <span key={z.id}>

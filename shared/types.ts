@@ -1615,6 +1615,13 @@ export interface MatchEventDTO {
 /** 近 5 场状态：W/D/L，按轮次正序（左边最早、最近一场在最右）；不足 5 场就是实际场次 */
 export type FormLetter = "W" | "D" | "L";
 
+/** 「下轮」对手：接口响应时现算，不进读模型快照 */
+export interface NextOpponentDTO {
+  teamId: number;
+  teamName: string;
+  teamLogoUrl: string | null;
+}
+
 export interface StandingRowDTO {
   entryId: number;
   teamId: number;
@@ -1636,6 +1643,8 @@ export interface StandingRowDTO {
   carriedPts: number;
   /** 近 5 场状态（本赛事全部已完赛场次，含小组赛/淘汰赛，按轮次正序）；一场未完时为空 */
   form?: FormLetter[];
+  /** 下一场对手（接口响应时现算，不进读模型快照）；无下一场或对手未定时为 null */
+  nextOpponent?: NextOpponentDTO | null;
   rank: number;
 }
 
@@ -1654,6 +1663,8 @@ export interface StageStandingDTO {
   groups: StandingGroupDTO[];
   /** 本阶段的带入说明（供榜单脚注）；不带入时为 null */
   carry: StageCarryInfoDTO | null;
+  /** 阶段是否已打完（接口响应时现算，不进读模型快照）：无 pending/live 非轮空比赛为 true */
+  finished?: boolean;
 }
 
 export interface StageCarryInfoDTO {

@@ -378,12 +378,18 @@ export interface TableCardData {
   formCol?: number;
   /** 近 5 场数据，与 rows / 分组扁平拼接同序（左边最早、最近一场在最右） */
   forms?: FormLetter[][];
-  /** 加粗强调列序号（默认最后一列，如积分） */
+  /** 加粗强调列序号（默认最后一列，如积分；若默认末列是队徽列则回退前一列，队徽列在末位时请显式传入） */
   strongCol?: number;
   /** 队徽列序号（默认第一个对齐名称列，如积分榜的「球队」列）：该列文本左侧先画队徽 */
   logoCol?: number;
   /** 队徽 URL，与 rows / 分组扁平拼接同序；缺项按队名 hash 画色块 + 首字 */
   logos?: (string | null)[];
+  /** 画布宽度（默认 CARD_W=890）；内容区宽 = width − 96，头部/行/底栏/二维码随宽度对齐 */
+  width?: number;
+  /** 队徽专用列序号：该列格子居中画 32px 队徽或灰色「—」，不画文本、row[badgeCol] 文本被忽略（按 32px 徽标盒参与邻列避让，不参与 logoCol 左内边距逻辑）；队徽列在末位时请显式传 strongCol */
+  badgeCol?: number;
+  /** 队徽列数据，与 rows / 分组扁平拼接同序（同 forms/logos）；null/缺项画居中灰色「—」 */
+  badges?: (ShareTeam | null)[];
 }
 
 // 单场卡事件链条几何常量（样稿 ×~2.1）：事件行 63、助攻行 42、节点间 29
@@ -525,16 +531,16 @@ async function drawTeamBadge(
 }
 
 // 画卡底：纸色素底 + 圆角 14 裁切（PNG 四角透明）+ 1px 卡边
-function drawBaseBg(ctx: CanvasRenderingContext2D, h: number): void {
+function drawBaseBg(ctx: CanvasRenderingContext2D, h: number, width = CARD_W): void {
   ctx.save();
-  roundRectPath(ctx, 0, 0, CARD_W, h, 14);
+  roundRectPath(ctx, 0, 0, width, h, 14);
   ctx.clip();
   ctx.fillStyle = BG;
-  ctx.fillRect(0, 0, CARD_W, h);
+  ctx.fillRect(0, 0, width, h);
   ctx.restore();
   ctx.strokeStyle = BORDER;
   ctx.lineWidth = 1;
-  roundRectPath(ctx, 0.5, 0.5, CARD_W - 1, h - 1, 14);
+  roundRectPath(ctx, 0.5, 0.5, width - 1, h - 1, 14);
   ctx.stroke();
 }
 
@@ -542,16 +548,18 @@ function drawBaseBg(ctx: CanvasRenderingContext2D, h: number): void {
 const HEAD_X = 48;
 const HEAD_TOP = 44;
 const HEAD_BRAND_H = 40; // 徽标 40px
-const HEAD_MAX_W = CARD_W - 96;
+// 内容区最大宽：两侧各留 HEAD_X(48)；随画布宽（表卡加宽）变化
+const headMaxW = (width: number): number => width - HEAD_X * 2;
 
 // 头部布局测量：仅由 title/subtitle 文本决定，供高度预算与绘制共用
-function headerMetrics(ctx: CanvasRenderingContext2D, title: string, subtitle: string): number {
+function headerMetrics(ctx: CanvasRenderingContext2D, title: string, subtitle: string, width = CARD_W): number {
+  const maxW = headMaxW(width);
   font(ctx, 600, 44, FONT_DISPLAY);
-  const t = fitText(ctx, title, HEAD_MAX_W);
+  const t = fitText(ctx, title, maxW);
   const tw = ctx.measureText(t).width;
   font(ctx, 400, 28);
   const sw = subtitle ? ctx.measureText(`· ${subtitle}`).width : 0;
-  const subOwnLine = subtitle !== "" && tw + 16 + sw > HEAD_MAX_W;
+  const subOwnLine = subtitle !== "" && tw + 16 + sw > maxW;
   const titleBaseline = HEAD_TOP + HEAD_BRAND_H + 16 + 36;
   const barY = subOwnLine ? titleBaseline + 48 + 28 + 26 : titleBaseline + 30;
   return barY + 4 + 40; // 内容区起始 y（橙条下留 40 呼吸）
@@ -559,7 +567,13 @@ function headerMetrics(ctx: CanvasRenderingContext2D, title: string, subtitle: s
 
 // 头部绘制：品牌行（徽标 40px + WHL 联赛 700/22 字距 4，加载失败只出文字）
 // + 标题 INK 700/44 + 副题 400/28（放得下同行，放不下换行）+ 全宽 4px 橙条。返回内容区起始 y。
-async function drawHeader(ctx: CanvasRenderingContext2D, title: string, subtitle: string): Promise<number> {
+async function drawHeader(
+  ctx: CanvasRenderingContext2D,
+  title: string,
+  subtitle: string,
+  width = CARD_W,
+): Promise<number> {
+  const maxW = headMaxW(width);
   let y = HEAD_TOP;
   const logo = await loadImg(whlLogoUrl);
   ctx.textBaseline = "middle";
@@ -582,26 +596,26 @@ async function drawHeader(ctx: CanvasRenderingContext2D, title: string, subtitle
   ctx.textBaseline = "alphabetic";
   ctx.fillStyle = INK;
   font(ctx, 600, 44, FONT_DISPLAY);
-  const shown = fitText(ctx, title, HEAD_MAX_W);
+  const shown = fitText(ctx, title, maxW);
   const titleW = ctx.measureText(shown).width;
   ctx.fillText(shown, HEAD_X, titleBaseline);
   let subOwnLine = false;
   if (subtitle) {
     font(ctx, 400, 28);
     const sub = `· ${subtitle}`;
-    if (titleW + 16 + ctx.measureText(sub).width <= HEAD_MAX_W) {
+    if (titleW + 16 + ctx.measureText(sub).width <= maxW) {
       ctx.fillStyle = ink(0.6);
       ctx.fillText(sub, HEAD_X + titleW + 16, titleBaseline);
     } else {
       subOwnLine = true;
       const subBaseline = titleBaseline + 48 + 28;
       ctx.fillStyle = ink(0.6);
-      ctx.fillText(fitText(ctx, subtitle, HEAD_MAX_W), HEAD_X, subBaseline);
+      ctx.fillText(fitText(ctx, subtitle, maxW), HEAD_X, subBaseline);
     }
   }
   const barY = titleBaseline + (subOwnLine ? 102 : 30);
   ctx.fillStyle = ACCENT;
-  ctx.fillRect(0, barY, CARD_W, 4);
+  ctx.fillRect(0, barY, width, 4);
   return barY + 4 + 40;
 }
 
@@ -615,25 +629,26 @@ const CHIP_BG = "#9a3412";
 const CHIP_FG = "#faf8f2";
 const MIN_H = 760;
 
-function chipX(): number {
-  return CARD_W - CHIP - 34;
+function chipX(width = CARD_W): number {
+  return width - CHIP - 34;
 }
 
-function drawFootText(ctx: CanvasRenderingContext2D, text: string, h: number): void {
+function drawFootText(ctx: CanvasRenderingContext2D, text: string, h: number, width = CARD_W): void {
   font(ctx, 500, 22);
   ctx.fillStyle = "#8a877c";
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.fillText(fitText(ctx, text, chipX() - HEAD_X - 24), HEAD_X, h - FOOT_BOTTOM - CHIP / 2);
+  ctx.fillText(fitText(ctx, text, chipX(width) - HEAD_X - 24), HEAD_X, h - FOOT_BOTTOM - CHIP / 2);
 }
 
 function drawFootLegend(
   ctx: CanvasRenderingContext2D,
   legend: { color: string; name: string; range: string }[],
   h: number,
+  width = CARD_W,
 ): void {
   const cy = h - FOOT_BOTTOM - CHIP / 2;
-  const maxRight = chipX() - 24;
+  const maxRight = chipX(width) - 24;
   font(ctx, 500, 20);
   ctx.textBaseline = "middle";
   let lx = HEAD_X;
@@ -651,8 +666,13 @@ function drawFootLegend(
   }
 }
 
-async function drawQrChip(ctx: CanvasRenderingContext2D, url: string, h: number): Promise<void> {
-  const x = chipX();
+async function drawQrChip(
+  ctx: CanvasRenderingContext2D,
+  url: string,
+  h: number,
+  width = CARD_W,
+): Promise<void> {
+  const x = chipX(width);
   const y = h - FOOT_BOTTOM - CHIP;
   ctx.fillStyle = CHIP_BG;
   roundRectPath(ctx, x, y, CHIP, CHIP, 15);
@@ -1103,9 +1123,82 @@ export async function drawRoundCard(canvas: HTMLCanvasElement, data: RoundCardDa
   await drawQrChip(ctx, data.url, H);
 }
 
+// 表卡横向几何（纯函数）：width 缺省 CARD_W(890)；内容区宽 = width − 96（两侧各 48）；QR chip 距右缘 34
+export function tableCardMetrics(width?: number): { width: number; contentW: number; chipX: number } {
+  const w = width ?? CARD_W;
+  return { width: w, contentW: w - HEAD_X * 2, chipX: chipX(w) };
+}
+
+// 表卡列布局（纯函数）：按权重归一化分配内容宽，左缘从内容区左界起
+export function tableColumnLayout(
+  weights: number[],
+  width?: number,
+): { colWs: number[]; colLeft: number[] } {
+  const { contentW } = tableCardMetrics(width);
+  const wsum = weights.reduce((a, b) => a + b, 0);
+  // 权重和 <= 0（全 0 / 负数 / NaN）时退化为均分，避免 NaN 或负列宽
+  const colWs =
+    wsum > 0
+      ? weights.map((wt) => (wt / wsum) * contentW)
+      : weights.map(() => contentW / weights.length);
+  let acc = HEAD_X;
+  const colLeft = colWs.map((cw) => {
+    const l = acc;
+    acc += cw;
+    return l;
+  });
+  return { colWs, colLeft };
+}
+
+// 队徽列预载地址（纯函数）：与 shown 行平行；缺项 / null badge / 无 logoUrl → null（不 loadImg）
+export function tableBadgeLogoUrls(
+  badges: (ShareTeam | null)[] | undefined,
+  shownCount: number,
+): (string | null)[] {
+  const out: (string | null)[] = [];
+  for (let i = 0; i < shownCount; i++) {
+    const u = badges?.[i]?.logoUrl;
+    out.push(u ? u : null);
+  }
+  return out;
+}
+
+// 队徽列格子定位（纯函数）：列内水平居中、行内垂直居中
+export function tableBadgeBox(
+  colLeft: number,
+  colW: number,
+  rowY: number,
+  rowH: number,
+  size: number,
+): { x: number; y: number } {
+  return { x: colLeft + colW / 2 - size / 2, y: rowY + (rowH - size) / 2 };
+}
+
+// 行内文本避让预算（纯函数）：队徽列不画文本，按徽标盒宽（默认 32）参与邻列避让；
+// 与 row[badgeCol] 文本为空还是超长无关，名次/队名的右界都按徽标左缘收幅
+export function tableBudgetWidths(
+  measured: number[],
+  badgeCol: number | null,
+  badgeSize = 32,
+): number[] {
+  return measured.map((w, ci) => (ci === badgeCol ? badgeSize : w));
+}
+
+// 加粗列（纯函数）：默认末列（积分）；末列恰好是队徽专用列时回退前一列，避免静默加粗不画文本的队徽列
+export function tableStrongCol(
+  strongCol: number | undefined,
+  colCount: number,
+  badgeCol: number | null,
+): number {
+  if (strongCol != null) return strongCol;
+  const last = colCount - 1;
+  return badgeCol != null && last === badgeCol ? last - 1 : last;
+}
+
 // 通用表卡：积分榜 / 球员球队榜单共用
 export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardData): Promise<void> {
-  canvas.width = CARD_W;
+  const { width, contentW } = tableCardMetrics(data.width);
+  canvas.width = width;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   await ensureShareFonts();
@@ -1125,7 +1218,7 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
     zones?.style === "divider" ? zones.dividers.filter((d) => d.afterRow < shown.length) : [];
   const legend = zones?.style === "strip" ? zones.legend : [];
   const dividerExtra = shownDividers.length * 26;
-  const rowsStart = headerMetrics(ctx, data.tournamentName, data.title) + 22;
+  const rowsStart = headerMetrics(ctx, data.tournamentName, data.title, width) + 22;
   // 展示序列：单表 = 表头+行；分组 = 每组（组标+表头+行），行 idx 对应扁平序（rowColors/dividers）
   const items: (
     | { k: "label"; text: string }
@@ -1158,20 +1251,13 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
     dividerExtra;
   const H = Math.max(MIN_H, contentEnd + FOOT_H);
   canvas.height = H;
-  drawBaseBg(ctx, H);
-  await drawHeader(ctx, data.tournamentName, data.title);
+  drawBaseBg(ctx, H, width);
+  await drawHeader(ctx, data.tournamentName, data.title, width);
 
   const x = HEAD_X;
-  const w = CARD_W - 96;
+  const w = contentW;
   const weights = data.colWidths ?? data.columns.map(() => 1);
-  const wsum = weights.reduce((a, b) => a + b, 0);
-  const colWs = weights.map((wt) => (wt / wsum) * w);
-  let colAcc = x;
-  const colLeft = colWs.map((cw) => {
-    const l = colAcc;
-    colAcc += cw;
-    return l;
-  });
+  const { colWs, colLeft } = tableColumnLayout(weights, width);
   // 名称列左对齐（默认第 1 列），其余居中
   const rawName = data.nameCol ?? 1;
   const nameCols = new Set(Array.isArray(rawName) ? rawName : [rawName]);
@@ -1182,6 +1268,11 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
   // 队徽列（如积分榜「球队」列）：徽标占掉列内一段宽度，名称列文本起点与预算同步右移
   const logoUrls = data.logos ?? [];
   const logoCol = data.logos ? data.logoCol ?? [...nameCols][0] ?? null : null;
+  // 队徽专用列（如积分榜「下轮」）：整列不走文本，居中画队徽/「—」；不参与 logoCol 的左内边距逻辑
+  const rawBadgeCol = data.badgeCol;
+  const badgeCol =
+    rawBadgeCol != null && rawBadgeCol >= 0 && rawBadgeCol < colWs.length ? rawBadgeCol : null;
+  const badges = data.badges ?? [];
   const BADGE = 32;
   const BADGE_GAP = 10;
   // 队名与右邻列（数字列）的最小间距：比数字列之间的 GAP 更宽，长队名不贴着下一列数字（用户要的呼吸感）
@@ -1190,16 +1281,22 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
   const NAME_EDGE_PAD = 6;
   const padL = (ci: number) => 16 + (ci === logoCol ? BADGE + BADGE_GAP : 0);
   const nameX = (ci: number) => cellX(ci) + (ci === logoCol ? BADGE + BADGE_GAP : 0);
-  // 队徽并发预载：串行 await 会让每行各付一次图片往返（12 行 = 12 次）
-  const logoImgs =
+  // 队徽并发预载（原队名列 + 队徽专用列并行）：串行 await 会让每行各付一次图片往返（12 行 = 12 次）
+  const badgeLogoSrcs = badgeCol == null ? [] : tableBadgeLogoUrls(data.badges, shown.length);
+  const logoImgsP: Promise<(HTMLImageElement | null)[]> =
     logoCol == null
-      ? []
-      : await Promise.all(
+      ? Promise.resolve([])
+      : Promise.all(
           shown.map((_, i) => {
             const u = logoUrls[i];
             return u ? loadImg(u) : Promise.resolve(null);
           }),
         );
+  const badgeImgsP: Promise<(HTMLImageElement | null)[]> =
+    badgeCol == null
+      ? Promise.resolve([])
+      : Promise.all(badgeLogoSrcs.map((u) => (u ? loadImg(u) : Promise.resolve(null))));
+  const [logoImgs, badgeImgs] = await Promise.all([logoImgsP, badgeImgsP]);
 
   ctx.textBaseline = "middle";
   let ry = rowsStart;
@@ -1227,13 +1324,13 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
     if (zc) {
       // strip：整行 tint（全出血）+ 左缘 4px 色条
       ctx.fillStyle = hexToRgba(zc, 0.09);
-      ctx.fillRect(0, ry, CARD_W, rowH);
+      ctx.fillRect(0, ry, width, rowH);
       ctx.fillStyle = zc;
       ctx.fillRect(0, ry, 4, rowH);
     }
     // 逐行量宽后协商预算：数字列居中、可向两侧邻列的留白扩界（修两位数名次被截成「1…」），
     // 名称列右界收到右邻列文本左缘（修长队名压到「赛」列数字上）。
-    const strong = data.strongCol ?? row.length - 1;
+    const strong = tableStrongCol(data.strongCol, row.length, badgeCol);
     // 数字列走等宽（与站点表格一致），名称列仍是正文栈；400/24 列里夹的中文会落到雅黑
     const fonts = row.map((_, ci): [number, number, string] =>
       ci === strong
@@ -1242,10 +1339,15 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
           ? [700, 26, FONT]
           : [400, 24, FONT_NUM],
     );
-    const tw = row.map((cell, ci) => {
-      font(ctx, fonts[ci][0], fonts[ci][1], fonts[ci][2]);
-      return ctx.measureText(cell).width;
-    });
+    const tw = tableBudgetWidths(
+      row.map((cell, ci) => {
+        if (ci === badgeCol) return 0; // 队徽列不走文本量宽，预算恒按徽标盒宽
+        font(ctx, fonts[ci][0], fonts[ci][1], fonts[ci][2]);
+        return ctx.measureText(cell).width;
+      }),
+      badgeCol,
+      BADGE,
+    );
     // 相邻数字文本的最小间距（列里文字都居中，这个值直接决定两块数字之间的留白）：
     // 预算 = 2×min(左距, 右距)，两侧各让 GAP。12 是「3 位数之间也不贴住」的下限：
     // 数字列按 3 位数定宽（≈54px）后，两位数的实际空档 ≈25px，GAP 只在 3 位数的行上生效
@@ -1253,6 +1355,7 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
     const cellMax = row.map((_, ci) => colWs[ci] - 16);
     const nameDrawn = new Map<number, number>();
     nameCols.forEach((ci) => {
+      if (ci === badgeCol) return; // 队徽列不参与文本预算协商
       const start = colLeft[ci] + padL(ci);
       const rightEdge =
         ci + 1 < row.length && !nameCols.has(ci + 1)
@@ -1266,7 +1369,7 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
       nameDrawn.set(ci, ctx.measureText(fitNameCell(ctx, row[ci], cellMax[ci], 700, 26)).width);
     });
     row.forEach((_, ci) => {
-      if (nameCols.has(ci)) return;
+      if (nameCols.has(ci) || ci === badgeCol) return; // 名称列与队徽列都不参与数字列预算协商
       const c = colLeft[ci] + colWs[ci] / 2;
       const edgeL =
         ci === 0
@@ -1293,7 +1396,22 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
         logoImgs[it.idx] ?? null,
       );
     }
+    // 队徽专用列：列内居中 32px 徽标（缺徽走既有色块+首字回落）；空/缺项画居中灰色「—」
+    if (badgeCol != null) {
+      const badge = badges[it.idx] ?? null;
+      if (badge) {
+        const box = tableBadgeBox(colLeft[badgeCol], colWs[badgeCol], ry, rowH, BADGE);
+        await drawTeamBadge(ctx, badge, box.x, box.y, BADGE, badgeImgs[it.idx] ?? null);
+      } else {
+        font(ctx, 400, 24);
+        ctx.fillStyle = ink(0.4);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("—", colLeft[badgeCol] + colWs[badgeCol] / 2, ry + rowH / 2 + 1);
+      }
+    }
     row.forEach((cell, ci) => {
+      if (ci === badgeCol) return; // 队徽列只画徽标/「—」，不走文本
       ctx.textAlign = nameCols.has(ci) ? "left" : "center";
       font(ctx, fonts[ci][0], fonts[ci][1], fonts[ci][2]);
       ctx.fillStyle =
@@ -1331,7 +1449,7 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
     ry += rowH;
     // 行底 1px 细线（无斑马纹）
     ctx.fillStyle = BORDER;
-    ctx.fillRect(0, ry - 1, CARD_W, 1);
+    ctx.fillRect(0, ry - 1, width, 1);
     // 区间分隔线：名次区间末行之后画线+右侧标签 chip（divider 样式）
     if (zones?.style === "divider") {
       for (const d of shownDividers) {
@@ -1355,13 +1473,13 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
     font(ctx, 400, 20);
     ctx.fillStyle = ink(0.5);
     ctx.textAlign = "center";
-    ctx.fillText(`仅展示前 ${shown.length} 项，扫码看完整榜单`, CARD_W / 2, ry + 12);
+    ctx.fillText(`仅展示前 ${shown.length} 项，扫码看完整榜单`, width / 2, ry + 12);
     ctx.textAlign = "left";
     ry += 44;
   }
-  if (legend.length > 0) drawFootLegend(ctx, legend, H);
-  else drawFootText(ctx, `${data.tournamentName} · WHL`, H);
-  await drawQrChip(ctx, data.url, H);
+  if (legend.length > 0) drawFootLegend(ctx, legend, H, width);
+  else drawFootText(ctx, `${data.tournamentName} · WHL`, H, width);
+  await drawQrChip(ctx, data.url, H, width);
 }
 
 export function downloadCanvas(canvas: HTMLCanvasElement, filename: string): void {

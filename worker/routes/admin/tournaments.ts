@@ -25,6 +25,7 @@ import {
   getTiebreakers,
   normalizeTiebreakers,
   readStageStandings,
+  attachNextOpponents,
   buildStandingsChainStmts,
   buildStandingsForStagesStmts,
   tiebreakersFromConfigJson,
@@ -371,6 +372,7 @@ app.get("/:id", async (c) => {
 app.get("/:id/standings", async (c) => {
   const id = Number(c.req.param("id"));
   const standings = await readStageStandings(c.env.DB, id);
+  await attachNextOpponents(c.env.DB, id, standings);
   const t = await c.env.DB.prepare("SELECT config_json FROM tournament WHERE id = ?")
     .bind(id)
     .first<{ config_json: string | null }>();
