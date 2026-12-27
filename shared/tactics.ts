@@ -115,18 +115,28 @@ export const BU_ZH: Record<Buildup, string> = {
 };
 export const BUILDUPS = Object.keys(BU) as Buildup[];
 
-const LHS: [string, number][] = [
+const LHS = [
   ["Deep", 25],
   ["Balanced", 50],
   ["High", 70],
   ["Aggressive", 95],
-];
+] as const;
+type LhPreset = (typeof LHS)[number][0];
+/** 防线四档中文名；界面与提示一律「中文 英文」并列，不单露英文档名。 */
+export const LH_ZH: Record<LhPreset, string> = {
+  Deep: "低位",
+  Balanced: "平衡",
+  High: "高位",
+  Aggressive: "激进",
+};
+export const LH_TICKS = LHS.map(([en]) => ({ en, zh: LH_ZH[en] }));
 export function lhBucket(v: number): number {
   return v <= 30 ? 0 : v <= 59 ? 1 : v <= 89 ? 2 : 3;
 }
 export function lhName(v: number): string {
   const p = LHS[lhBucket(v)];
-  return v === p[1] ? p[0] : `${p[0]}（${v}）`;
+  const label = `${LH_ZH[p[0]]} ${p[0]}`;
+  return v === p[1] ? label : `${label}（${v}）`;
 }
 
 const DAE_LH = [25, 50, 70, 95];

@@ -11,6 +11,7 @@ import {
   BU_ZH,
   BUILDUPS,
   FORMS,
+  LH_TICKS,
   PTE26,
   POS_ZH,
   TacticError,
@@ -1846,15 +1847,20 @@ export default function Tactics() {
                   max={100}
                   value={state.lh}
                   aria-label="防线高度"
+                  aria-valuetext={lhName(state.lh)}
                   onChange={(e) =>
                     setState((s) => ({ ...s, lh: Number(e.target.value) }))
                   }
                 />
               </div>
               <div className="tac-ticks" aria-hidden="true">
-                {["Deep", "Balanced", "High", "Aggressive"].map((t, i) => (
-                  <span key={t} className={lhBucket(state.lh) === i ? "on" : ""}>
-                    {t}
+                {LH_TICKS.map(({ en, zh }, i) => (
+                  <span
+                    key={en}
+                    className={lhBucket(state.lh) === i ? "on" : ""}
+                    title={`${zh} ${en}`}
+                  >
+                    {zh}
                   </span>
                 ))}
               </div>
