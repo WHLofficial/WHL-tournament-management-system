@@ -149,16 +149,24 @@ export async function getFeedMeta(db: D1Database): Promise<Record<string, string
   return out;
 }
 
+/** feed_meta 单键 upsert 语句：单独 set 或与 job 入队同 batch 复用。 */
+export function buildSetFeedMetaStmt(
+  db: D1Database,
+  key: FeedMetaKey,
+  value: string,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO feed_meta (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    )
+    .bind(key, value);
+}
+
 export async function setFeedMeta(
   db: D1Database,
   key: FeedMetaKey,
   value: string,
 ): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO feed_meta (key, value) VALUES (?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-    )
-    .bind(key, value)
-    .run();
+  await buildSetFeedMetaStmt(db, key, value).run();
 }

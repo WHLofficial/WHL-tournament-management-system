@@ -16,6 +16,7 @@ import {
   TEAM_TACTICS_MATCHES_SQL,
 } from "../worker/routes/public";
 import { filterRecapByCutoff, WEEKLY_LATEST_FINISHED_SQL } from "../worker/lib/feedNews";
+import { FEED_SCOPE_TOURNAMENT_IDS_SQL } from "../worker/lib/feed-control";
 
 // EXPLAIN QUERY PLAN 不绑参数也能跑，把每个计划步骤的 detail 拼成一行方便断言
 function planOf(sqlite: DatabaseSync, sql: string): string {
@@ -218,5 +219,22 @@ describe("v5.0.3：管理端批量端点与周报探针的执行计划回归", (
     const plan = planOf(sqlite, WEEKLY_LATEST_FINISHED_SQL);
     expect(plan).not.toMatch(/SCAN m\b/);
     expect(plan).toContain("idx_match_status");
+  });
+});
+
+describe("feed 球队维度赛事范围：执行计划回归", () => {
+  const { sqlite } = createTestDb();
+
+  it("第一个 EXISTS 固定 stage → match，不依赖 ANALYZE 统计去扫 idx_match_status", () => {
+    // 无 sqlite_stat1 时旧 JOIN 写法会把 idx_match_status 放在内层外侧：每遍历一个大联赛
+    // 就要先扫全部 finished 场再回查 stage（300 赛事实测 ~400ms/次）；CROSS JOIN 固定
+    // 从本赛事 stage（idx_stage_tournament）驱动、再按 stage_id 查 match，计划与统计无关。
+    const plan = planOf(sqlite, FEED_SCOPE_TOURNAMENT_IDS_SQL);
+    const firstExists = plan.split("CORRELATED SCALAR SUBQUERY 2")[0];
+    expect(firstExists).toContain("idx_stage_tournament");
+    expect(firstExists).toMatch(
+      /SEARCH s USING COVERING INDEX idx_stage_tournament.*SEARCH m USING (?:COVERING )?INDEX idx_match_stage/,
+    );
+    expect(firstExists).not.toContain("idx_match_status");
   });
 });

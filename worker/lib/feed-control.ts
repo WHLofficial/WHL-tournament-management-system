@@ -5,9 +5,9 @@ import type { Bindings } from "../env";
 import { buildEnqueueBackgroundJobStmt, enqueueBackgroundJob } from "./background-jobs";
 import { shanghaiMonday } from "./feedNews";
 import {
+  buildSetFeedMetaStmt,
   getFeedMeta,
   hasUsableFeedReadModel,
-  setFeedMeta,
   type FeedMetaKey,
 } from "./feed-store";
 import { enqueueReadModelRebuild } from "./read-model";
@@ -71,14 +71,7 @@ async function enqueueWithMeta(
 ): Promise<void> {
   const statements = [buildEnqueueBackgroundJobStmt(db, "read-model", payload)];
   for (const [key, value] of metaEntries) {
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO feed_meta (key, value) VALUES (?, ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-        )
-        .bind(key, value),
-    );
+    statements.push(buildSetFeedMetaStmt(db, key, value));
   }
   await db.batch(statements);
 }
@@ -95,7 +88,7 @@ export async function enqueueFeedRebuild(env: Bindings, tid: number): Promise<En
   }
 }
 
-/** 全量首建：已 seeded 且 feed/0 可用则不再跑；force 跳过该守卫并重置退避。 */
+/** 全量首建：已 seeded 且 feed/0 可用则不再跑；force 跳过该守卫，attempts 从 0 重算退避。 */
 export async function enqueueFeedFullSeed(
   env: Bindings,
   opts?: { force?: boolean },
@@ -106,15 +99,13 @@ export async function enqueueFeedFullSeed(
     const meta = await getFeedMeta(env.DB);
     const seeded = meta.seeded === "1";
     if (!force && seeded && (await hasUsableFeedReadModel(env.DB))) return "skipped";
-    // 活跃去重在 force 重置之前：已有全量任务时既不重复入队，也不改写 attempts。
+    // 活跃去重在 force 分支之前：已有全量任务时既不重复入队，也不改写 attempts / last_attempt。
     if (await hasActiveReadModelJob(env.DB, [FEED_FULL_PAYLOAD, FEED_FULL_FORCE_PAYLOAD])) {
       return "skipped";
     }
     let attempts: number;
     let lastAttemptMs: number;
     if (force) {
-      await setFeedMeta(env.DB, "seed_attempts", "0");
-      await setFeedMeta(env.DB, "seed_last_attempt_at", "");
       attempts = 0;
       lastAttemptMs = 0;
     } else {
@@ -148,8 +139,6 @@ export async function enqueueFeedWeeklyRefresh(
     let attempts: number;
     let lastAttemptMs: number;
     if (force) {
-      await setFeedMeta(env.DB, "weekly_attempts", "0");
-      await setFeedMeta(env.DB, "weekly_last_attempt_at", "");
       attempts = 0;
       lastAttemptMs = 0;
     } else {
@@ -222,13 +211,13 @@ export async function enqueueFeedIncrementalRetry(env: Bindings, payload: string
   }
 }
 
-/** 该队参与且非 draft、存在 finished 比赛或任意 match_event 的赛事（升学/红牌/战报要重算）。 */
-export async function feedScopeTournamentIdsForTeam(
-  env: Bindings,
-  teamId: number,
-): Promise<number[]> {
-  const { results } = await env.DB.prepare(
-    `SELECT DISTINCT t.id AS tid
+/**
+ * 该队参与且非 draft、存在 finished 比赛或任意 match_event 的赛事（升学/红牌/战报要重算）。
+ * 第一个 EXISTS 刻意用 CROSS JOIN 固定 stage → match 的连接顺序：无 ANALYZE 统计时规划器会
+ * 挑 idx_match_status 先扫全部完赛场（300 赛事实测 ~400ms/次），CROSS JOIN 强制从本赛事的
+ * stage（idx_stage_tournament）驱动，执行计划不依赖 sqlite_stat1。
+ */
+export const FEED_SCOPE_TOURNAMENT_IDS_SQL = `SELECT DISTINCT t.id AS tid
      FROM tournament t
      JOIN entry e ON e.tournament_id = t.id
      WHERE e.team_id = ?
@@ -237,7 +226,7 @@ export async function feedScopeTournamentIdsForTeam(
          EXISTS (
            SELECT 1
            FROM stage s
-           JOIN match m ON m.stage_id = s.id
+           CROSS JOIN match m ON m.stage_id = s.id
            WHERE s.tournament_id = t.id AND m.status = 'finished'
          )
          OR EXISTS (
@@ -248,8 +237,13 @@ export async function feedScopeTournamentIdsForTeam(
            WHERE s.tournament_id = t.id
          )
        )
-     ORDER BY t.id`,
-  )
+     ORDER BY t.id`;
+
+export async function feedScopeTournamentIdsForTeam(
+  env: Bindings,
+  teamId: number,
+): Promise<number[]> {
+  const { results } = await env.DB.prepare(FEED_SCOPE_TOURNAMENT_IDS_SQL)
     .bind(teamId)
     .all<{ tid: number }>();
   return (results ?? []).map((r) => r.tid);

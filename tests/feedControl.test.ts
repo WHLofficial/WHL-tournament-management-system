@@ -135,6 +135,16 @@ describe("enqueueFeedFullSeed", () => {
     expect(Date.parse(meta.seed_last_attempt_at)).toBeGreaterThan(Date.now() - 60_000);
   });
 
+  it("非法 seed_attempts / seed_last_attempt_at 按 0 处理：只入队一次并写回 attempts=1", async () => {
+    const { sqlite, db } = fresh();
+    await seedMeta(db, { seed_attempts: "abc", seed_last_attempt_at: "not-a-date" });
+    expect(await enqueueFeedFullSeed(envOf(db))).toBe("enqueued");
+    expect(jobs(sqlite)).toHaveLength(1);
+    const meta = await getFeedMeta(db);
+    expect(meta.seed_attempts).toBe("1");
+    expect(Number.isNaN(Date.parse(meta.seed_last_attempt_at))).toBe(false);
+  });
+
   it("attempts>=3 后退避改为 6 小时（5h 前 skipped，6h 前 enqueued）", async () => {
     const { sqlite, db } = fresh();
     await seedMeta(db, { seed_attempts: "3", seed_last_attempt_at: minutesAgo(300) });
@@ -385,6 +395,17 @@ describe("runFeedCronMaintenance", () => {
     expect(payloads(sqlite)).toEqual(["rebuild=feed&top=1"]);
   });
 
+  it("seeded、feed/0 缺失或坏 JSON 且 weekly_week 落后：本 tick 只写 top=1", async () => {
+    for (const bad of [null, "{broken"] as const) {
+      const { sqlite, db } = fresh();
+      await setFeedMeta(db, "seeded", "1");
+      await setFeedMeta(db, "weekly_week", "2020-01-06");
+      if (bad !== null) await writeReadModel(db, "feed", 0, bad);
+      await runFeedCronMaintenance(envOf(db));
+      expect(payloads(sqlite)).toEqual(["rebuild=feed&top=1"]);
+    }
+  });
+
   it("seeded、feed/0 可用、weekly_week 落后：写 weekly=1", async () => {
     const { sqlite, db } = fresh();
     await setFeedMeta(db, "seeded", "1");
@@ -403,13 +424,13 @@ describe("runFeedCronMaintenance", () => {
     expect(jobs(sqlite)).toEqual([]);
   });
 
-  it("seeded 且 feed_item 为空（合法空态）：不触发全量", async () => {
+  it("seeded 且 feed/0 为空列表（合法空态）：不触发全量，也不写任何 job", async () => {
     const { sqlite, db } = fresh();
     await setFeedMeta(db, "seeded", "1");
+    await writeReadModel(db, "feed", 0, JSON.stringify({ items: [] }));
     await setFeedMeta(db, "weekly_week", shanghaiMonday(new Date()));
     await runFeedCronMaintenance(envOf(db));
-    expect(payloads(sqlite)).not.toContain("rebuild=feed");
-    expect(payloads(sqlite)).not.toContain("rebuild=feed&force=1");
+    expect(jobs(sqlite)).toEqual([]);
   });
 
   it("不直接调用 COMPUTE DO", async () => {
