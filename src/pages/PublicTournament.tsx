@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
+import { centerActiveRoundChip } from "../lib/roundTabsScroll";
 import { api } from "../api";
 import { withReadModelRetry } from "../lib/retry";
 import { useAuth } from "../auth";
@@ -200,6 +201,7 @@ export default function PublicTournament() {
   // 切轮次时页面内容会先清空再填充（未缓存轮次要现拉），高度塌缩会把滚动位置挤到顶上；
   // 记下点击时的滚动位置，等新轮数据渲染完成后恢复。
   const lockScrollY = useRef<number | null>(null);
+  const roundTabsRef = useRef<HTMLDivElement>(null);
   const pickRound = (c: RoundChip) => {
     lockScrollY.current = window.scrollY;
     setSel({ stageId: c.stageId, round: c.round });
@@ -211,6 +213,13 @@ export default function PublicTournament() {
     window.scrollTo({ top: lockScrollY.current });
     lockScrollY.current = null;
   }, [sel, roundCache, detail]);
+  const ready = !!detail && meta !== null && summary !== null;
+  // 轮次集合签名：只在轮次列表真正变化时重居中，避免 live 轮询刷新 meta 时把用户手动滚开的条拽回来
+  const chipsKey = meta ? flatRounds(meta).map((c) => roundKey(c)).join("|") : "";
+  useLayoutEffect(() => {
+    if (tab !== "schedule" || !ready) return;
+    centerActiveRoundChip(roundTabsRef.current);
+  }, [tab, ready, sel, chipsKey]);
 
   const refresh = useCallback(async () => {
     try {
@@ -461,7 +470,7 @@ export default function PublicTournament() {
             <p className="muted card">赛程还没排出来，排好后会显示在这里。</p>
           )}
           {chips.length > 0 && (
-            <div className="round-tabs">
+            <div className="round-tabs" ref={roundTabsRef}>
               {chips.map((c) => (
                 <button
                   key={roundKey(c)}

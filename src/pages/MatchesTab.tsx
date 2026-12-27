@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import { Link } from "react-router";
+import { centerActiveRoundChip } from "../lib/roundTabsScroll";
 import { MatchScore, secondLegNote } from "../components/MatchScore";
 import { TeamLogo } from "../components/TeamLogo";
 import { EventDot } from "../components/Cards";
@@ -413,6 +414,7 @@ export default function MatchesTab({
   );
 
   const refetchSeq = useRef(0);
+  const roundTabsRef = useRef<HTMLDivElement>(null);
   const refetch = useCallback(async () => {
     const seq = ++refetchSeq.current;
     try {
@@ -546,6 +548,10 @@ export default function MatchesTab({
     return null;
   };
 
+  useLayoutEffect(() => {
+    centerActiveRoundChip(roundTabsRef.current);
+  }, [matches, selRoundRaw]);
+
   if (matches === null) return <p className="muted card">加载中…</p>;
 
   // 轮次分页（对齐公开页）：从全量比赛派生轮次 chips，一次只渲染一个轮；孤儿比赛仍走底部「其他比赛」
@@ -647,7 +653,7 @@ export default function MatchesTab({
       )}
 
       {roundChips.length > 0 && (
-        <div className="round-tabs">
+        <div className="round-tabs" ref={roundTabsRef}>
           {roundChips.map((c) => (
             <button
               key={c.key}

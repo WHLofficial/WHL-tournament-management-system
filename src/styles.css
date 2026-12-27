@@ -75,10 +75,52 @@
     'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC', 'Source Han Sans SC', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, 'Courier New', monospace;
   --mono: var(--font-mono); /* 旧名（v5.8.0 及以前 41 处 var(--mono)）：等同 --font-mono */
+  /* 全站滚动条：透明轨道 + 墨绿半透明胶囊滑块（默认低对比，悬停/拖动加深） */
+  --scroll-thumb: rgba(10, 61, 36, 0.26);
+  --scroll-thumb-hover: rgba(10, 61, 36, 0.42);
+  --scroll-thumb-active: rgba(14, 122, 70, 0.55);
 }
 
 * {
   box-sizing: border-box;
+}
+
+/* ---- 全站统一滚动条（方案 A）：Chrome/Edge/Safari 用 webkit 自绘，Firefox 走下方专属 @supports ---- */
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:active {
+  background: var(--scroll-thumb-active);
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+/* 仅 Firefox 命中：不要让它进入 Chrome 规则，否则 Chrome 121+ 会忽略 ::-webkit-scrollbar 自绘 */
+@supports (-moz-appearance: none) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) transparent;
+  }
 }
 
 body {
@@ -816,8 +858,9 @@ button.btn.ghost:hover:not(:disabled) {
   display: flex;
   gap: 6px;
   overflow-x: auto;
+  /* 只做横向滚动：避免溢出的 1-2px 阴影/内边距触发竖向滚动条 */
+  overflow-y: hidden;
   padding: 4px 2px 8px;
-  scrollbar-width: thin;
 }
 .rt-chip {
   flex: 0 0 auto;
@@ -3498,6 +3541,8 @@ button.add-stage {
 /* 赛事页 tab 条与轮次 chip 条同款横滚；触摸目标统一加高到 ≥36px */
 .tabs {
   overflow-x: auto;
+  /* .tab 的 -2px 下边线会溢出 2px，不锁 overflow-y 时自定义滚动条会在页签右侧画一根竖条 */
+  overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
 }
 @media (max-width: 640px) {
@@ -4874,7 +4919,6 @@ button.add-stage {
     border-bottom: 2px solid var(--border);
     background: var(--chalk);
     overflow-x: auto;
-    scrollbar-width: thin;
   }
   /* 手机上徽标排到最前：层条要横滚，排在右端会被推出视口看不见 */
   .tac-zone-mode {

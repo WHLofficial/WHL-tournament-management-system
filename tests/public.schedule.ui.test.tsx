@@ -885,4 +885,69 @@ describe("公开赛程页整页", () => {
     });
     expect(box!.open).toBe(true);
   });
+
+  it("默认轮选中后把轮次条横向滚到当前轮居中", async () => {
+    mockApi({
+      "/api/public/tournaments/1/matches/rounds": {
+        stages: [
+          {
+            stageId: 9,
+            name: "复赛",
+            kind: "elim",
+            sortOrder: 2,
+            rounds: Array.from({ length: 8 }, (_, i) => ({
+              round: i + 1,
+              count: 1,
+              live: 0,
+              finished: 0,
+              pending: 1,
+            })),
+          },
+        ],
+      },
+      "/api/public/tournaments/1/matches?stageId=9&round=1": { matches: [] },
+    });
+    const mkRect = (left: number, width: number): DOMRect =>
+      ({
+        left,
+        width,
+        right: left + width,
+        top: 0,
+        bottom: 40,
+        height: 40,
+        x: left,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const clientSpy = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains("round-tabs") ? 300 : 0;
+      });
+    const scrollSpy = vi
+      .spyOn(HTMLElement.prototype, "scrollWidth", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains("round-tabs") ? 1200 : 0;
+      });
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("round-tabs")) return mkRect(0, 300);
+        if (this.classList.contains("rt-active")) return mkRect(900, 100);
+        return mkRect(0, 0);
+      });
+    try {
+      mountPage();
+      await flush();
+      const tabs = host!.querySelector<HTMLElement>(".round-tabs");
+      expect(tabs).not.toBeNull();
+      expect(tabs!.querySelector(".rt-chip.rt-active")).not.toBeNull();
+      // active 中心 950 - 半宽 150 = 800，落在 [0, 900] 内
+      expect(tabs!.scrollLeft).toBe(800);
+    } finally {
+      clientSpy.mockRestore();
+      scrollSpy.mockRestore();
+      rectSpy.mockRestore();
+    }
+  });
 });
