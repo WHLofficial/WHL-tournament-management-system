@@ -1466,7 +1466,7 @@ button.add-stage {
 }
 .evt-info {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   background: var(--card);
   padding: 2px 6px;
@@ -1529,6 +1529,8 @@ button.add-stage {
   font-family: var(--mono);
   font-size: 12px;
   color: var(--muted);
+  /* 与图标/球员首行同为 18px 高：有助攻时信息块顶部对齐，分钟不会相对首行上移 */
+  line-height: 18px;
 }
 .evt-who {
   font-weight: 500;
@@ -1551,12 +1553,14 @@ button.add-stage {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 18px;
 }
 .evt-home .evt-main {
   flex-direction: row-reverse;
 }
 .evt-name {
   font-weight: 500;
+  line-height: 18px;
 }
 .evt-tag {
   margin-left: 6px;
@@ -3570,11 +3574,19 @@ button.add-stage {
     min-width: 54px;
   }
   .evt-info {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 3px 4px;
     padding: 2px 4px;
     font-size: 12px;
     max-width: 100%;
+  }
+  /* 窄屏不再让 .evt-who 整体折到下一行：图标/分钟必须和球员首行同一行，名字自身可换行 */
+  .evt-who {
+    min-width: 0;
+  }
+  .evt-assist {
+    padding-left: 0;
+    padding-right: 0;
   }
   /* 现场报分：比分/事件表单纵排（grid），比分框保留并排窄框好按；select 靠 grid 拉伸自然全宽 */
   .match-panel .inline-form {
