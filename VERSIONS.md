@@ -83,7 +83,9 @@
 
 | 94 | v5.25.3 | 主页面 tab URL 同步：公开赛事/管理赛事/伤停管理/赛前页统一以 `?tab=` 为真源；默认 tab 也写 URL，点击 push、补齐 replace，保留其他查询参数；管理页离开 kickoff 删除 `segment`/`tname`；嵌套分段不纳入。按 URL 收敛 `PUB_TAB_KEYS`/`TAB_LABELS` 与激活 tab 重复 push。测试 176 文件通过（1 跳过）/ **2265 通过（7 跳过）**；typecheck/build 通过；无迁移；CDP dev 实测公开赛/赛前/管理/伤停四页默认、点击、后退、深链。 | patch：URL 可分享/可刷新，无 API/表结构变更 |
 
-**当前版本：v5.25.3**
+| 95 | v5.26.0 | 赛季排期工作台重做 + 排期引擎优化 + 告警可读化 + 防线中文刻度 + 伤停抽屉滚动：①排期引擎 `scheduleSeason` 均匀用满窗口可用日、按档位占用分散开球、三套候选改用 late/random/early 策略并加入同时开球对数/同日配对/晚场数目标；`auditSeason` 标记历史遗留 `legacy`（牵涉场次均已非 pending）不计指标、不阻塞 commit/publish；②告警可读化：`auditSeason` 附加 matchLabel/relatedMatchLabel/teamName/segmentLabel/relatedSegmentLabel，排期 UI 用队名与对阵展示；③排期 UI 重做：`/admin/seasons/:id/schedule` 工作台（31 周尺、区间/赛事筛选、赛历周行 + 宽屏总览、段抽屉、应用内确认/理由弹层、三候选弹窗、未挂段与历史遗留告警明细、行内改期合法档位与无池手输、pin/explain/规则/版本/编辑赛历）；旧 KickoffTab 改为重定向薄壳；GET /schedule 响应新增可选 `matches`；④防线四档刻度与导入提示补中文名；⑤伤停抽屉 `.injury-drawer-body > * { flex-shrink: 0 }` + `overscroll-behavior: contain` 修复长列表被压扁不可滚。测试 179 文件通过（1 跳过）/ **2273 通过（7 跳过）**；typecheck/build 通过；无迁移（插件次级决赛阶段映射在插件仓另行发布，不占本仓版本）。 | minor：新增排期工作台/段抽屉与历史遗留放行等用户可见能力，无破坏性公开 API/表结构变更 |
+
+**当前版本：v5.26.0**
 
 
 ## 落地位置
