@@ -29,6 +29,8 @@ import {
   fetchLiveScores,
   fetchPublicEvents,
   listPublicMatches,
+  isPublicMatchQueryInMeta,
+  type PublicMatchMeta,
 } from "../lib/public-matches";
 import { listStageEntries } from "../lib/stageEntry";
 import { shanghaiDateOf } from "../lib/time";
@@ -37,7 +39,14 @@ import { FORMS } from "../../shared/tactics";
 import type { StoredLineupSlot } from "../../shared/types";
 import { isKnockoutKind, type StageKind } from "../../shared/types";
 import { pubCache } from "../lib/cache";
-import { readReadModel, readModelMiss, readModelResponse } from "../lib/read-model";
+import {
+  matchesMetaKey,
+  matchesModelKey,
+  readReadModel,
+  readReadModelByKey,
+  readModelMiss,
+  readModelResponse,
+} from "../lib/read-model";
 import { BYE_NOTE } from "../../shared/matchNotes";
 
 // 公开页接口：无登录墙，游客可看。draft（草稿）赛事不对外——列表不含、详情按 404 处理。
@@ -183,7 +192,7 @@ app.get("/tournaments/:id", pubCache(300), async (c) => {
   });
 });
 
-app.get("/tournaments/:id/matches", pubCache(60), async (c) => {
+app.get("/tournaments/:id/matches", async (c) => {
   const tid = Number(c.req.param("id"));
   const pub = await c.env.DB.prepare(
     "SELECT COUNT(*) AS n FROM tournament WHERE id = ? AND status != 'draft'"
@@ -195,7 +204,33 @@ app.get("/tournaments/:id/matches", pubCache(60), async (c) => {
   // 按需过滤：?stageId=X 单阶段，&round=N 单轮；无参 = 全量（兼容旧调用）
   const qStage = Number(c.req.query("stageId")) || null;
   const qRound = Number(c.req.query("round")) || null;
-  return c.json(await listPublicMatches(c.env.DB, tid, { stageId: qStage, round: qRound }));
+  const filter = { stageId: qStage, round: qRound };
+
+  // 无 COMPUTE（测试/本地）：回退现算
+  if (!c.env.COMPUTE) {
+    return c.json(await listPublicMatches(c.env.DB, tid, filter), 200, {
+      "cache-control": "no-store",
+    });
+  }
+
+  // 读模型：DO 预物化每个过滤组合的完整响应体到 D1，命中只做一次精确键读。
+  // 未命中先看 meta：查询的 stage/round 不在当前赛程里说明本就没有场次（回空列表）；
+  // 否则（含 meta 缺失/损坏）只入队后台重建并 503，请求路径不调 DO、不现算。
+  const body = await readReadModelByKey(c.env.DB, "matches", matchesModelKey(tid, qStage, qRound));
+  if (body !== null) return readModelResponse(c, body);
+
+  const metaRaw = await readReadModelByKey(c.env.DB, "matches", matchesMetaKey(tid));
+  if (metaRaw !== null) {
+    try {
+      const meta = JSON.parse(metaRaw) as PublicMatchMeta;
+      if (!isPublicMatchQueryInMeta(meta, filter)) {
+        return c.json({ matches: [] }, 200, { "cache-control": "no-store" });
+      }
+    } catch {
+      // meta 损坏按缺失处理：落到 miss 触发整赛事重建
+    }
+  }
+  return readModelMiss(c, `rebuild=matches&tid=${tid}`);
 });
 
 // 轮次元信息：公开页跨阶段统一轮次条的分页依据（必须注册在 /matches/:mid 之前，否则被 :mid 吞掉）
