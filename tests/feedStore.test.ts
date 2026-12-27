@@ -115,6 +115,50 @@ it("deleteFeedTournamentSegmentsExcept 保留指定赛事段与 weekly；空数�
   expect(idsOf(sqlite, "weekly")).toEqual(["weekly:2026-02-23"]);
 });
 
+it("deleteFeedTournamentSegmentsExcept 跨 30 分块边界不误删保留赛事（40 段）", async () => {
+  const { sqlite, db } = fresh();
+  for (let tid = 1; tid <= 40; tid++) {
+    await replaceFeedSegment(db, `tournament:${tid}`, [item(`match:${tid}`)]);
+  }
+  await replaceWeeklySegment(
+    db,
+    item("weekly:2026-02-23", "2026-02-23T00:00:00.000Z", { kind: "weekly" }),
+  );
+
+  // 全部保留：一条都不删（旧的分块 NOT IN 实现会在这里删光所有赛事段）
+  await deleteFeedTournamentSegmentsExcept(
+    db,
+    Array.from({ length: 40 }, (_, i) => i + 1),
+  );
+  expect(
+    sqlAll(sqlite, "SELECT DISTINCT segment FROM feed_item WHERE segment LIKE 'tournament:%'"),
+  ).toHaveLength(40);
+  expect(idsOf(sqlite, "tournament:40")).toEqual(["match:40"]);
+
+  // 保留 1..35：只删 36..40，weekly 不动
+  await deleteFeedTournamentSegmentsExcept(
+    db,
+    Array.from({ length: 35 }, (_, i) => i + 1),
+  );
+  expect(
+    sqlAll<{ segment: string }>(
+      sqlite,
+      "SELECT DISTINCT segment FROM feed_item WHERE segment LIKE 'tournament:%'",
+    )
+      .map((r) => Number(r.segment.slice("tournament:".length)))
+      .sort((a, b) => a - b),
+  ).toEqual(Array.from({ length: 35 }, (_, i) => i + 1));
+  expect(idsOf(sqlite, "tournament:36")).toEqual([]);
+  expect(idsOf(sqlite, "weekly")).toEqual(["weekly:2026-02-23"]);
+
+  // 空数组：删光所有 tournament 段，weekly 仍保留
+  await deleteFeedTournamentSegmentsExcept(db, []);
+  expect(
+    sqlAll(sqlite, "SELECT id FROM feed_item WHERE segment LIKE 'tournament:%'"),
+  ).toEqual([]);
+  expect(idsOf(sqlite, "weekly")).toEqual(["weekly:2026-02-23"]);
+});
+
 it("listTopFeedItems 按 at DESC, id ASC 取前 3（输入 60 条也只返回 3）", async () => {
   const { db } = fresh();
   const items = Array.from({ length: 60 }, (_, i) =>
