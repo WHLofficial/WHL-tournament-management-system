@@ -121,6 +121,19 @@ describe("公开端首页聚合 /api/public/home", () => {
     expect(body.feed.length).toBeLessThanOrEqual(1);
   });
 
+  it("feed=0 跳过 feed/reactions：其余三段照常返回，feed/reactions 为空、缓存 300 秒", async () => {
+    const { env } = freshEnv();
+    const res = await pub(env, "/api/public/home?feed=0&limit=16");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+    const body = (await res.json()) as Home;
+    expect(body.tournaments.map((t) => t.id)).toEqual([7]);
+    expect(body.upcoming.map((u) => u.matchId)).toEqual([801]);
+    expect(body.announcement).toMatchObject({ id: 2, title: "新公告" });
+    expect(body.feed).toEqual([]);
+    expect(body.reactions).toEqual({});
+  });
+
   it("库里什么都没有时也不炸：空数组 / null / 空对象", async () => {
     const sqlite = new DatabaseSync(":memory:");
     applyMigrations(sqlite);

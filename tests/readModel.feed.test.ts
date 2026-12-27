@@ -36,7 +36,7 @@ const item = (i: number): FeedItemDTO => ({
 
 const allItems = Array.from({ length: 60 }, (_, i) => item(i));
 
-// /feed 与 /home 仍挂 pubCache(300)：match 恒 miss，把边缘缓存桩成空壳，
+// /feed 挂 pubCache(10)、/home 挂 pubCache(300)：match 恒 miss，把边缘缓存桩成空壳，
 // 断言看的仍是真实 D1 路径；put 吃掉 clone，避免测试环境报 caches 未定义。
 (globalThis as unknown as { caches: unknown }).caches = {
   default: { match: async () => undefined, put: async () => {} },
@@ -180,7 +180,7 @@ describe("/api/public/feed 改读 D1 读模型", () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get("x-read-model")).toBe("d1");
-    expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=10");
     const body = (await res.json()) as { items: FeedItemDTO[] };
     expect(body.items.map((i) => i.id)).toEqual(["match:900000", "match:900001", "match:900002"]);
     expect(buildFeed).not.toHaveBeenCalled();
