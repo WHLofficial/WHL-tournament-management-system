@@ -1262,6 +1262,7 @@ app.patch(
     if (markStage === null) {
       // 没有可重算的积分阶段（affected 空，或本赛事没有积分阶段）：照旧只落扣分写入
       await c.env.DB.batch(stmts);
+      await enqueueFeedRebuild(c.env, id);
       return c.json({ ok: true });
     }
     await runStageRebuildGuard(
@@ -1269,6 +1270,7 @@ app.patch(
       { stageId: markStage, tournamentId: id, source: "deduction" },
       stmts
     );
+    await enqueueFeedRebuild(c.env, id);
     return c.json({ ok: true });
   }
 );

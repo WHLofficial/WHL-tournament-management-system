@@ -649,6 +649,42 @@ describe("feed triggers: tournaments", () => {
     expect(feedPayloads(sqlite)).toEqual(["rebuild=feed&tid=8"]);
     expect(compute.idFromName).not.toHaveBeenCalled();
   });
+
+  it("扣分写入 / 清空 / 无阶段重算路径均入队 feed；非法请求不入队", async () => {
+    const { sqlite, env } = tournamentFixture();
+    sqlite.prepare("UPDATE user SET role = 'superadmin' WHERE id = 1").run();
+    const compute = stubCompute(env);
+
+    const set = await patch(env, "/api/admin/tournaments/8/entries/600/deduction", {
+      items: [{ points: 3, stageId: 80 }],
+    });
+    expect(set.status).toBe(200);
+    expect(feedPayloads(sqlite)).toEqual(["rebuild=feed&tid=8"]);
+    clearJobs(sqlite);
+
+    // 清空已有扣分：旧记录参与的阶段仍要重算
+    const cleared = await patch(env, "/api/admin/tournaments/8/entries/600/deduction", {
+      items: [],
+    });
+    expect(cleared.status).toBe(200);
+    expect(feedPayloads(sqlite)).toEqual(["rebuild=feed&tid=8"]);
+    clearJobs(sqlite);
+
+    // 本来就没有扣分且没有可重算阶段（markStage === null 的早期 batch 路径）
+    const noopClear = await patch(env, "/api/admin/tournaments/8/entries/601/deduction", {
+      items: [],
+    });
+    expect(noopClear.status).toBe(200);
+    expect(feedPayloads(sqlite)).toEqual(["rebuild=feed&tid=8"]);
+    clearJobs(sqlite);
+
+    const invalid = await patch(env, "/api/admin/tournaments/8/entries/600/deduction", {
+      points: 2,
+    });
+    expect(invalid.status).toBe(400);
+    expect(feedPayloads(sqlite)).toEqual([]);
+    expect(compute.idFromName).not.toHaveBeenCalled();
+  });
 });
 
 function feedSegmentFixture() {
@@ -806,6 +842,33 @@ describe("feed triggers: schedule", () => {
     });
     expect(res.status).toBe(200);
     expect(feedPayloads(sqlite)).toEqual(["rebuild=feed&tid=8"]);
+    expect(compute.idFromName).not.toHaveBeenCalled();
+  });
+
+  it("带入积分设置与清空均入队 feed 重建；非法请求不入队", async () => {
+    const { sqlite, env } = scheduleFixture();
+    sqlite
+      .prepare(
+        "INSERT INTO stage (id, tournament_id, kind, sort_order, name) VALUES (79, 8, 'round_robin', 0, '上游循环赛')"
+      )
+      .run();
+    const compute = stubCompute(env);
+
+    const set = await put(env, "/api/admin/tournaments/8/stages/80/carry", {
+      carry: { fromStage: 79, mode: "points", multiplier: 1 },
+    });
+    expect(set.status).toBe(200);
+    expect(feedPayloads(sqlite)).toEqual(["rebuild=feed&tid=8"]);
+    clearJobs(sqlite);
+
+    const clear = await put(env, "/api/admin/tournaments/8/stages/80/carry", { carry: null });
+    expect(clear.status).toBe(200);
+    expect(feedPayloads(sqlite)).toEqual(["rebuild=feed&tid=8"]);
+    clearJobs(sqlite);
+
+    const invalid = await put(env, "/api/admin/tournaments/8/stages/80/carry", {});
+    expect(invalid.status).toBe(400);
+    expect(feedPayloads(sqlite)).toEqual([]);
     expect(compute.idFromName).not.toHaveBeenCalled();
   });
 

@@ -555,6 +555,7 @@ app.put("/:id/stages/:stageId/carry", async (c) => {
         stageId
       ),
     ]);
+    await enqueueFeedRebuild(c.env, tid);
     return c.json({ ok: true, carry: null });
   }
 
@@ -613,6 +614,7 @@ app.put("/:id/stages/:stageId/carry", async (c) => {
       stageId
     ),
   ]);
+  await enqueueFeedRebuild(c.env, tid);
   return c.json({ ok: true, carry });
 });
 

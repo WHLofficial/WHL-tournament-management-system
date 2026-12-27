@@ -10,11 +10,13 @@ describe("publicTournamentUrls", () => {
     expect(urls).toContain("https://tour.test/api/public/tournaments/1/matches/42");
     expect(urls).toContain("https://tour.test/api/public/tournaments/1/round/7/3");
     expect(urls).toContain("https://tour.test/api/public/matches/42/report");
-    expect(urls).toHaveLength(20);
+    expect(urls).toContain("https://tour.test/api/public/home?limit=16");
+    expect(urls).toContain("https://tour.test/api/public/home?feed=0&limit=16");
+    expect(urls).toHaveLength(21);
   });
 
   it("缺 stage/round 时省略轮次综述", () => {
-    expect(publicTournamentUrls("https://tour.test", 1, 42)).toHaveLength(19);
+    expect(publicTournamentUrls("https://tour.test", 1, 42)).toHaveLength(20);
   });
 });
 
