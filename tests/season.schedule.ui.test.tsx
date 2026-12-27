@@ -464,11 +464,10 @@ describe("赛季排期页 · 赛历视图（默认工作台）", () => {
     const note = host!.querySelector(".cal-mobile-note");
     expect(note).toBeTruthy();
     expect(note!.textContent).toBe("移动端仅查看，编辑请用桌面端");
-    // 点开详情：说明不是写操作入口，详情表保持 场次/主队/客队/开球档位/状态 五列，无球场列
+    // 点开详情：说明不是写操作入口，详情表保持 主队/客队/开球档位/状态 四列，无内部编号列
     await click(calBlock(2, "2 / 4")); // 211 无已排时刻 → 空表提示
     const head = host!.querySelector(".cal-match-table thead")!;
     expect([...head.querySelectorAll("th")].map((th) => th.textContent)).toEqual([
-      "场次",
       "主队",
       "客队",
       "开球档位",
@@ -528,33 +527,33 @@ describe("赛季排期页 · 赛历视图（默认工作台）", () => {
     expect(calBlock(11, "6 / 7").querySelector(":scope > .cal-head")?.textContent).toBe("5");
   });
 
-  it("详情栏场次表：表头 场次/主队/客队/开球档位/状态，行内出队名", async () => {
+  it("详情栏场次表：表头 主队/客队/开球档位/状态，行内出队名（不展示内部编号）", async () => {
     mountPage();
     await flush();
     await flush();
     await click(calBlock(1, "6 / 8"));
     const table = host!.querySelector(".cal-match-table")!;
     expect([...table.querySelectorAll("thead th")].map((th) => th.textContent)).toEqual([
-      "场次",
       "主队",
       "客队",
       "开球档位",
       "状态",
     ]);
     const row = table.querySelector("tbody tr")!;
-    expect(row.textContent).toContain("#101");
+    expect(row.getAttribute("data-match-id")).toBe("101");
+    expect(row.textContent).not.toContain("#101");
     expect(row.textContent).toContain("红一");
     expect(row.textContent).toContain("蓝二");
     expect(row.textContent).toContain("第 1 周 · 周六 17:30");
   });
 
-  it("详情栏空表：colSpan 为 5（列数对齐主客队补列）", async () => {
+  it("详情栏空表：colSpan 为 4（列数对齐主客队补列）", async () => {
     mountPage();
     await flush();
     await flush();
     await click(calBlock(2, "2 / 4")); // 211 无已排时刻 → 空表提示
     const tip = host!.querySelector(".cal-match-table tbody td")!;
-    expect(tip.getAttribute("colSpan")).toBe("5");
+    expect(tip.getAttribute("colSpan")).toBe("4");
   });
 
   it("空队名兜底：placements 的 homeTeamName/awayTeamName 为 null 时补「主队」「客队」（旧后端 / entry 悬空口径，P0 回归）", async () => {
@@ -588,19 +587,15 @@ describe("赛季排期页 · 赛历视图（默认工作台）", () => {
     await flush();
     await flush();
     await click(calBlock(1, "6 / 8")); // 段 201：#101 有队名，#102 队名缺失
-    const row = [...host!.querySelectorAll(".cal-match-table tbody tr")].find((tr) =>
-      tr.textContent?.includes("#102"),
-    )!;
+    const row = host!.querySelector('.cal-match-table tbody tr[data-match-id="102"]')!;
     expect(row).toBeTruthy();
     const cells = [...row.querySelectorAll("td")].map((td) => td.textContent);
-    expect(cells[1]).toBe("主队");
-    expect(cells[2]).toBe("客队");
+    expect(cells[0]).toBe("主队");
+    expect(cells[1]).toBe("客队");
     // 有队名的行不受兜底影响（同一张表两种口径并存）
-    const okRow = [...host!.querySelectorAll(".cal-match-table tbody tr")].find((tr) =>
-      tr.textContent?.includes("#101"),
-    )!;
-    expect(okRow.querySelectorAll("td")[1].textContent).toBe("红一");
-    expect(okRow.querySelectorAll("td")[2].textContent).toBe("蓝二");
+    const okRow = host!.querySelector('.cal-match-table tbody tr[data-match-id="101"]')!;
+    expect(okRow.querySelectorAll("td")[0].textContent).toBe("红一");
+    expect(okRow.querySelectorAll("td")[1].textContent).toBe("蓝二");
   });
 
   it("/admin/seasons 重定向：SeasonScheduleEntry 读当前赛季后 replace 到 /admin/seasons/:id/schedule（P0 回归）", async () => {
@@ -648,7 +643,8 @@ describe("赛季排期页 · 赛历视图（默认工作台）", () => {
     const ins = host!.querySelector(".cal-detail-row")!;
     const stats = [...ins.querySelectorAll(".cal-stat")].map((s) => s.textContent);
     expect(stats).toEqual(["4场次", "4已定", "0没排时间", "0要看的冲突"]);
-    expect(ins.querySelector("tbody tr")?.textContent).toContain("#101");
+    expect(ins.querySelector("tbody tr")?.getAttribute("data-match-id")).toBe("101");
+    expect(ins.querySelector("tbody tr")?.textContent).toContain("红一");
     expect(ins.querySelector("tbody tr")?.textContent).toContain("第 1 周 · 周六 17:30");
     expect(ins.querySelector(".cal-tag.ok")?.textContent).toBe("已定");
     expect(ins.querySelector(".cal-conflict-box")).toBeFalsy();
@@ -852,7 +848,8 @@ describe("赛季排期页 · 宽屏总览", () => {
     expect(ins.querySelector(".sb-ins-head h2")?.textContent).toBe("来自第 1 周 · 联赛第 1 轮");
     const stats = [...ins.querySelectorAll(".sb-ins-stat")].map((s) => s.textContent);
     expect(stats).toEqual(["4场次", "4已定", "0没排时间"]);
-    expect(ins.querySelector("tbody tr")?.textContent).toContain("#101");
+    expect(ins.querySelector("tbody tr")?.getAttribute("data-match-id")).toBe("101");
+    expect(ins.querySelector("tbody tr")?.textContent).toContain("红一");
     expect(ins.querySelector("tbody tr")?.textContent).toContain("第 1 周 · 周六 17:30");
 
     await click(host!.querySelector('[data-seg="211"]')!);
@@ -861,26 +858,26 @@ describe("赛季排期页 · 宽屏总览", () => {
     expect(box.textContent).toContain("队伍 1 间隔 40.0h < 48h");
   });
 
-  it("inspector 场次表：表头 场次/主队/客队/开球档位/状态，行内出队名（与赛历详情同口径）", async () => {
+  it("inspector 场次表：表头 主队/客队/开球档位/状态，行内出队名（与赛历详情同口径，不展示内部编号）", async () => {
     mountPage("/admin/seasons/1/schedule?view=board");
     await flush();
     await flush();
     await click(host!.querySelector('[data-seg="201"]')!);
     const table = host!.querySelector(".sb-inspector .sb-match-table")!;
     expect([...table.querySelectorAll("thead th")].map((th) => th.textContent)).toEqual([
-      "场次",
       "主队",
       "客队",
       "开球档位",
       "状态",
     ]);
     const row = table.querySelector("tbody tr")!;
-    expect(row.textContent).toContain("#101");
+    expect(row.getAttribute("data-match-id")).toBe("101");
+    expect(row.textContent).not.toContain("#101");
     expect(row.textContent).toContain("红一");
     expect(row.textContent).toContain("蓝二");
     expect(row.textContent).toContain("第 1 周 · 周六 17:30");
     await click(host!.querySelector('[data-seg="211"]')!);
-    expect((host!.querySelector(".sb-match-table tbody td") as HTMLElement).getAttribute("colSpan")).toBe("5");
+    expect((host!.querySelector(".sb-match-table tbody td") as HTMLElement).getAttribute("colSpan")).toBe("4");
   });
 
   it("键盘：方向键在矩阵内移动选中（左右 = 段序，上下 = 同周换 lane），Esc 清选中", async () => {

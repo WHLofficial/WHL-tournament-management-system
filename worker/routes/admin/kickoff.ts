@@ -406,7 +406,14 @@ async function seasonAuditState(
   const rules = await loadSeasonRules(db, seasonId);
   const placements = applySeasonOverrides(data, overrides);
   const violations = validateSeason(
-    { segments: data.segments, placements, pools: data.pools, season: data.season, matches: data.matches },
+    {
+      segments: data.segments,
+      placements,
+      pools: data.pools,
+      season: data.season,
+      matches: data.matches,
+      stageRoundWindows: data.stageRoundWindows,
+    },
     rules
   );
   return { data, placements, violations, baseRevision };
@@ -768,6 +775,7 @@ app.delete("/:id/windows/:wid/schedule", async (c) => {
       season: state.data.season,
       // 0039：无映射场次一并入册（只记录不 gate，清空路由本身不拦）。
       matches: state.data.matches,
+      stageRoundWindows: state.data.stageRoundWindows,
     },
     rules
   );

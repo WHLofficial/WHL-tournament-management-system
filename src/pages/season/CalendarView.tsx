@@ -9,7 +9,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import type { OverviewDto, SeasonViolationDto, SegmentDto, SegmentStatus } from "./data";
-import { segmentRoundDisplay, segmentStatus, tournamentRows } from "./data";
+import { segmentRoundDisplay, segmentStatus, tournamentRows, violationLine } from "./data";
 import { kickoffText, weekdayCn } from "../../lib/kickoff";
 
 // 赛季阶段区间：目前是设计稿常量（season-calendar.html:808-814）。
@@ -487,7 +487,6 @@ function CalendarDetail({
         <table className="cal-match-table">
           <thead>
             <tr>
-              <th>场次</th>
               <th>主队</th>
               <th>客队</th>
               <th>开球档位</th>
@@ -497,14 +496,13 @@ function CalendarDetail({
           <tbody>
             {placements.length === 0 ? (
               <tr>
-                <td colSpan={5} className="cal-status">
+                <td colSpan={4} className="cal-status">
                   这个轮次安排还没有已定的开球档位。
                 </td>
               </tr>
             ) : (
               placements.map((p) => (
-                <tr key={p.matchId}>
-                  <td className="cal-time">#{p.matchId}</td>
+                <tr key={p.matchId} data-match-id={p.matchId}>
                   {/* 队名缺失（旧后端 / entry 悬空）兜底「主队」「客队」，同 public.ts 口径 */}
                   <td>{p.homeTeamName ?? "主队"}</td>
                   <td>{p.awayTeamName ?? "客队"}</td>
@@ -523,10 +521,7 @@ function CalendarDetail({
           <div key={g.level} className={`cal-conflict ${g.level}`}>
             <h3>{g.title}</h3>
             {g.items.map((v, i) => (
-              <p key={`${v.matchId}-${i}`}>
-                {v.matchId > 0 ? `#${v.matchId} ` : ""}
-                {v.reason}
-              </p>
+              <p key={`${v.matchId}-${i}`}>{violationLine(v)}</p>
             ))}
           </div>
         ))}

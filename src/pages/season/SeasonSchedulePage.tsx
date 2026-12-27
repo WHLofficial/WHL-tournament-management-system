@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api } from "../../api";
 import {
+  placementMatchLabel,
   revisionStatusText,
   seasonNumberFromName,
   seasonSyncSummary,
@@ -493,6 +494,9 @@ export function SeasonSchedulePage() {
             <ExplainPanel
               key={explainTarget}
               matchId={explainTarget}
+              matchLabel={placementMatchLabel(
+                overview.placements.find((p) => p.matchId === explainTarget),
+              )}
               data={explainData}
               loading={explainLoading}
               error={explainError}
@@ -512,6 +516,7 @@ export function SeasonSchedulePage() {
             <PinDialog
               key={pinTarget.matchId}
               matchId={pinTarget.matchId}
+              matchLabel={placementMatchLabel(pinPlacement)}
               seg={pinSeg}
               placement={pinPlacement}
               busy={busy}

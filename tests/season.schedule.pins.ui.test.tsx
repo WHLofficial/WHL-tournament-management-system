@@ -281,10 +281,10 @@ function saveButton(): HTMLButtonElement {
   return found;
 }
 
-/** inspector 里某个场次的行（按 #matchId 定位） */
+/** inspector 里某个场次的行（按 data-match-id 定位，界面不再展示内部编号） */
 function rowOf(matchId: number): HTMLTableRowElement {
   const rows = [...host!.querySelectorAll<HTMLTableRowElement>(".sb-match-table tbody tr")];
-  const found = rows.find((r) => (r.textContent ?? "").includes(`#${matchId}`));
+  const found = rows.find((r) => r.getAttribute("data-match-id") === String(matchId));
   if (!found) throw new Error(`找不到 #${matchId} 的行：${rows.map((r) => r.textContent).join(" | ")}`);
   return found;
 }
@@ -372,7 +372,7 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
 
     const sheet = dialog()!;
     expect(sheet).not.toBeNull();
-    expect(sheet.textContent).toContain("钉住 #9001");
+    expect(sheet.textContent).toContain("钉住 红一 vs 蓝二");
 
     // 无池子：回落时间输入；改到周三后时间清空，避免沿用周二的旧值
     const daySelect = sheet.querySelector<HTMLSelectElement>('select[aria-label="钉子日期"]')!;

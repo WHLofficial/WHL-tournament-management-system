@@ -755,6 +755,58 @@ describe("赛季级排期 S2：整季体检规则", () => {
     ]);
   });
 
+  it("可读告警：有队名与窗口映射时，reason 用队名/对阵/段标签并带结构化标签", () => {
+    const segments = [
+      mkSeg({
+        id: 1,
+        tournamentName: "S9 | 次级联赛",
+        competition: "sub",
+        stream: "playoff",
+        round: 1,
+        week: 1,
+        dayStart: 6,
+        dayEnd: 7,
+      }),
+    ];
+    const pools = [mkPool({ segmentId: 1 })];
+    const matches = [
+      { id: 1, segmentId: 1, homeTeamId: 1, awayTeamId: 2, homeTeamName: "曼城", awayTeamName: "阿森纳" },
+      { id: 2, segmentId: 1, homeTeamId: 1, awayTeamId: 3, homeTeamName: "曼城", awayTeamName: "利物浦" },
+      { id: 3, segmentId: 1, homeTeamId: 4, awayTeamId: 5, homeTeamName: "红一", awayTeamName: "蓝二" },
+    ] as unknown as SeasonMatch[];
+    const placements = [
+      mkPlace({ matchId: 1, override: true, day: 6, time: "20:30", homeTeamId: 1, awayTeamId: 2 }),
+      mkPlace({ matchId: 2, override: true, day: 7, time: "18:00", homeTeamId: 1, awayTeamId: 3 }),
+      mkPlace({ matchId: 3, override: false, day: 5, time: "20:30", homeTeamId: 4, awayTeamId: 5 }),
+    ];
+    const stageRoundWindows = [
+      { stageId: 131, stageRound: 1, leg: 0, windowId: 1, displayRound: 15 },
+    ];
+    const { violations } = auditSeason(
+      { segments, placements, pools, matches, stageRoundWindows },
+      RULES
+    );
+    const gap = violations.find((v) => v.matchId === 2)!;
+    expect(gap).toMatchObject({
+      level: "hard",
+      relatedMatchId: 1,
+      teamId: 1,
+      teamName: "曼城",
+      matchLabel: "曼城 vs 利物浦",
+      relatedMatchLabel: "曼城 vs 阿森纳",
+      segmentLabel: "S9 | 次级联赛 · 决赛阶段第 15 轮",
+      relatedSegmentLabel: "S9 | 次级联赛 · 决赛阶段第 15 轮",
+    });
+    expect(gap.reason).toBe(
+      "曼城 与上一场间隔 21.5h < 48h（上一场：曼城 vs 阿森纳（S9 | 次级联赛 · 决赛阶段第 15 轮））"
+    );
+    const poolIssue = violations.find((v) => v.matchId === 3 && v.reason.includes("不在排期段"))!;
+    expect(poolIssue.segmentLabel).toBe("S9 | 次级联赛 · 决赛阶段第 15 轮");
+    expect(poolIssue.reason).toBe(
+      "S9 | 次级联赛 · 决赛阶段第 15 轮：第 5 天不在排期段 6–7"
+    );
+  });
+
   it("commit gate：有 hard 拒绝，soft / report 放行", () => {
     const hard: SeasonViolation = { matchId: 1, level: "hard", reason: "硬冲突" };
     const soft: SeasonViolation = { matchId: 2, level: "soft", reason: "软冲突" };

@@ -62,7 +62,38 @@ export type SeasonViolationDto = {
   relatedMatchId?: number;
   day?: number;
   time?: string;
+  /** 可读上下文（worker auditSeason 附加；旧响应缺这些键时前端回落 #id 文案） */
+  matchLabel?: string;
+  relatedMatchLabel?: string;
+  teamName?: string;
+  segmentLabel?: string;
+  relatedSegmentLabel?: string;
 };
+
+/** 违规主体：优先可读的场次对阵 / 排期段标签，旧响应缺标签时回落 #id / 池容量。 */
+export function violationSubject(v: SeasonViolationDto): string {
+  if (v.matchId > 0) return v.matchLabel ?? `#${v.matchId}`;
+  return v.segmentLabel ?? "池容量";
+}
+
+/** 单行违规文案：主体 + 原因；容量类原因已以段标签开头时不重复前缀。 */
+export function violationLine(v: SeasonViolationDto): string {
+  if (v.matchId === 0 && v.segmentLabel && v.reason.startsWith(v.segmentLabel)) return v.reason;
+  return `${violationSubject(v)} · ${v.reason}`;
+}
+
+/** 关联场次标签：优先 relatedMatchLabel，缺省回落 #id。 */
+export function relatedViolationLabel(v: SeasonViolationDto): string {
+  return v.relatedMatchLabel ?? (v.relatedMatchId != null ? `#${v.relatedMatchId}` : "");
+}
+
+/** 场次对阵标签：队名都缺失（旧响应 / 悬空 entry）时返回 undefined，调用方回落 #id。 */
+export function placementMatchLabel(
+  p: { homeTeamName?: string | null; awayTeamName?: string | null } | null | undefined,
+): string | undefined {
+  if (!p || (p.homeTeamName == null && p.awayTeamName == null)) return undefined;
+  return `${p.homeTeamName ?? "主队"} vs ${p.awayTeamName ?? "客队"}`;
+}
 
 export type RevisionDto = {
   id: number;

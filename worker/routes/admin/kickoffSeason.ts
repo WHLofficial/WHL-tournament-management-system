@@ -1371,6 +1371,7 @@ app.post("/:id/schedule/commit", async (c) => {
         season: data.season,
         // 0039：无映射场次是 hard，写库前再 gate 一次也要拦（部分提交由 scopedCommitViolations 圈范围）。
         matches: data.matches,
+        stageRoundWindows: data.stageRoundWindows,
       },
       rules
     );

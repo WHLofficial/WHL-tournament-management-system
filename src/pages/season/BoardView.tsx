@@ -24,6 +24,8 @@ import {
   segmentPoolTimes,
   segmentRoundDisplay,
   segmentStatus,
+  violationLine,
+  violationSubject,
 } from "./data";
 import { kickoffText, weekdayCn } from "../../lib/kickoff";
 import { dayRangeText, phaseOf, type CalLane } from "./CalendarView";
@@ -489,10 +491,7 @@ export function BoardView({
                     <div key={`${v.matchId}-${i}`} className={`sb-conflict-row ${v.level}`}>
                       <span className="week">{seg ? `第 ${seg.week} 周` : "未挂段"}</span>
                       <div>
-                        <div className="match">
-                          {v.matchId > 0 ? `#${v.matchId}` : "池容量"}
-                          <span className="why"> · {v.reason}</span>
-                        </div>
+                        <div className="match">{violationLine(v)}</div>
                       </div>
                       <div className="fix">
                         {canFix && seg && (
@@ -616,13 +615,7 @@ export function BoardInspector({
             </div>
             <div className={`sb-conflict-box ${conflictClass}`}>
               {hard.length > 0 ? (
-                hard.map((v, i) => (
-                  <p key={`${v.matchId}-${i}`}>
-                    <strong>{v.matchId > 0 ? `#${v.matchId}` : "池容量"}</strong>
-                    <br />
-                    <span className="why">{v.reason}</span>
-                  </p>
-                ))
+                hard.map((v, i) => <p key={`${v.matchId}-${i}`}>{violationLine(v)}</p>)
               ) : (
                 <p>
                   <span className="why">这些不挡保存；保存前看一眼各队间隔就行。</span>
@@ -655,7 +648,6 @@ export function BoardInspector({
           <table className="sb-match-table">
             <thead>
               <tr>
-                <th>场次</th>
                 <th>主队</th>
                 <th>客队</th>
                 <th>开球档位</th>
@@ -665,14 +657,13 @@ export function BoardInspector({
             <tbody>
               {placements.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="sb-muted">
+                  <td colSpan={4} className="sb-muted">
                     这个轮次安排还没有已定的开球档位。
                   </td>
                 </tr>
               ) : (
                 placements.map((p) => (
-                  <tr key={p.matchId}>
-                    <td className="time">#{p.matchId}</td>
+                  <tr key={p.matchId} data-match-id={p.matchId}>
                     {/* 队名缺失（旧后端 / entry 悬空）兜底「主队」「客队」，与赛历详情同口径 */}
                     <td>{p.homeTeamName ?? "主队"}</td>
                     <td>{p.awayTeamName ?? "客队"}</td>
@@ -762,6 +753,7 @@ function pinDefaultTime(seg: SegmentDto, day: number, placement: Placement | nul
 
 export function PinDialog({
   matchId,
+  matchLabel,
   seg,
   placement,
   busy,
@@ -770,6 +762,8 @@ export function PinDialog({
   onClose,
 }: {
   matchId: number;
+  /** 可读对阵标签（宿主从 placement 取）；缺省回落 #id */
+  matchLabel?: string;
   seg: SegmentDto;
   /** 当前落点：已排的场次默认钉当前 slot；null 时取窗口第一天 */
   placement: Placement | null;
@@ -779,6 +773,7 @@ export function PinDialog({
   onConfirm: (input: { day: number; time: string; note: string | null }) => void;
   onClose: () => void;
 }) {
+  const subject = matchLabel ?? `#${matchId}`;
   const days = useMemo(() => {
     const list: number[] = [];
     for (let day = seg.dayStart; day <= seg.dayEnd; day++) list.push(day);
@@ -813,11 +808,11 @@ export function PinDialog({
         className="season-sheet pin-sheet"
         role="dialog"
         aria-modal="true"
-        aria-label={`钉住 #${matchId}`}
+        aria-label={`钉住 ${subject}`}
       >
         <div className="season-sheet-head">
           <div>
-            <h2>钉住 #{matchId}</h2>
+            <h2>钉住 {subject}</h2>
             <p>
               钉子只把场次固定到该段的一天一档；窗口归属仍由赛历决定，已开打 / 已公布的场次不能钉。
             </p>
@@ -920,11 +915,14 @@ const EXPLAIN_LEVEL_TEXT: Record<SeasonViolationDto["level"], string> = {
  */
 export function ExplainPanel({
   matchId,
+  matchLabel,
   data,
   loading,
   error,
   onClose,
 }: {
+  /** 可读对阵标签（宿主从 placement 取）；缺省回落 #id */
+  matchLabel?: string;
   matchId: number;
   data: SeasonExplainDto | null;
   loading: boolean;
@@ -955,11 +953,11 @@ export function ExplainPanel({
         className="season-sheet explain-sheet"
         role="dialog"
         aria-modal="true"
-        aria-label={`解释 #${matchId}`}
+        aria-label={`解释 ${matchLabel ?? `#${matchId}`}`}
       >
         <div className="season-sheet-head">
           <div>
-            <h2>解释 #{matchId}</h2>
+            <h2>解释 {matchLabel ?? `#${matchId}`}</h2>
             <p>按当前落位重排这一场，只看会撞什么、同段别处怎么样；不会改排期。</p>
           </div>
           <button type="button" className="season-close" aria-label="关闭" onClick={onClose}>
@@ -989,8 +987,8 @@ export function ExplainPanel({
                           {EXPLAIN_LEVEL_TEXT[v.level]}
                           {v.matchId > 0
                             ? v.matchId === matchId
-                              ? ` · #${v.matchId}`
-                              : ` · 与 #${v.matchId}`
+                              ? ` · ${matchLabel ?? `#${v.matchId}`}`
+                              : ` · 与 ${violationSubject(v)}`
                             : " · 池容量"}
                         </strong>
                         <br />
