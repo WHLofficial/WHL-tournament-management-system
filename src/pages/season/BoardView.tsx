@@ -766,6 +766,7 @@ export function PinDialog({
   placement,
   busy,
   error,
+  defaultNote,
   onConfirm,
   onClose,
 }: {
@@ -776,6 +777,8 @@ export function PinDialog({
   busy: boolean;
   /** 写失败的服务端文案（弹层保持打开，R57） */
   error: string | null;
+  /** 已有钉子的备注，编辑时默认回填，未改动则保留 */
+  defaultNote?: string | null;
   onConfirm: (input: { day: number; time: string; note: string | null }) => void;
   onClose: () => void;
 }) {
@@ -789,7 +792,7 @@ export function PinDialog({
   const initialTime = pinDefaultTime(seg, initialDay, placement);
   const [day, setDay] = useState(initialDay);
   const [time, setTime] = useState(initialTime);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState(defaultNote ?? "");
   // 池子为 undefined/null（旧响应）时用时间输入；有池子但当天无档位时下拉只有占位项，保存置灰
   const poolKnown = seg.pool != null;
   const times = segmentPoolTimes(seg, day);

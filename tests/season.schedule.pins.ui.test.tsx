@@ -282,9 +282,9 @@ function saveButton(): HTMLButtonElement {
 }
 
 /** inspector 里某个场次的行（按 #matchId 定位） */
-function rowOf(matchId: number): HTMLTableRowElement {
-  const rows = [...host!.querySelectorAll<HTMLTableRowElement>(".sb-match-table tbody tr")];
-  const found = rows.find((r) => (r.textContent ?? "").includes(`#${matchId}`));
+function rowOf(matchId: number): HTMLElement {
+  const rows = [...host!.querySelectorAll<HTMLElement>(".match-row[data-match-id]")];
+  const found = rows.find((r) => r.dataset.matchId === String(matchId));
   if (!found) throw new Error(`找不到 #${matchId} 的行：${rows.map((r) => r.textContent).join(" | ")}`);
   return found;
 }
@@ -479,7 +479,7 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     pinNote = "踩场确认";
     await mountPage();
     await click(host!.querySelector('[data-seg="201"]')!);
-    const badge = rowOf(9001).querySelector(".sb-tag.pin")!;
+    const badge = rowOf(9001).querySelector(".tag.pin")!;
     expect(badge.getAttribute("title")).toBe("第 1 周 · 周二 18:00 · 备注：踩场确认");
     // 非锁定段的「取消钉住」也带同一份 title（备注在 focusable 按钮上也可见）
     expect(rowButton(9001, "取消钉住").getAttribute("title")).toBe("第 1 周 · 周二 18:00 · 备注：踩场确认");
@@ -565,12 +565,12 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     await click(host!.querySelector('[data-seg="215"]')!);
 
     const row = rowOf(9007);
-    const badge = [...row.querySelectorAll(".sb-tag")].find((b) => b.textContent === "钉子未生效")!;
+    const badge = [...row.querySelectorAll(".tag")].find((b) => b.textContent === "钉子未生效")!;
     expect(badge).toBeTruthy();
     // 改期行的钉子不参与求解：用中性徽标 + 解释 title，不能伪装成已钉住
     expect(badge.className).not.toContain("pin");
     expect(badge.getAttribute("title")).toBe("该场次已越窗改期，钉子不参与求解");
-    expect(row.querySelector(".sb-tag.pin")).toBeNull();
+    expect(row.querySelector(".tag.pin")).toBeNull();
     expect(row.textContent).not.toContain("已钉住");
     expect(rowButton(9007, "取消钉住").disabled).toBe(false);
   });
@@ -593,14 +593,14 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     await click([...dialog()!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "保存钉子")!);
 
     expect(dialog()!.textContent).toContain("钉子冲突：第 2 天 18:00 档超出容量 2/1");
-    expect(host!.querySelector(".season-toast")?.textContent).toContain("钉子冲突：第 2 天 18:00 档超出容量 2/1");
+    expect(host!.querySelector(".toast")?.textContent).toContain("钉子冲突：第 2 天 18:00 档超出容量 2/1");
   });
 
   it("候选排法备注：「已钉 N 场」只出现在有钉子的候选上（缺键也当 0）", async () => {
     await mountPage();
-    await click(pageButton("看看三套排法"));
+    await click(pageButton("生成新排法"));
 
-    const cards = [...host!.querySelectorAll(".sb-proposal")];
+    const cards = [...host!.querySelectorAll(".cand")];
     expect(cards).toHaveLength(3);
     expect(cards[0].textContent).toContain("已钉 2 场");
     expect(cards[1].textContent).not.toContain("已钉");

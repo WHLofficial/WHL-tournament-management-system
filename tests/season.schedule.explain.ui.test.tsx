@@ -174,9 +174,11 @@ async function mountInspector(placements: OverviewDto["placements"]): Promise<vo
 const dialog = (): HTMLElement | null => host!.querySelector('[role="dialog"]');
 
 /** inspector 里某个场次的行（按 #matchId 定位） */
-function rowOf(matchId: number): HTMLTableRowElement {
-  const rows = [...host!.querySelectorAll<HTMLTableRowElement>(".sb-match-table tbody tr")];
-  const found = rows.find((r) => (r.textContent ?? "").includes(`#${matchId}`));
+function rowOf(matchId: number): HTMLElement {
+  const rows = [...host!.querySelectorAll<HTMLElement>(".match-row[data-match-id], .sb-match-table tbody tr")];
+  const found = rows.find(
+    (r) => r.dataset.matchId === String(matchId) || (r.textContent ?? "").includes(`#${matchId}`),
+  );
   if (!found) throw new Error(`找不到 #${matchId} 的行：${rows.map((r) => r.textContent).join(" | ")}`);
   return found;
 }

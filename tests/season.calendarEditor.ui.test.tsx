@@ -366,10 +366,15 @@ describe("赛季工作台与赛历编辑器", () => {
     expect(row(3).querySelector<HTMLButtonElement>(".cal-editor-delete")!.disabled).toBe(true);
     expect(row(3).querySelector<HTMLButtonElement>(".cal-editor-save")!.disabled).toBe(true);
 
-    // 普通行：删除先二次确认
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    // 普通行：删除先经应用内二次确认
     await click(row(1).querySelector<HTMLButtonElement>(".cal-editor-delete")!);
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    await flush();
+    const delModal = host!.querySelector<HTMLElement>(".modal.confirm");
+    expect(delModal).toBeTruthy();
+    expect(delModal!.textContent).toContain("窗口上的阶段映射会一并删除");
+    expect(calls.some((c) => c.path === "/api/admin/seasons/10/windows/1" && c.method === "DELETE")).toBe(false);
+    await click([...delModal!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "确认")!);
+    await flush();
     const del = calls.find((c) => c.path === "/api/admin/seasons/10/windows/1" && c.method === "DELETE");
     expect(del).toBeTruthy();
 
@@ -470,34 +475,53 @@ describe("赛季工作台与赛历编辑器", () => {
     window.dispatchEvent(unload);
     expect(unload.defaultPrevented).toBe(true);
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const cancelAppConfirm = async () => {
+      const modal = host!.querySelector<HTMLElement>(".modal.confirm");
+      expect(modal).toBeTruthy();
+      expect(modal!.textContent).toContain("赛历有未保存修改，确定离开？");
+      const cancel = [...modal!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "取消")!;
+      await click(cancel);
+      await flush();
+    };
 
-    // 规则：confirm false → 留在编辑器，不开规则抽屉
-    await click("规则");
-    expect(confirmSpy).toHaveBeenCalledWith("赛历有未保存修改，确定离开？");
+    // 规则：应用内确认取消 → 留在编辑器，不开规则抽屉
+    await click("规则与约束");
+    await flush();
+    await cancelAppConfirm();
     expect(host!.querySelector(".calendar-editor")).toBeTruthy();
     expect(host!.querySelector(".season-rule-drawer")).toBeFalsy();
 
-    // 切赛季：confirm false → 不导航
+    // 切赛季：应用内确认取消 → 不导航
     const seasonSelect = host!.querySelector<HTMLSelectElement>(".season-status-select")!;
     await selectValue(seasonSelect, "9");
-    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    await flush();
+    await cancelAppConfirm();
     expect(text()).toContain("S10 · 共 31 周");
 
-    // 遮罩：confirm false → 不关；true → 关
+    // 遮罩：应用内确认取消 → 不关；确认 → 关
     await click(host!.querySelector<HTMLElement>(".calendar-editor-backdrop")!);
+    await flush();
+    let closeModal = host!.querySelector<HTMLElement>(".modal.confirm");
+    expect(closeModal).toBeTruthy();
+    expect(closeModal!.textContent).toContain("有未保存的窗口改动，确定关闭？");
+    await click([...closeModal!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "取消")!);
+    await flush();
     expect(host!.querySelector(".calendar-editor")).toBeTruthy();
-    confirmSpy.mockReturnValue(true);
     await click(host!.querySelector<HTMLElement>(".calendar-editor-backdrop")!);
+    await flush();
+    closeModal = host!.querySelector<HTMLElement>(".modal.confirm");
+    expect(closeModal).toBeTruthy();
+    await click([...closeModal!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "确认")!);
+    await flush();
     expect(host!.querySelector(".calendar-editor")).toBeFalsy();
 
-    // 重新打开：改到 5 再改回 3（原值）→ 不脏，遮罩直接关且不弹 confirm
+    // 重新打开：改到 5 再改回 3（原值）→ 不脏，遮罩直接关且不弹确认
     await openEditor();
     await setInputEl(row(1).querySelector<HTMLInputElement>(".cal-editor-week")!, "5");
     await setInputEl(row(1).querySelector<HTMLInputElement>(".cal-editor-week")!, "3");
-    confirmSpy.mockClear();
     await click(host!.querySelector<HTMLElement>(".calendar-editor-backdrop")!);
-    expect(confirmSpy).not.toHaveBeenCalled();
+    await flush();
+    expect(host!.querySelector(".modal.confirm")).toBeFalsy();
     expect(host!.querySelector(".calendar-editor")).toBeFalsy();
   });
 

@@ -181,7 +181,7 @@ describe("赛季规则抽屉", () => {
   it("打开规则抽屉，试算后显示前后变化", async () => {
     await mountPage();
 
-    await click(button("规则"));
+    await click(button("规则与约束"));
     expect(host!.querySelector(".season-rule-drawer")).not.toBeNull();
     expect(host!.querySelectorAll(".season-rule-row")).toHaveLength(4);
 
@@ -208,7 +208,7 @@ describe("赛季规则抽屉", () => {
 
   it("清空数字输入不会写成 0", async () => {
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
 
     const globalMin = host!.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
     expect(globalMin!.value).toBe("48");
@@ -222,7 +222,7 @@ describe("赛季规则抽屉", () => {
   it("保存规则发出全量四行并刷新总览", async () => {
     await mountPage();
 
-    await click(button("规则"));
+    await click(button("规则与约束"));
     await click(button("保存规则"));
 
     const ruleCalls = apiCalls.filter((c) => c.path === "/api/admin/seasons/1/schedule/rules" && c.method === "PUT");
@@ -251,7 +251,7 @@ describe("赛季规则抽屉", () => {
       },
     ]);
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
 
     const globalMin = host!.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
     await typeNumber(globalMin!, "36");
@@ -278,7 +278,7 @@ describe("赛季规则抽屉", () => {
   it("试算结果按赛事范围分桶：all 是容量/未归类残差，三赛事桶相加等于 totals", async () => {
     installApiMock(undefined, impactFixture());
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
     await click(button("试算影响"));
 
     // totals 行不变：总数仍是 all + 各赛事桶的总和
@@ -316,7 +316,7 @@ describe("赛季规则抽屉", () => {
     } as unknown as RuleImpactDto;
     installApiMock(undefined, malformed);
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
     await click(button("试算影响"));
 
     const rows = [...host!.querySelectorAll(".season-rule-impact-table tbody tr")];
@@ -341,7 +341,7 @@ describe("赛季规则抽屉", () => {
     } as unknown as RuleImpactDto;
     installApiMock(undefined, malformed);
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
     await click(button("试算影响"));
 
     const rows = [...host!.querySelectorAll(".season-rule-impact-table tbody tr")];
@@ -369,7 +369,7 @@ describe("赛季规则抽屉", () => {
       },
     ]);
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
 
     const fieldsets = [...host!.querySelectorAll(".season-rule-row")];
     expect(fieldsets).toHaveLength(4);
@@ -381,7 +381,7 @@ describe("赛季规则抽屉", () => {
 
   it("试算后改任一字段会清掉旧的影响表，避免展示过期数字", async () => {
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
     await click(button("试算影响"));
     expect(host!.querySelector(".season-rule-impact")).not.toBeNull();
 
@@ -420,7 +420,7 @@ describe("赛季规则抽屉", () => {
 
   it("非法行编辑后仍非法：行内错误不闪没；改到合法后错误消失", async () => {
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
 
     await typeNumber(numberInput(0, 0), "80");
     await click(button("试算影响"));
@@ -439,7 +439,7 @@ describe("赛季规则抽屉", () => {
 
   it("软提醒 > 报告：试算/保存都拦住，行内与底部都报错", async () => {
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
 
     await typeNumber(numberInput(0, 1), "80");
     await click(button("试算影响"));
@@ -468,7 +468,7 @@ describe("赛季规则抽屉", () => {
       },
     ]);
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
 
     // top 72 ≤ 80 但 80 > 70
     await typeNumber(numberInput(1, 2), "70");
@@ -497,7 +497,7 @@ describe("赛季规则抽屉", () => {
       },
     ]);
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
     await click(button("试算影响"));
     expect(host!.querySelector(".season-rule-impact")).not.toBeNull();
 
@@ -511,7 +511,7 @@ describe("赛季规则抽屉", () => {
       { competition: "top", ...DEFAULT_RULE, consecutiveHomeExempt: true },
     ]);
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
 
     const fieldsets = [...host!.querySelectorAll(".season-rule-row")];
     expect(fieldsets[0].querySelector(".season-rule-badge")).toBeNull();
@@ -522,7 +522,7 @@ describe("赛季规则抽屉", () => {
 
   it("非法数字输入带 aria-invalid/aria-describedby，底部错误 role=alert", async () => {
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
 
     await typeNumber(numberInput(0, 0), "80");
     await click(button("试算影响"));
@@ -544,7 +544,7 @@ describe("赛季规则抽屉", () => {
 
   it("合法时数字输入不带 aria-invalid/aria-describedby", async () => {
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
     const inputs = [...host!.querySelectorAll<HTMLInputElement>('.season-rule-row input[type="number"]')];
     expect(inputs.length).toBe(12);
     for (const input of inputs) {
@@ -555,7 +555,7 @@ describe("赛季规则抽屉", () => {
 
   it("最短 > 软提醒：试算/保存都不发请求，非法行和底部都出错误文案", async () => {
     await mountPage();
-    await click(button("规则"));
+    await click(button("规则与约束"));
 
     const globalMin = host!.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
     await typeNumber(globalMin!, "80");
