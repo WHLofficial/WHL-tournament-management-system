@@ -47,7 +47,7 @@
 }
 .whl-ticker:hover .whl-ticker-inner { animation-play-state: paused; }
 .whl-ticker.paused .whl-ticker-inner { animation-play-state: paused; }
-.whl-ticker:focus-within .whl-ticker-inner { animation-play-state: paused; }
+.whl-ticker-inner:focus-within { animation-play-state: paused; }
 .whl-ticker-toggle {
   flex: none;
   border: 0;

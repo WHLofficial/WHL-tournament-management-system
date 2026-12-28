@@ -59,10 +59,11 @@ describe("首页快讯跑马灯", () => {
     const portal = readFileSync("src/pages/portal.css", "utf8");
     const css = readFileSync("src/styles.css", "utf8");
     expect(portal).toMatch(/\.whl-ticker\.paused \.whl-ticker-inner\s*\{[^}]*animation-play-state:\s*paused/);
-    expect(portal).toMatch(/\.whl-ticker:focus-within \.whl-ticker-inner\s*\{[^}]*animation-play-state:\s*paused/);
+    expect(portal).toMatch(/\.whl-ticker-inner:focus-within\s*\{[^}]*animation-play-state:\s*paused/);
+    expect(portal).not.toMatch(/\.whl-ticker:focus-within/);
     expect(portal).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.whl-ticker-inner\s*\{[^}]*animation:\s*none/);
     expect(portal).toMatch(/\.whl-ticker-inner \[aria-hidden="true"\]\s*\{[^}]*display:\s*none/);
-    expect(css).toMatch(/\.injury-skeleton\s*\{[^}]*animation:\s*none/);
+    expect(css).toMatch(/\.injury-skeleton span\s*\{[^}]*animation:\s*none/);
     expect(css).toMatch(/\.injury-drawer\s*\{[^}]*animation:\s*none/);
   });
 });
