@@ -230,16 +230,12 @@ describe("buildStandingsTableCardData 单表", () => {
     expect(data.badgeCol).toBe(9);
 
     expect(data.rows).toEqual([
-      [1, "阿森纳", 10, 7, 21, 9, 12, 23, "", ""],
-      [2, "利物浦", 10, 6, 18, 10, 8, 21, "", ""],
+      ["1", "阿森纳", "10", "7", "21", "9", "12", "23", "", ""],
+      ["2", "利物浦", "10", "6", "18", "10", "8", "21", "", ""],
     ]);
-    const first = data.rows![0];
-    expect(typeof first[0]).toBe("number");
-    expect(typeof first[2]).toBe("number");
-    expect(typeof first[6]).toBe("number");
-    expect(typeof first[7]).toBe("number");
-    expect(first[8]).toBe("");
-    expect(first[9]).toBe("");
+    for (const r of data.rows ?? []) {
+      for (const cell of r) expect(typeof cell).toBe("string");
+    }
 
     expect(data.logos).toEqual(["/logo/a.png", "/logo/l.png"]);
     expect(data.forms).toEqual([
@@ -275,6 +271,23 @@ describe("buildStandingsTableCardData 单表", () => {
     expect(data.title).toBe("循环赛积分榜");
   });
 
+  it("选中 form 时缺少 form 字段的行在 forms 中对应空数组", () => {
+    const noForm = row();
+    delete noForm.form;
+    const data = buildStandingsTableCardData(
+      {
+        tournamentName: "WHL",
+        stageName: "循环赛",
+        url: "u",
+        showNext: true,
+        groups: [group("", [noForm])],
+      },
+      ["rank", "team", "played", "pts", "form"],
+    );
+    expect(data.formCol).toBe(4);
+    expect(data.forms).toEqual([[]]);
+  });
+
   it("未选 form/next 时不写 formCol/forms/badgeCol/badges", () => {
     const data = buildStandingsTableCardData(
       {
@@ -298,8 +311,8 @@ describe("buildStandingsTableCardData 单表", () => {
     expect("badgeCol" in data).toBe(false);
     expect("badges" in data).toBe(false);
     expect(data.rows).toEqual([
-      [1, "阿森纳", 10, 23],
-      [2, "利物浦", 10, 21],
+      ["1", "阿森纳", "10", "23"],
+      ["2", "利物浦", "10", "21"],
     ]);
   });
 
@@ -371,12 +384,15 @@ describe("buildStandingsTableCardData 多组", () => {
     expect(data.groups?.map((g) => g.label)).toEqual(["A 组", "B 组", "- 组"]);
     expect(data.groups?.map((g) => g.rows.length)).toEqual([2, 1, 1]);
     expect(data.groups?.[0].rows).toEqual([
-      [1, "A1", 10, 23, "", ""],
-      [2, "A2", 10, 23, "", ""],
+      ["1", "A1", "10", "23", "", ""],
+      ["2", "A2", "10", "23", "", ""],
     ]);
-    expect(data.groups?.[2].rows).toEqual([[1, "C1", 10, 23, "", ""]]);
+    expect(data.groups?.[2].rows).toEqual([["1", "C1", "10", "23", "", ""]]);
     for (const g of data.groups ?? []) {
-      for (const r of g.rows) expect(r.length).toBe(data.columns.length);
+      for (const r of g.rows) {
+        expect(r.length).toBe(data.columns.length);
+        for (const cell of r) expect(typeof cell).toBe("string");
+      }
     }
     expect(data.nameCol).toBe(1);
     expect(data.logoCol).toBe(1);
@@ -450,6 +466,18 @@ describe("loadPersonalPresets", () => {
         name: "一二三四五六七八九十十一",
         columns: ["rank", "team", "played", "gd", "pts"],
       },
+    ]);
+  });
+
+  it("缺 name 或 name 非字符串的条目被丢弃", () => {
+    const raw = [
+      { id: "p-missing", columns: ["rank", "team", "played", "pts"] },
+      { id: "p-number", name: 123, columns: ["rank", "team", "played", "pts"] },
+      { id: "p-null", name: null, columns: ["rank", "team", "played", "pts"] },
+      { id: "p-ok", name: "保留", columns: ["rank", "team", "played", "pts"] },
+    ];
+    expect(loadPersonalPresets(makeStorage(JSON.stringify(raw)))).toEqual([
+      { id: "p-ok", name: "保留", columns: ["rank", "team", "played", "pts"] },
     ]);
   });
 

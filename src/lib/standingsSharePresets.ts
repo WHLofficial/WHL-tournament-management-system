@@ -103,28 +103,28 @@ export interface StandingsShareInput {
   zones?: TableCardData["zones"];
 }
 
-function standingCell(r: StandingRowDTO, key: ColumnKey): string | number {
+function standingCell(r: StandingRowDTO, key: ColumnKey): string {
   switch (key) {
     case "rank":
-      return r.rank;
+      return String(r.rank);
     case "team":
       return r.teamName;
     case "played":
-      return r.played;
+      return String(r.played);
     case "won":
-      return r.won;
+      return String(r.won);
     case "drawn":
-      return r.drawn;
+      return String(r.drawn);
     case "lost":
-      return r.lost;
+      return String(r.lost);
     case "gf":
-      return r.goalsFor;
+      return String(r.goalsFor);
     case "ga":
-      return r.goalsAgainst;
+      return String(r.goalsAgainst);
     case "gd":
-      return r.goalsFor - r.goalsAgainst;
+      return String(r.goalsFor - r.goalsAgainst);
     case "pts":
-      return r.pts;
+      return String(r.pts);
     case "form":
     case "next":
       // 近 5 场与下轮由 share.ts 按 formCol/badgeCol 画圆点/队徽，文本留空占位
@@ -133,8 +133,7 @@ function standingCell(r: StandingRowDTO, key: ColumnKey): string | number {
 }
 
 function projectRows(rows: StandingRowDTO[], cols: StandingsShareColumn[]): string[][] {
-  // 数值保持 number（不转字符串）；TableCardData 的 rows 类型声明为 string[][]，仅类型断言
-  return rows.map((r) => cols.map((c) => standingCell(r, c.key))) as unknown as string[][];
+  return rows.map((r) => cols.map((c) => standingCell(r, c.key)));
 }
 
 /** 按选中列裁剪当前阶段的分享卡数据（单表 rows / 多组 groups、zones 原样透传）。 */
