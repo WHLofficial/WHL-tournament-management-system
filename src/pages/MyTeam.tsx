@@ -38,7 +38,7 @@ export default function MyTeam() {
 
   if (data.team === undefined) {
     return (
-      <main className="container mt-page">
+      <main id="main-content" tabIndex={-1} className="container mt-page">
         <p className="muted">加载中…</p>
       </main>
     );
@@ -46,7 +46,7 @@ export default function MyTeam() {
 
   if (data.teamErr) {
     return (
-      <main className="container mt-page">
+      <main id="main-content" tabIndex={-1} className="container mt-page">
         <div className="card">
           <h2 className="mt-error-title">球队信息加载失败</h2>
           <p className="error-msg">{data.teamErr}</p>
@@ -61,7 +61,7 @@ export default function MyTeam() {
 
   if (data.team === null) {
     return (
-      <main className="container mt-page">
+      <main id="main-content" tabIndex={-1} className="container mt-page">
         <div className="page-head">
           <h1 className="mt-h1">我的球队</h1>
         </div>
@@ -118,7 +118,7 @@ export default function MyTeam() {
   const subtitle = `${seasonText} · 教练 ${user?.name ?? "—"} · ${team.players.length} 名球员`;
 
   return (
-    <main className="container mt-page">
+    <main id="main-content" tabIndex={-1} className="container mt-page">
       <header className="mt-page-head">
         <div className="mt-page-head-main">
           <p className="mt-kicker">我的球队</p>

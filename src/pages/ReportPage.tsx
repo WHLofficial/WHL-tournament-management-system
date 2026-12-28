@@ -95,7 +95,7 @@ export default function ReportPage() {
 
   if (err) {
     return (
-      <main className="container">
+      <main id="main-content" tabIndex={-1} className="container">
         <p className="error-msg card">{err}</p>
         <p>
           <Link to="/">← 回到首页</Link>
@@ -105,7 +105,7 @@ export default function ReportPage() {
   }
   if (!report) {
     return (
-      <main className="container">
+      <main id="main-content" tabIndex={-1} className="container">
         <p className="muted">加载中…</p>
       </main>
     );
@@ -117,7 +117,7 @@ export default function ReportPage() {
   const topCnt = motm?.totals[0]?.cnt ?? 0;
 
   return (
-    <main className="container">
+    <main id="main-content" tabIndex={-1} className="container">
       <article className="art">
         <div className="art-kicker">
           {report.tournamentName} · {report.roundLabel} · 战报

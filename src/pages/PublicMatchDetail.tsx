@@ -195,7 +195,7 @@ export default function PublicMatchDetail() {
   const tieNote = m?.leg === 2 ? secondLegNote(m, legs) : null;
 
   return (
-    <main className="container">
+    <main id="main-content" tabIndex={-1} className="container">
       <p className="muted">
         <Link to={`/t/${tid}`}>← 返回赛事</Link>
       </p>

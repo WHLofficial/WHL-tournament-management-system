@@ -12,6 +12,7 @@ import Tactics from "./pages/Tactics";
 import Assignments from "./pages/Assignments";
 import { APP_VERSION } from "./lib/version";
 import { titleForPath } from "./lib/pageTitle";
+import { NotFound } from "./pages/NotFound";
 
 // 管理端/个人页按路由拆包：公开访客不再下载管理端代码（主 bundle 402KB→瘦身）
 const AdminTournaments = lazy(() =>
@@ -81,6 +82,7 @@ function AppShell() {
   const forced = user?.mustChangePassword === true;
   return (
     <>
+      <a className="skip-link" href="#main-content">跳到主内容</a>
       {!bare && <TopBar />}
       {forced ? (
         <Suspense fallback={<div className="container"><p className="hint">加载中…</p></div>}>
@@ -203,6 +205,7 @@ function AppShell() {
               </RequireRole>
             }
           />
+          <Route path="*" element={<NotFound />} />
           </Routes>
         </Suspense>
       )}

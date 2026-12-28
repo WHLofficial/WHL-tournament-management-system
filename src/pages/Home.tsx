@@ -221,7 +221,7 @@ export function Home() {
 
   return (
     <>
-      <main className="container">
+      <main id="main-content" tabIndex={-1} className="container">
         <h1>WHL 赛事</h1>
         <Link to="/tactics" className="tac-entry">
           <strong>🧩 战术板</strong>

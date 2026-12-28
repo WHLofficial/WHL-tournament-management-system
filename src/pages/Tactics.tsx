@@ -1176,7 +1176,7 @@ export default function Tactics() {
     sel && selIdx >= 0 ? heatOf(sel.position, sel.role, sel.focus, heatSide(tiles[selIdx][0])) : null;
 
   return (
-    <main className="tac-page">
+    <main id="main-content" tabIndex={-1} className="tac-page">
       <header className="tac-head">
         <h1>战术板</h1>
         <span className="tac-badge">FC26</span>

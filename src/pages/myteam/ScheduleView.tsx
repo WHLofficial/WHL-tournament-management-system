@@ -63,7 +63,7 @@ export function ScheduleView({
   const error = teamErr ?? seasonErr;
 
   return (
-    <main className="container mt-page">
+    <main id="main-content" tabIndex={-1} className="container mt-page">
       <header className="mt-c-head">
         <div>
           <p className="mt-kicker">本队赛程</p>

@@ -4,7 +4,7 @@ import { ROLE_LABEL, useAuth } from "../auth";
 
 // 页面容器；TopBar 由 App 全局挂载
 export function Page({ children }: { children: ReactNode }) {
-  return <main className="container">{children}</main>;
+  return <main id="main-content" tabIndex={-1} className="container">{children}</main>;
 }
 
 export function RequireRole({ roles, children }: { roles: string[]; children: ReactNode }) {

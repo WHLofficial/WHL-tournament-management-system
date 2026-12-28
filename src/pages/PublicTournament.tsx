@@ -341,7 +341,7 @@ export default function PublicTournament() {
   if (err)
     return (
       <>
-        <main className="container">
+        <main id="main-content" tabIndex={-1} className="container">
         <p className="error-msg">{err}</p>
         <Link to="/">← 返回赛事列表</Link>
         </main>
@@ -350,7 +350,7 @@ export default function PublicTournament() {
   if (!detail || meta === null || summary === null)
     return (
       <>
-        <main className="container">
+        <main id="main-content" tabIndex={-1} className="container">
           <p className="muted">加载中…</p>
         </main>
       </>
@@ -397,7 +397,7 @@ export default function PublicTournament() {
 
   return (
     <>
-      <main className="container">
+      <main id="main-content" tabIndex={-1} className="container">
       <p className="crumb">
         <Link to="/">← 赛事列表</Link>
       </p>

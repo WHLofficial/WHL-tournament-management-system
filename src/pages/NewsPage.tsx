@@ -86,7 +86,7 @@ export default function NewsPage() {
   }, []);
 
   return (
-    <main className="container">
+    <main id="main-content" tabIndex={-1} className="container">
       <article className="art">
         <div className="whl-masthead">
           <h2>快讯档案</h2>
