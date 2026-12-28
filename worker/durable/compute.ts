@@ -18,7 +18,19 @@ import {
   replaceWeeklySegment,
   setFeedMeta,
 } from "../lib/feed-store";
-import { readModelKey, writeReadModel, type ReadModelKind } from "../lib/read-model";
+import {
+  matchesMetaKey,
+  matchesModelKey,
+  readModelKey,
+  replaceMatchesReadModels,
+  writeReadModel,
+  type ReadModelKind,
+} from "../lib/read-model";
+import {
+  loadPublicMatchData,
+  renderPublicMatches,
+  type PublicMatchFilter,
+} from "../lib/public-matches";
 import type { FeedItemDTO } from "../../shared/news";
 import { readStageStandings, tiebreakersFromConfigJson } from "../lib/standings";
 import { parseRankZoneSettings } from "../../shared/rankZones";
@@ -34,7 +46,8 @@ function readKey(kind: string, tid: number): string {
 
 // `rebuild=` 支持的读模型种类：逗号分隔可组合，按顺序逐个构建并写 D1+storage。
 // feed 是全局行（model_key='0'），不需要 tid；其余单场/赛事级仍按 tid/mid 定位。
-const REBUILD_KINDS = new Set(["standings", "toplists", "stats", "report", "feed"]);
+// matches 是赛事级多键模型：不参与单键循环，统一由 rebuildMatches 原子替换。
+const REBUILD_KINDS = new Set(["standings", "toplists", "stats", "report", "feed", "matches"]);
 // 赛事级三件套：`all` 一次批量写三行，`active` 对进行中赛事逐个重建。
 const TOURNAMENT_KINDS: ReadModelKind[] = ["standings", "toplists", "stats"];
 // 聚合入口：必须单独使用（`rebuild=reports` / `all` / `active`）。
@@ -45,6 +58,7 @@ const READ_MODEL_UPSERT_SQL = `INSERT INTO public_read_model (kind, model_key, b
   ON CONFLICT(kind, model_key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`;
 
 type ReadModelRow = { kind: ReadModelKind; id: number; body: string };
+type MatchesRebuildSummary = { keys: number; bytes: number; wallMs: number };
 
 /** 可预期的 4xx（缺参/赛事不存在/场次未完赛）：由 fetch() 统一转成 JSON 响应。 */
 class RebuildHttpError extends Error {
@@ -236,9 +250,16 @@ export class ComputeDO extends DurableObject<Bindings> {
       throw new RebuildHttpError(400, { ok: false, message: "missing mid" });
     }
 
+    const explicitMatches = kinds.includes("matches");
+    const buildKinds = kinds.filter((kind) => kind !== "matches");
+    // 自动耦合：任何带 tid 的三件套重建都在同一请求内顺带刷新 matches。
+    const autoMatches =
+      tid !== null && buildKinds.some((kind) => TOURNAMENT_KINDS.includes(kind));
+    const shouldRebuildMatches = explicitMatches || autoMatches;
+
     const started = performance.now();
     let lastBody = "";
-    for (const kind of kinds) {
+    for (const kind of buildKinds) {
       lastBody = await this.buildBody(kind, tid, mid);
       const targetId = kind === "report" ? mid : tid;
       if (targetId === null) {
@@ -249,8 +270,16 @@ export class ComputeDO extends DurableObject<Bindings> {
       }
       await this.persist(kind, targetId, lastBody);
     }
+    // 一条 query 最多调用一次 rebuildMatches：显式 matches 与自动耦合合并到同一处。
+    const matches =
+      shouldRebuildMatches && tid !== null ? await this.rebuildMatches(tid) : undefined;
     const wallMs = Math.round((performance.now() - started) * 10) / 10;
 
+    // standalone matches：多键模型没有单一 body，顶层直接返回汇总。
+    if (kinds.length === 1 && kinds[0] === "matches") {
+      if (!matches) throw new Error("matches rebuild skipped");
+      return Response.json({ ok: true, rebuild: "matches", tid, ...matches });
+    }
     // 调试用法（body=1）只对单种类有效：原样吐出构建结果，方便本地对比线上响应体。
     if (withBody && kinds.length === 1) {
       return new Response(lastBody, {
@@ -268,9 +297,17 @@ export class ComputeDO extends DurableObject<Bindings> {
         mid,
         wallMs,
         jsonBytes: lastBody.length,
+        ...(matches ? { matches } : {}),
       });
     }
-    return Response.json({ ok: true, rebuild: rebuildRaw, tid, mid, kinds });
+    return Response.json({
+      ok: true,
+      rebuild: rebuildRaw,
+      tid,
+      mid,
+      kinds,
+      ...(matches ? { matches } : {}),
+    });
   }
 
   /**
@@ -419,7 +456,15 @@ export class ComputeDO extends DurableObject<Bindings> {
         if (!(e instanceof RebuildHttpError && e.status === 404)) throw e;
       }
     }
-    return Response.json({ ok: true, rebuild: "all", tid, kinds: TOURNAMENT_KINDS, report });
+    const matches = await this.rebuildMatches(tid);
+    return Response.json({
+      ok: true,
+      rebuild: "all",
+      tid,
+      kinds: TOURNAMENT_KINDS,
+      report,
+      matches,
+    });
   }
 
   /** 该赛事全部完赛场战报：逐场构建，未完赛/无文可成的跳过并计数。 */
@@ -467,12 +512,52 @@ export class ComputeDO extends DurableObject<Bindings> {
       "SELECT id FROM tournament WHERE status IN ('registering', 'running') ORDER BY id",
     ).all<{ id: number }>();
     const tids = (results ?? []).map((row) => row.id);
+    const totals: MatchesRebuildSummary = { keys: 0, bytes: 0, wallMs: 0 };
     for (const tid of tids) {
       for (const kind of kinds) {
         await this.persist(kind, tid, await this.buildBody(kind, tid, null));
       }
+      const summary = await this.rebuildMatches(tid);
+      totals.keys += summary.keys;
+      totals.bytes += summary.bytes;
+      totals.wallMs = Math.round((totals.wallMs + summary.wallMs) * 10) / 10;
     }
-    return Response.json({ ok: true, rebuild: "active", tournaments: tids, kinds });
+    return Response.json({
+      ok: true,
+      rebuild: "active",
+      tournaments: tids,
+      kinds,
+      matches: totals,
+    });
+  }
+
+  /**
+   * 重写该赛事的赛程列表读模型（全量 + 每 stage / round / stage+round + meta）。
+   * 全部键一次原子替换；不写 DO storage（D1 是唯一读源，旧键靠替换清掉）。
+   */
+  private async rebuildMatches(tid: number): Promise<MatchesRebuildSummary> {
+    const started = performance.now();
+    const exists = await this.env.DB.prepare("SELECT id FROM tournament WHERE id = ?")
+      .bind(tid)
+      .first<{ id: number }>();
+    if (!exists) throw new RebuildHttpError(404, { ok: false, error: "not_found", tid });
+
+    const data = await loadPublicMatchData(this.env.DB, tid);
+    const filters: PublicMatchFilter[] = [{ stageId: null, round: null }];
+    for (const stageId of data.meta.stages) filters.push({ stageId, round: null });
+    for (const round of data.meta.rounds) filters.push({ stageId: null, round });
+    for (const [stageId, round] of data.meta.stageRounds) filters.push({ stageId, round });
+
+    const entries = filters.map((filter) => ({
+      key: matchesModelKey(tid, filter.stageId, filter.round),
+      body: JSON.stringify(renderPublicMatches(data, filter)),
+    }));
+    entries.push({ key: matchesMetaKey(tid), body: JSON.stringify(data.meta) });
+
+    await replaceMatchesReadModels(this.env.DB, tid, entries);
+    const bytes = entries.reduce((sum, entry) => sum + entry.body.length, 0);
+    const wallMs = Math.round((performance.now() - started) * 10) / 10;
+    return { keys: filters.length, bytes, wallMs };
   }
 
   /** 单种类构建（不落库）：聚合入口先拿 body 再决定单写还是批量写。 */

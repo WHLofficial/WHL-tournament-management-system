@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api } from "../api";
+import { withReadModelRetry } from "../lib/retry";
 import { POLL_MS } from "../lib/polling";
 import { MatchScore, secondLegNote } from "../components/MatchScore";
 import { EventTimeline, eventMeta, timelineSide } from "../components/EventTimeline";
@@ -143,8 +144,10 @@ export default function PublicMatchDetail() {
       return;
     }
     let dead = false;
-    api<{ matches: MatchDTO[] }>(
-      `/api/public/tournaments/${tid}/matches?stageId=${m.stageId}&round=${m.round}`,
+    withReadModelRetry(() =>
+      api<{ matches: MatchDTO[] }>(
+        `/api/public/tournaments/${tid}/matches?stageId=${m.stageId}&round=${m.round}`,
+      ),
     )
       .then((b) => {
         if (!dead) setLegs(tieLegsFor(m, b.matches));

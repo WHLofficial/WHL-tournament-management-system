@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import type { AppEnv } from "../../env";
+import type { AppEnv, Bindings } from "../../env";
 import type { PlayerDTO, TeamDTO } from "../../../shared/types";
 import { deleteImage, mediaUrl, saveImage } from "../../lib/media";
 import { pushError, pushTeamToClub } from "../../lib/clubSync";
@@ -11,6 +11,27 @@ import { enqueueFeedRebuildForTeam } from "../../lib/feed-control";
 import { SQUAD_PLAYERS_SQL } from "../../lib/squad";
 
 const app = new Hono<AppEnv>();
+
+// 球队改名/换队徽会改变已完赛赛事赛程读模型里的队名与队徽：
+// active 重建只覆盖 registering/running 的赛事，归档（已完赛）赛事需要逐个显式入队。
+async function enqueueTeamMatchRebuilds(env: Bindings, teamId: number): Promise<void> {
+  try {
+    const rows = await env.DB.prepare(
+      `SELECT DISTINCT s.tournament_id AS tid
+       FROM entry e
+       JOIN stage s ON s.tournament_id = e.tournament_id
+       JOIN tournament t ON t.id = s.tournament_id
+       WHERE e.team_id = ? AND t.status NOT IN ('draft','registering','running')`
+    )
+      .bind(teamId)
+      .all<{ tid: number }>();
+    for (const row of rows.results ?? []) {
+      await enqueueReadModelRebuildSafe(env, `rebuild=matches&tid=${row.tid}`);
+    }
+  } catch (e) {
+    console.error("read-model enqueue failed:", e instanceof Error ? e.message : e);
+  }
+}
 
 // 球队库列表（含名单数、报名数）
 app.get("/", async (c) => {
@@ -197,6 +218,7 @@ app.patch("/:id", async (c) => {
   }
   // 队名会进 toplists/stats 的展示口径：改名成功后入队一次全局重建。
   await enqueueReadModelRebuildSafe(c.env, "rebuild=active&kinds=toplists,stats");
+  await enqueueTeamMatchRebuilds(c.env, id);
   await enqueueFeedRebuildForTeam(c.env, id);
   return c.json({ ok: true });
 });
@@ -246,6 +268,7 @@ app.put("/:id/logo", async (c) => {
   await c.env.DB.prepare("UPDATE team SET logo_key = ? WHERE id = ?").bind(res.key, id).run();
   await deleteImage(c, team.logo_key);
   await enqueueReadModelRebuildSafe(c.env, "rebuild=active&kinds=toplists,stats");
+  await enqueueTeamMatchRebuilds(c.env, id);
   await enqueueFeedRebuildForTeam(c.env, id);
   return c.json({ logoUrl: mediaUrl(res.key) });
 });
@@ -260,6 +283,7 @@ app.delete("/:id/logo", async (c) => {
   await c.env.DB.prepare("UPDATE team SET logo_key = NULL WHERE id = ?").bind(id).run();
   await deleteImage(c, team.logo_key);
   await enqueueReadModelRebuildSafe(c.env, "rebuild=active&kinds=toplists,stats");
+  await enqueueTeamMatchRebuilds(c.env, id);
   await enqueueFeedRebuildForTeam(c.env, id);
   return c.json({ ok: true });
 });

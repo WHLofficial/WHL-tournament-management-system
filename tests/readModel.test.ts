@@ -4,6 +4,11 @@ import { applyMigrations, createTestD1 } from "./d1";
 import {
   readReadModel,
   writeReadModel,
+  readReadModelByKey,
+  writeReadModelByKey,
+  matchesModelKey,
+  matchesMetaKey,
+  replaceMatchesReadModels,
   deleteTournamentReadModels,
   rebuildReadModel,
   enqueueReadModelRebuild,
@@ -22,6 +27,56 @@ it("writeReadModel upsert 同 kind+id，readReadModel 返回最新 body", async 
   await writeReadModel(db, "toplists", 8, '{"v":2}');
   expect(await readReadModel(db, "toplists", 8)).toBe('{"v":2}');
   expect(await readReadModel(db, "stats", 8)).toBeNull();
+});
+
+it("matchesModelKey/matchesMetaKey 按过滤条件拼出精确键", () => {
+  expect(matchesModelKey(8, null, null)).toBe("8");
+  expect(matchesModelKey(8, 80, null)).toBe("8|s=80");
+  expect(matchesModelKey(8, null, 2)).toBe("8|r=2");
+  expect(matchesModelKey(8, 80, 2)).toBe("8|s=80|r=2");
+  expect(matchesMetaKey(8)).toBe("8|__meta");
+});
+
+it("writeReadModelByKey/readReadModelByKey 按 kind+model_key 精确读写", async () => {
+  const { db } = fresh();
+  await writeReadModelByKey(db, "matches", "8|s=80", "body");
+  expect(await readReadModelByKey(db, "matches", "8|s=80")).toBe("body");
+  expect(await readReadModelByKey(db, "matches", "8|s=81")).toBeNull();
+  expect(await readReadModelByKey(db, "standings", "8|s=80")).toBeNull();
+});
+
+it("replaceMatchesReadModels 删除该赛事旧 matches 行后写入新 entries，不波及相邻赛事", async () => {
+  const { db } = fresh();
+  await writeReadModelByKey(db, "matches", "8", "old-root");
+  await writeReadModelByKey(db, "matches", "8|s=999", "old-stage");
+  await writeReadModelByKey(db, "matches", "8|__meta", "old-meta");
+  await writeReadModelByKey(db, "matches", "81|s=80", "other-tournament");
+  await replaceMatchesReadModels(db, 8, [
+    { key: "8", body: "new-root" },
+    { key: "8|s=80", body: "new-stage" },
+  ]);
+  expect(await readReadModelByKey(db, "matches", "8|s=999")).toBeNull();
+  expect(await readReadModelByKey(db, "matches", "8|__meta")).toBeNull();
+  expect(await readReadModelByKey(db, "matches", "8")).toBe("new-root");
+  expect(await readReadModelByKey(db, "matches", "8|s=80")).toBe("new-stage");
+  expect(await readReadModelByKey(db, "matches", "81|s=80")).toBe("other-tournament");
+});
+
+it("deleteTournamentReadModels 清理该赛事 matches 行，保留 9/81 的 matches 行", async () => {
+  const { db } = fresh();
+  await writeReadModelByKey(db, "matches", "8", "m8");
+  await writeReadModelByKey(db, "matches", "8|s=80", "m8s80");
+  await writeReadModelByKey(db, "matches", "8|__meta", "m8meta");
+  await writeReadModelByKey(db, "matches", "9", "m9");
+  await writeReadModelByKey(db, "matches", "9|s=90", "m9s90");
+  await writeReadModelByKey(db, "matches", "81|s=80", "m81s80");
+  await deleteTournamentReadModels(db, 8);
+  expect(await readReadModelByKey(db, "matches", "8")).toBeNull();
+  expect(await readReadModelByKey(db, "matches", "8|s=80")).toBeNull();
+  expect(await readReadModelByKey(db, "matches", "8|__meta")).toBeNull();
+  expect(await readReadModelByKey(db, "matches", "9")).toBe("m9");
+  expect(await readReadModelByKey(db, "matches", "9|s=90")).toBe("m9s90");
+  expect(await readReadModelByKey(db, "matches", "81|s=80")).toBe("m81s80");
 });
 
 it("deleteTournamentReadModels 只清该赛事的三种赛事级行和它的战报行", async () => {

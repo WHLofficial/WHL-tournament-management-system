@@ -283,7 +283,7 @@ export default function PublicTournament() {
     void (async () => {
       const fetched = await Promise.all(
         need.map(async ({ key, path }) => {
-          const b = await api<{ matches: MatchDTO[] }>(path);
+          const b = await withReadModelRetry(() => api<{ matches: MatchDTO[] }>(path));
           return [key, b.matches] as const;
         }),
       );
@@ -301,7 +301,8 @@ export default function PublicTournament() {
 
   const hasLive = !!meta?.some((st) => st.rounds.some((r) => r.live > 0));
 
-  // 轮询（POLL_MS，与公开面 pubCache 的 60s TTL 对齐）：只有存在进行中比赛时才启动；页面不可见时暂停，回来立刻刷一次
+  // 轮询（POLL_MS，60s）：读模型约 10s 由 JobRunnerDO 重建一次，轮询间隔远大于重建周期；
+  // 只有存在进行中比赛时才启动；页面不可见时暂停，回来立刻刷一次
   useEffect(() => {
     if (!hasLive) return;
     const tick = async () => {
@@ -318,7 +319,7 @@ export default function PublicTournament() {
         // 各目标轮并行拉取，原先逐轮串行等往返
         await Promise.all(
           [...targets].map(async ([key, path]) => {
-            const b = await api<{ matches: MatchDTO[] }>(path);
+            const b = await withReadModelRetry(() => api<{ matches: MatchDTO[] }>(path));
             setRoundCache((prev) => new Map(prev).set(key, b.matches));
           }),
         );
