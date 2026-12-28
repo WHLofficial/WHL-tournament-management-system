@@ -21,6 +21,7 @@ import {
   deleteTournamentReadModels,
   enqueueReadModelRebuildSafe,
 } from "../../lib/read-model";
+import { enqueueFeedRebuild } from "../../lib/feed-control";
 import {
   getTiebreakers,
   normalizeTiebreakers,
@@ -515,7 +516,8 @@ app.patch("/:id", async (c) => {
     await c.env.DB.prepare("UPDATE tournament SET name = ? WHERE id = ?")
       .bind(name, id)
       .run();
-    // 读模型 body 不嵌赛事名：改名对 standings/toplists/stats 都不是输入，无需重建
+    // 读模型 body 不嵌赛事名：standings/toplists/stats 无需重建；公开 feed 条目嵌赛事名
+    await enqueueFeedRebuild(c.env, id);
   }
   if (body.description !== undefined) {
     await c.env.DB.prepare(
@@ -551,6 +553,7 @@ app.patch("/:id", async (c) => {
     // 同分规则直接决定积分榜排序：standings 读模型必须重建
     if ((upd.meta.changes ?? 0) > 0) {
       await enqueueReadModelRebuildSafe(c.env, `rebuild=standings&tid=${id}`);
+      await enqueueFeedRebuild(c.env, id);
     }
   }
   // 排名段标记：只动 tournament.config_json.rankZones / rankZoneStyle，不经 syncStageConfigs——
@@ -876,6 +879,7 @@ app.post("/:id/transition", async (c) => {
       injuryIds,
       readModelQueries: [`rebuild=all&tid=${id}`],
     });
+    await enqueueFeedRebuild(c.env, id);
     return c.json({ ok: true });
   }
 
@@ -901,6 +905,8 @@ app.post("/:id/transition", async (c) => {
   if (to === "registering" || to === "running") {
     await enqueueReadModelRebuildSafe(c.env, `rebuild=all&tid=${id}`);
   }
+  // draft 转回后增量重建会按新状态生成空段并刷新 feed/0；其余目标状态同样刷新分段
+  await enqueueFeedRebuild(c.env, id);
   return c.json({ ok: true });
 });
 
@@ -937,6 +943,8 @@ app.delete("/:id", async (c) => {
     injuryIds,
     readModelQueries: [`rebuild=all&tid=${id}`],
   });
+  // 赛事已删：增量重建会把该赛事分段替换为空并从 feed/0 消失
+  await enqueueFeedRebuild(c.env, id);
   return c.json({ ok: true });
 });
 
@@ -1256,6 +1264,7 @@ app.patch(
     if (markStage === null) {
       // 没有可重算的积分阶段（affected 空，或本赛事没有积分阶段）：照旧只落扣分写入
       await c.env.DB.batch(stmts);
+      await enqueueFeedRebuild(c.env, id);
       return c.json({ ok: true });
     }
     await runStageRebuildGuard(
@@ -1263,6 +1272,7 @@ app.patch(
       { stageId: markStage, tournamentId: id, source: "deduction" },
       stmts
     );
+    await enqueueFeedRebuild(c.env, id);
     return c.json({ ok: true });
   }
 );
@@ -1373,6 +1383,7 @@ app.put(
     // toplists body 嵌 suspended：停赛参数变更后必须重建
     if ((upd.meta.changes ?? 0) > 0) {
       await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${id}`);
+      await enqueueFeedRebuild(c.env, id);
     }
     return c.json({ ok: true, config: next });
   }
@@ -1404,6 +1415,7 @@ app.post(
     // 黄牌锚点变化会改变 suspended 判定：toplists 必须重建
     if ((upd.meta.changes ?? 0) > 0) {
       await enqueueReadModelRebuildSafe(c.env, `rebuild=toplists&tid=${id}`);
+      await enqueueFeedRebuild(c.env, id);
     }
     return c.json({ ok: true, yellowResetAt: now });
   }
@@ -1472,6 +1484,7 @@ app.put(
     if (!res.ok) return c.json({ message: res.message }, res.status);
     await c.env.DB.prepare("UPDATE tournament SET cover_key = ? WHERE id = ?").bind(res.key, id).run();
     await deleteImage(c, t.cover_key);
+    await enqueueFeedRebuild(c.env, id);
     return c.json({ coverUrl: mediaUrl(res.key) });
   }
 );
@@ -1493,6 +1506,7 @@ app.delete(
       await c.env.DB.prepare("UPDATE tournament SET cover_key = ? WHERE id = ?").bind(key, id).run();
       coverUrl = mediaUrl(key);
     } catch {}
+    await enqueueFeedRebuild(c.env, id);
     return c.json({ ok: true, coverUrl });
   }
 );

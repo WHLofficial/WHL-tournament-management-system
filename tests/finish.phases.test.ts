@@ -583,6 +583,7 @@ describe("cron phase", () => {
     });
     expect(rows.filter((j) => j.kind === "read-model").map((j) => j.payload)).toEqual([
       "rebuild=standings,stats&tid=7",
+      "rebuild=feed&tid=7",
     ]);
     // 每个触发场各自 purge，互不拖累
     expect(waitUntil).toHaveBeenCalledTimes(2);
@@ -709,13 +710,14 @@ describe("Free canary（T8）", () => {
     );
     expect(report).toBeTruthy();
     expect((JSON.parse(String(report!.body)) as { report: { matchId: number } }).report.matchId).toBe(800);
-    // cron 只排伤停 scan 与 standings/stats；toplists 由伤停 scope 完成后再排。
+    // cron 只排伤停 scan、standings/stats 与 feed 分段重建；toplists 由伤停 scope 完成后再排。
     expect(jobs(sqlite).map((j) => [j.kind, j.payload])).toEqual([
       ["finish", "70:1:autofill"],
       ["finish", "70:1:reports"],
       ["finish", "70:1:cron"],
       ["injury-recalc", expect.stringContaining('"phase":"scan"')],
       ["read-model", "rebuild=standings,stats&tid=7"],
+      ["read-model", "rebuild=feed&tid=7"],
     ]);
   });
 });

@@ -12,6 +12,12 @@ import type { AnnouncementDTO, FeedItemDTO, FeedKind } from "../../shared/news";
 import { pickText } from "../../shared/textpick";
 import type { LiveDTO, TournamentDTO, UpcomingDTO } from "../../shared/types";
 
+type HomeShell = {
+  tournaments: TournamentDTO[];
+  upcoming: UpcomingDTO[];
+  announcement: AnnouncementDTO | null;
+};
+
 export const KIND_LABEL: Record<FeedKind, string> = {
   match: "战报",
   walkover: "弃权",
@@ -116,26 +122,23 @@ export function Home() {
 
   const load = useCallback(async () => {
     try {
-      // 聚合端点（v5.0.2）：首屏 5 段合成 1 个请求，reactions 由服务端从 feed ids 现算，
-      // 省掉原先那次串行往返。/live 保持独立（60s 实时性），故一轮共 2 个请求。
-      const [h, l] = await Promise.all([
-        // feed 段走 D1 读模型：冷 miss 返回 503（重建中），跨 JobRunnerDO 的 alarm 周期重试。
+      // 首页壳 /home?feed=0 仍每 300s 才冷算高成本区块；feed 独立走 10s 缓存的 /feed，
+      // 刷新/重新进入页面约 10 秒可见；/live 保持独立（60s 实时性）。
+      // /home 与 /feed 冷 miss 会返回 503（重建中），跨 JobRunnerDO 的 alarm 周期重试。
+      const [h, f, l] = await Promise.all([
+        withReadModelRetry(() => api<HomeShell>("/api/public/home?feed=0&limit=16")),
         withReadModelRetry(() =>
-          api<{
-            tournaments: TournamentDTO[];
-            upcoming: UpcomingDTO[];
-            announcement: AnnouncementDTO | null;
-            feed: FeedItemDTO[];
-            reactions: Record<string, ReactionCounts>;
-          }>("/api/public/home?limit=16"),
+          api<{ items: FeedItemDTO[]; reactions: Record<string, ReactionCounts> }>(
+            "/api/public/feed?limit=16&withReactions=1",
+          ),
         ),
         api<{ live: LiveDTO[] }>("/api/public/live"),
       ]);
       setList(h.tournaments);
       setUpcoming(h.upcoming);
       setAnnouncement(h.announcement);
-      setFeed(h.feed);
-      setReactions(h.reactions);
+      setFeed(f.items);
+      setReactions(f.reactions);
       setLiveList(l.live);
       liveRef.current = l.live.length;
       setErr(null);

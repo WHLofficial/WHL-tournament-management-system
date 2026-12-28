@@ -7,6 +7,7 @@ import type { AppEnv } from "../env";
 import { TEAM_RENAME_PATH, verifyTeamSyncSignature } from "../lib/clubSync";
 import { authRegisterTeam } from "../lib/authClient";
 import { auditStmt } from "../lib/audit";
+import { enqueueFeedRebuildForTeam } from "../lib/feed-control";
 
 const app = new Hono<AppEnv>();
 
@@ -156,6 +157,7 @@ app.post("/team-rename", async (c) => {
     return c.json({ error: "conflict", message: `队名「${name}」已被球队 #${raced.id} 占用` }, 409);
   }
 
+  await enqueueFeedRebuildForTeam(c.env, id);
   console.log(`[internal] team-rename id=${id} name=${name}`);
   return c.json({ ok: true, renamed: true, id, name });
 });

@@ -25,6 +25,7 @@ export function publicTournamentUrls(
     `${t}/injuries`,
     `${t}/stats`,
     `${base}/home?limit=16`,
+    `${base}/home?feed=0&limit=16`,
     `${base}/weekly`,
     // 60s 组
     `${base}/live`,

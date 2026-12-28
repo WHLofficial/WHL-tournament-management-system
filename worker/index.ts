@@ -3,6 +3,7 @@ import type { AppEnv, Bindings } from "./env";
 import { SeasonRevisionError } from "./lib/kickoffSeason";
 import { attachUser } from "./middleware/auth";
 import { ensureJobRunner, enqueueBackgroundJob } from "./lib/background-jobs";
+import { runFeedCronMaintenance } from "./lib/feed-control";
 import oidcRoutes from "./routes/oidc";
 import authRoutes from "./routes/auth";
 import adminRoutes from "./routes/admin";
@@ -82,13 +83,10 @@ app.onError((err, c) => {
 export default Object.assign(app, {
   scheduled(event: ScheduledController, env: Bindings, ctx: ExecutionContext) {
     // Free-first 后台执行器自举（每 5 分钟）：确保 JobRunnerDO 的 alarm 在跑；
-    // 顺带入队全局 feed 读模型重建，新鲜度与旧 KV SWR 的 300s 同档，构建在 DO 里跑。
+    // feed 维护按状态入队（未 seeded 全量、缺 feed/0 补跑 top、跨周入队周报），构建在 DO 里跑。
     if (event.cron === "*/5 * * * *") {
       ctx.waitUntil(
-        Promise.allSettled([
-          ensureJobRunner(env),
-          enqueueBackgroundJob(env.DB, "read-model", "rebuild=feed"),
-        ]).then(([ensure, feed]) => {
+        Promise.allSettled([ensureJobRunner(env), runFeedCronMaintenance(env)]).then(([ensure, feed]) => {
           if (ensure.status === "rejected") {
             console.error("five_minute_cron_failed:ensure", ensure.reason);
           }

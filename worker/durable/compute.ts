@@ -3,8 +3,23 @@ import type { Bindings } from "../env";
 import { buildStats, buildToplists } from "../lib/topstats";
 import { buildToplistsWithSuspension } from "../lib/suspension";
 import { buildMatchReport } from "../lib/report";
-import { buildFeed } from "../lib/feedNews";
+import {
+  buildTournamentFeedItems,
+  buildWeekly,
+  shanghaiMonday,
+  weeklyToFeedItem,
+} from "../lib/feedNews";
+import {
+  deleteFeedTournamentSegmentsExcept,
+  getFeedMeta,
+  hasUsableFeedReadModel,
+  refreshFeedReadModel,
+  replaceFeedSegment,
+  replaceWeeklySegment,
+  setFeedMeta,
+} from "../lib/feed-store";
 import { readModelKey, writeReadModel, type ReadModelKind } from "../lib/read-model";
+import type { FeedItemDTO } from "../../shared/news";
 import { readStageStandings, tiebreakersFromConfigJson } from "../lib/standings";
 import { parseRankZoneSettings } from "../../shared/rankZones";
 
@@ -48,6 +63,37 @@ function optionalId(raw: string | null, name: "tid" | "mid"): number | null {
     throw new RebuildHttpError(400, { ok: false, message: `invalid ${name}` });
   }
   return n;
+}
+
+/**
+ * 参与 feed 分段重建的赛事：非 draft，且存在已完赛比赛或任意比赛事件。
+ * 与 feed-control 的球队赛事范围口径一致：草稿赛事与无内容的赛事不进 feed。
+ */
+async function listFeedTournamentIds(db: D1Database): Promise<number[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT t.id AS tid
+       FROM tournament t
+       WHERE t.status != 'draft'
+         AND (
+           EXISTS (
+             SELECT 1
+             FROM stage s
+             CROSS JOIN match m ON m.stage_id = s.id
+             WHERE s.tournament_id = t.id AND m.status = 'finished'
+           )
+           OR EXISTS (
+             SELECT 1
+             FROM stage s
+             JOIN match m ON m.stage_id = s.id
+             JOIN match_event me ON me.match_id = m.id
+             WHERE s.tournament_id = t.id
+           )
+         )
+       ORDER BY t.id`,
+    )
+    .all<{ tid: number }>();
+  return (results ?? []).map((row) => row.tid);
 }
 
 /**
@@ -160,6 +206,11 @@ export class ComputeDO extends DurableObject<Bindings> {
       throw new RebuildHttpError(400, { ok: false, message: "aggregate rebuild must be used alone" });
     }
 
+    const kinds = [...new Set(rawKinds)] as ReadModelKind[];
+    if (kinds.includes("feed") && kinds.length > 1) {
+      throw new RebuildHttpError(400, { ok: false, message: "feed rebuild must be used alone" });
+    }
+
     const tid = optionalId(url.searchParams.get("tid"), "tid");
     const mid = optionalId(url.searchParams.get("mid"), "mid");
 
@@ -176,8 +227,9 @@ export class ComputeDO extends DurableObject<Bindings> {
       }
     }
 
-    const kinds = [...new Set(rawKinds)] as ReadModelKind[];
-    if (tid === null && kinds.some((kind) => kind !== "report" && kind !== "feed")) {
+    if (kinds.length === 1 && kinds[0] === "feed") return this.rebuildFeed(url, tid);
+
+    if (tid === null && kinds.some((kind) => kind !== "report")) {
       throw new RebuildHttpError(400, { ok: false, message: "missing tid" });
     }
     if (mid === null && kinds.includes("report")) {
@@ -188,7 +240,7 @@ export class ComputeDO extends DurableObject<Bindings> {
     let lastBody = "";
     for (const kind of kinds) {
       lastBody = await this.buildBody(kind, tid, mid);
-      const targetId = kind === "report" ? mid : kind === "feed" ? 0 : tid;
+      const targetId = kind === "report" ? mid : tid;
       if (targetId === null) {
         throw new RebuildHttpError(400, {
           ok: false,
@@ -219,6 +271,129 @@ export class ComputeDO extends DurableObject<Bindings> {
       });
     }
     return Response.json({ ok: true, rebuild: rebuildRaw, tid, mid, kinds });
+  }
+
+  /**
+   * feed 分段重建：feed_item 存储各赛事段与周报段，feed/0 始终由 top 50 刷新。
+   * 模式优先级：top=1 → weekly=1 → tid（增量）→ 全量；force=1 跳过全量守卫。
+   * 未 seeded 时增量/周报/top 返回 ok+skipped 的 no-op（首建只能由全量完成）；
+   * retry=1 只是任务标记，行为与不带 retry 一致。
+   */
+  private async rebuildFeed(url: URL, tid: number | null): Promise<Response> {
+    const db = this.env.DB;
+    const params = url.searchParams;
+    const meta = await getFeedMeta(db);
+    const seeded = meta.seeded === "1";
+
+    if (params.get("top") === "1") {
+      if (!seeded) {
+        return Response.json({
+          ok: true,
+          rebuild: "feed",
+          mode: "top",
+          skipped: true,
+          reason: "not_seeded",
+        });
+      }
+      const items = await refreshFeedReadModel(db);
+      await this.mirrorFeedStorage(items);
+      return Response.json({ ok: true, rebuild: "feed", mode: "top", items: items.length });
+    }
+
+    if (params.get("weekly") === "1") {
+      if (!seeded) {
+        return Response.json({
+          ok: true,
+          rebuild: "feed",
+          mode: "weekly",
+          skipped: true,
+          reason: "not_seeded",
+        });
+      }
+      const { items, weeklyItem } = await this.rebuildWeeklyAndRefresh();
+      return Response.json({
+        ok: true,
+        rebuild: "feed",
+        mode: "weekly",
+        weekly: weeklyItem !== null,
+        items: items.length,
+      });
+    }
+
+    if (tid !== null) {
+      if (!seeded) {
+        return Response.json({
+          ok: true,
+          rebuild: "feed",
+          mode: "incremental",
+          tid,
+          skipped: true,
+          reason: "not_seeded",
+        });
+      }
+      const segmentItems = await buildTournamentFeedItems(db, tid);
+      await replaceFeedSegment(db, `tournament:${tid}`, segmentItems);
+      const { weeklyItem } = await this.rebuildWeeklyAndRefresh();
+      return Response.json({
+        ok: true,
+        rebuild: "feed",
+        mode: "incremental",
+        tid,
+        items: segmentItems.length,
+        weekly: weeklyItem !== null,
+      });
+    }
+
+    const force = params.get("force") === "1";
+    if (!force && seeded && (await hasUsableFeedReadModel(db))) {
+      return Response.json({
+        ok: true,
+        rebuild: "feed",
+        mode: "full",
+        skipped: true,
+        reason: "already_seeded",
+      });
+    }
+
+    const tids = await listFeedTournamentIds(db);
+    for (const id of tids) {
+      const segmentItems = await buildTournamentFeedItems(db, id);
+      await replaceFeedSegment(db, `tournament:${id}`, segmentItems);
+    }
+    await deleteFeedTournamentSegmentsExcept(db, tids);
+    const { items, weeklyItem } = await this.rebuildWeeklyAndRefresh();
+    await setFeedMeta(db, "seeded", "1");
+    await setFeedMeta(db, "seed_attempts", "0");
+    await setFeedMeta(db, "seed_last_attempt_at", "");
+    return Response.json({
+      ok: true,
+      rebuild: "feed",
+      mode: "full",
+      tournaments: tids,
+      items: items.length,
+      weekly: weeklyItem !== null,
+    });
+  }
+
+  /** 周报段重算 + feed/0 刷新（top50）+ DO storage 镜像 + 周报 meta：weekly/incremental/full 共用。 */
+  private async rebuildWeeklyAndRefresh(): Promise<{
+    items: FeedItemDTO[];
+    weeklyItem: FeedItemDTO | null;
+  }> {
+    const db = this.env.DB;
+    const weekly = await buildWeekly(db);
+    const weeklyItem = weeklyToFeedItem(weekly);
+    await replaceWeeklySegment(db, weeklyItem);
+    const items = await refreshFeedReadModel(db);
+    await this.mirrorFeedStorage(items);
+    await setFeedMeta(db, "weekly_week", shanghaiMonday(new Date()));
+    await setFeedMeta(db, "weekly_attempts", "0");
+    return { items, weeklyItem };
+  }
+
+  /** DO storage 保留一份 feed/0 镜像：本地调试入口直接可读。 */
+  private async mirrorFeedStorage(items: unknown): Promise<void> {
+    await this.ctx.storage.put(readKey("feed", 0), JSON.stringify({ items }));
   }
 
   /** 三件套一次批量写（单事务）：Task 6 发布迁移用，避免三份构建各开一次写。 */
@@ -313,7 +488,8 @@ export class ComputeDO extends DurableObject<Bindings> {
       return JSON.stringify({ report });
     }
     if (kind === "feed") {
-      return JSON.stringify({ items: await buildFeed(this.env.DB, { limit: 50 }) });
+      // feed 由 rebuildFeed 独立处理；走到这里说明调用方绕过了组合校验。
+      throw new RebuildHttpError(400, { ok: false, message: "feed read model must be rebuilt via rebuildFeed" });
     }
     if (tid === null) throw new RebuildHttpError(400, { ok: false, message: "missing tid" });
     if (kind === "standings") return this.buildStandingsBody(tid);

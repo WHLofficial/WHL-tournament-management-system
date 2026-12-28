@@ -49,7 +49,8 @@ export async function writeReadModel(
  * 级联删除后再调用就找不到它们了（只清得掉赛事级三行，战报行变孤儿）。
  *
  * 全局 feed 行（kind='feed', model_key='0'）刻意不在这里清：它跨赛事聚合，
- * 赛事增删由 5 分钟 cron 的 rebuild=feed 全量重写，清掉只会让首页多一次 503。
+ * 赛事级内容由 feed_item 分段在增量重建中替换，全量重建/修复由 feed 任务负责，
+ * 清掉只会让首页多一次 503。
  */
 export async function deleteTournamentReadModels(
   db: D1Database,
@@ -75,9 +76,14 @@ export async function deleteTournamentReadModels(
  */
 export function rebuildReadModel(env: Bindings, query: string): Promise<Response> | null {
   if (!env.COMPUTE) return null;
-  const tid = new URLSearchParams(query).get("tid");
-  // 沿用已上线的 DO ID：赛事级读模型落在 standings:${tid}，全局读模型落 standings:global。
-  const id = env.COMPUTE.idFromName(tid ? `standings:${tid}` : "standings:global");
+  const params = new URLSearchParams(query);
+  const isFeed = params.get("rebuild") === "feed";
+  const tid = params.get("tid");
+  // feed 的 tid 增量会重算 weekly 并改写 feed/0；若按 standings:${tid} 拆到多个 DO，只会
+  // 扩大并发写 feed/0 的面。所有 feed 模式固定进 standings:global；真正让 feed 重建单飞的
+  // 是单一 background-job runner 逐条消费 read-model 任务（DO 本身只串行同一实例的 storage 等待，
+  // 不保证跨请求互斥）。
+  const id = env.COMPUTE.idFromName(isFeed || !tid ? "standings:global" : `standings:${tid}`);
   return env.COMPUTE.get(id).fetch(`https://compute.internal/rebuild?${query}`);
 }
 
@@ -120,14 +126,8 @@ export async function enqueueReadModelRebuildSafe(env: Bindings, query: string):
   }
 }
 
-/** 未命中：先入队重建，再回 503 让客户端重试。 */
-export async function readModelMiss(c: Context<AppEnv>, query: string): Promise<Response> {
-  // 入队失败也不能把本应返回的 503 变成请求异常；读模型是派生数据。
-  try {
-    await enqueueReadModelRebuild(c.env, query);
-  } catch (e) {
-    console.error("read-model enqueue failed:", e instanceof Error ? e.message : e);
-  }
+/** 读模型未命中的统一 503 响应；不负责入队，由调用方选择触发策略。 */
+export function readModelMissResponse(c: Context<AppEnv>): Response {
   return c.body(
     JSON.stringify({ error: "read_model_missing", message: "数据准备中，请稍后重试" }),
     503,
@@ -137,4 +137,15 @@ export async function readModelMiss(c: Context<AppEnv>, query: string): Promise<
       "retry-after": "10",
     }
   );
+}
+
+/** 未命中：先入队重建，再回 503 让客户端重试。 */
+export async function readModelMiss(c: Context<AppEnv>, query: string): Promise<Response> {
+  // 入队失败也不能把本应返回的 503 变成请求异常；读模型是派生数据。
+  try {
+    await enqueueReadModelRebuild(c.env, query);
+  } catch (e) {
+    console.error("read-model enqueue failed:", e instanceof Error ? e.message : e);
+  }
+  return readModelMissResponse(c);
 }

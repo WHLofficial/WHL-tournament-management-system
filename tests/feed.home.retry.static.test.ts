@@ -8,10 +8,15 @@ const home = readFileSync("src/pages/Home.tsx", "utf8");
 const news = readFileSync("src/pages/NewsPage.tsx", "utf8");
 
 describe("首页/快讯页接线 withReadModelRetry（P2-B）", () => {
-  it("Home 的 /api/public/home 请求包在 withReadModelRetry 里", () => {
+  it("Home 的 /api/public/home?feed=0 与 /api/public/feed 请求都包在 withReadModelRetry 里", () => {
     expect(home).toContain('import { withReadModelRetry } from "../lib/retry"');
     // 泛型参数在调用与 URL 之间，允许中间任意字符（含换行），只要求同一表达式内。
-    expect(home).toMatch(/withReadModelRetry\(\(\) =>[\s\S]{0,600}?"\/api\/public\/home\?limit=16"/);
+    expect(home).toMatch(
+      /withReadModelRetry\(\(\) =>[\s\S]{0,600}?"\/api\/public\/home\?feed=0&limit=16"/,
+    );
+    expect(home).toMatch(
+      /withReadModelRetry\(\(\) =>[\s\S]{0,600}?"\/api\/public\/feed\?limit=16&withReactions=1"/,
+    );
   });
 
   it("NewsPage 的 /api/public/feed 请求包在 withReadModelRetry 里，done 口径不变", () => {

@@ -114,6 +114,7 @@ describe("生命周期：发布/回退/删除", () => {
     expect(res.status).toBe(200);
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=all&tid=8", status: "pending" },
+      { kind: "read-model", payload: "rebuild=feed&tid=8", status: "pending" },
     ]);
     expect(waits).toEqual([]);
     expect(sqlGet(sqlite, "SELECT status FROM tournament WHERE id = 8")).toEqual({
@@ -181,14 +182,19 @@ describe("生命周期：发布/回退/删除", () => {
       tournament_id: 8,
     });
     const queued = jobs(sqlite);
-    expect(queued).toHaveLength(1);
-    expect(queued[0].kind).toBe("injury-recalc");
-    expect(queued[0].status).toBe("pending");
-    expect(JSON.parse(queued[0].payload)).toMatchObject({
+    expect(queued).toHaveLength(2);
+    const scan = queued.find((j) => j.kind === "injury-recalc");
+    expect(scan?.status).toBe("pending");
+    expect(JSON.parse(scan!.payload)).toMatchObject({
       scope: "tournament",
       trigger: "tournament_archive",
       tournamentId: 8,
       readModelQueries: ["rebuild=all&tid=8"],
+    });
+    expect(queued.find((j) => j.kind === "read-model")).toEqual({
+      kind: "read-model",
+      payload: "rebuild=feed&tid=8",
+      status: "pending",
     });
     expect(waits).toEqual([]);
   });

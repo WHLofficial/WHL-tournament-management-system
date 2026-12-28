@@ -7,6 +7,7 @@ import { BULK_MAX, NAME_MAX, parseBulkLine } from "../../lib/teamBulk";
 import { teamCodes, teamMembers } from "../../lib/authClient";
 import { listTeamInjuries } from "../../lib/injury";
 import { enqueueReadModelRebuildSafe } from "../../lib/read-model";
+import { enqueueFeedRebuildForTeam } from "../../lib/feed-control";
 import { SQUAD_PLAYERS_SQL } from "../../lib/squad";
 
 const app = new Hono<AppEnv>();
@@ -196,6 +197,7 @@ app.patch("/:id", async (c) => {
   }
   // 队名会进 toplists/stats 的展示口径：改名成功后入队一次全局重建。
   await enqueueReadModelRebuildSafe(c.env, "rebuild=active&kinds=toplists,stats");
+  await enqueueFeedRebuildForTeam(c.env, id);
   return c.json({ ok: true });
 });
 
@@ -244,6 +246,7 @@ app.put("/:id/logo", async (c) => {
   await c.env.DB.prepare("UPDATE team SET logo_key = ? WHERE id = ?").bind(res.key, id).run();
   await deleteImage(c, team.logo_key);
   await enqueueReadModelRebuildSafe(c.env, "rebuild=active&kinds=toplists,stats");
+  await enqueueFeedRebuildForTeam(c.env, id);
   return c.json({ logoUrl: mediaUrl(res.key) });
 });
 
@@ -257,6 +260,7 @@ app.delete("/:id/logo", async (c) => {
   await c.env.DB.prepare("UPDATE team SET logo_key = NULL WHERE id = ?").bind(id).run();
   await deleteImage(c, team.logo_key);
   await enqueueReadModelRebuildSafe(c.env, "rebuild=active&kinds=toplists,stats");
+  await enqueueFeedRebuildForTeam(c.env, id);
   return c.json({ ok: true });
 });
 

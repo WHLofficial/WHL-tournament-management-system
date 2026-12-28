@@ -16,6 +16,7 @@ import {
   fetchScoringEvents,
   fetchStageMaxRounds,
   fetchTournamentFinished,
+  fetchTournamentFinishedDesc,
   rankRowsSimple,
   redCardBanSuffix,
   roundLabel,
@@ -58,7 +59,7 @@ import { BYE_NOTE } from "../../shared/matchNotes";
 const WEEK_DAYS = 7;
 
 // 时刻 → 所在上海周的周一（YYYY-MM-DD）
-function shanghaiMonday(d: Date): string {
+export function shanghaiMonday(d: Date): string {
   return mondayOfDateStr(shanghaiDateStr(d.getTime()));
 }
 
@@ -663,12 +664,51 @@ export function filterRecapByCutoff<T extends { last_at: string | null }>(
   return rows.filter((r) => r.last_at === null || r.last_at >= cutoff);
 }
 
-export async function buildFeed(
+// 周报 → feed 条目（buildFeed 与段构建/周报刷新共用）：无比赛周返回 null；
+// before 存在且周报时刻不早于 before 时返回 null（分页游标口径）。
+export function weeklyToFeedItem(
+  weekly: WeeklyDTO,
+  opts?: { before?: string },
+): FeedItemDTO | null {
+  if (weekly.played <= 0) return null;
+  const weeklyAt = weekly.matches[0]?.finishedAt ?? `${weekly.weekStart}T00:00:00Z`;
+  const before = opts?.before;
+  if (before && weeklyAt >= before) return null;
+  const wkInjuries = weekly.injuries ?? [];
+  const wkOut = wkInjuries.filter((f) => f.outMatches > 0).length;
+  return {
+    id: `weekly:${weekly.weekStart}`,
+    kind: "weekly",
+    at: weeklyAt,
+    weekStart: weekly.weekStart,
+    title: weeklyTitle(`wkt:${weekly.weekStart}`, {
+      label: `${weekly.label}${weekly.isFallback ? "（上周）" : ""}`,
+      played: weekly.played,
+      goals: weekly.goals,
+      topScorerName: weekly.topScorer?.name,
+      topScorerGoals: weekly.topScorer?.goals,
+    }),
+    body:
+      pickText(`wk:${weekly.weekStart}`, [
+        `${weekly.played} 场比赛共打进 ${weekly.goals} 球${weekly.topScorer ? `，射手王是 ${weekly.topScorer.name}（${weekly.topScorer.goals} 球）` : ""}`,
+        `本周 ${weekly.played} 战收获 ${weekly.goals} 球${weekly.topScorer ? `，${weekly.topScorer.name} 以 ${weekly.topScorer.goals} 球领跑射手榜` : ""}`,
+      ]) +
+      // 周报伤情分句同 #8 门槛：全周无人挂缺阵且无重伤时不拼（audit #8）
+      (wkInjuries.some((f) => f.outMatches > 0 || f.severity === "major")
+        ? `；${wkInjuries.length} 人受伤${wkOut > 0 ? pickText(`wko:${weekly.weekStart}`, INJURY_OUT_TAIL)(wkOut) : pickText(`wkc:${weekly.weekStart}`, INJURY_CLEAR_TAIL)}`
+        : ""),
+  };
+}
+
+// tid 存在时：只算该赛事的整段条目（buildTournamentFeedItems），不截断、不拼周报；
+// tid 缺省时：全局混排 1–50 条（buildFeed），行为与原实现一致。
+async function buildFeedInternal(
   db: D1Database,
-  opts: { limit?: number; before?: string } = {},
+  opts: { limit?: number; before?: string; tid?: number; includeWeekly?: boolean } = {},
 ): Promise<FeedItemDTO[]> {
-  const cap = Math.min(Math.max(opts.limit ?? 15, 1), 50);
-  const before = opts.before;
+  const tid = opts.tid;
+  const cap = tid !== undefined ? Number.MAX_SAFE_INTEGER : Math.min(Math.max(opts.limit ?? 15, 1), 50);
+  const before = tid !== undefined ? undefined : opts.before;
   const items: FeedItemDTO[] = [];
 
   // 请求内记忆化：同一批阶段 id 在一轮 buildFeed 里被问三次（窗口 / 红牌 / 综述），
@@ -705,7 +745,10 @@ export async function buildFeed(
     stage_kind: "elim" | "round_robin" | "group" | "qualifier";
     stage_name: string | null;
   };
-  const windowP = fetchFinishedWindow(db, Math.max(cap * 3, 40), before);
+  const windowP =
+    tid === undefined
+      ? fetchFinishedWindow(db, Math.max(cap * 3, 40), before)
+      : fetchTournamentFinishedDesc(db, tid);
   const redP = db
     .prepare(
       `SELECT me.id, me.type, me.created_at, p.name AS player_name,
@@ -717,10 +760,11 @@ export async function buildFeed(
        JOIN tournament t ON t.id = s.tournament_id
        LEFT JOIN player p ON p.id = me.player_id
        WHERE me.type IN ('red', 'red_2y') AND t.status != 'draft'
+         ${tid !== undefined ? "AND t.id = ?" : ""}
          ${before ? "AND me.created_at < ?" : ""}
        ORDER BY me.created_at DESC, me.id DESC LIMIT ${cap}`
     )
-    .bind(...(before ? [before] : []))
+    .bind(...(tid !== undefined ? [tid] : []), ...(before ? [before] : []))
     .all<RedRow>();
   const auditP = db
     .prepare(
@@ -737,10 +781,11 @@ export async function buildFeed(
        JOIN entry ae ON ae.id = m.away_entry_id
        JOIN team at ON at.id = ae.team_id
        WHERE a.action = 'match_rescore' AND t.status != 'draft'
+         ${tid !== undefined ? "AND t.id = ?" : ""}
          ${before ? "AND a.created_at < ?" : ""}
        ORDER BY a.id DESC LIMIT ${cap}`
     )
-    .bind(...(before ? [before] : []))
+    .bind(...(tid !== undefined ? [tid] : []), ...(before ? [before] : []))
     .all<AuditRow>();
   const recapP = db
     .prepare(
@@ -752,6 +797,7 @@ export async function buildFeed(
        JOIN tournament t ON t.id = s.tournament_id
        WHERE t.status != 'draft' AND m.home_entry_id IS NOT NULL AND m.away_entry_id IS NOT NULL
          AND COALESCE(m.note, '') != '${BYE_NOTE}'
+         ${tid !== undefined ? "AND s.tournament_id = ?" : ""}
          -- 先限定「至少有一场完赛」的轮，缩小 GROUP BY 的输入：规划器原本走 idx_match_stage
          -- 全索引扫描（实测 665 行 → 407 行，−38.8%）。语义等价：某轮若没有任何完赛场次，
          -- COUNT(*) 必然大于 SUM(finished)，HAVING 本就不成立。
@@ -761,9 +807,9 @@ export async function buildFeed(
          AND MAX(m.finished_at) < COALESCE(?, '9999-12-31')
        ORDER BY last_at DESC, stage_id DESC, round DESC LIMIT ${cap}`,
     )
-    .bind(before ?? "9999-12-31")
+    .bind(...(tid !== undefined ? [tid] : []), before ?? "9999-12-31")
     .all<RecapGroupRow>();
-  const weeklyP = buildWeekly(db);
+  const weeklyP = tid === undefined && opts.includeWeekly !== false ? buildWeekly(db) : null;
 
   const window = await windowP;
   const wantedByTid = new Map<number, Set<number>>();
@@ -1226,35 +1272,9 @@ export async function buildFeed(
   }
 
   // 4) 周报条（本周/回退周有比赛才出）——与波 1 同时开算，此处只等结果
-  const weekly = await weeklyP;
-  if (weekly.played > 0) {
-    const weeklyAt = weekly.matches[0]?.finishedAt ?? `${weekly.weekStart}T00:00:00Z`;
-    if (!before || (weeklyAt && weeklyAt < before)) {
-      const wkInjuries = weekly.injuries ?? [];
-      const wkOut = wkInjuries.filter((f) => f.outMatches > 0).length;
-      items.push({
-        id: `weekly:${weekly.weekStart}`,
-        kind: "weekly",
-        at: weeklyAt,
-        weekStart: weekly.weekStart,
-        title: weeklyTitle(`wkt:${weekly.weekStart}`, {
-          label: `${weekly.label}${weekly.isFallback ? "（上周）" : ""}`,
-          played: weekly.played,
-          goals: weekly.goals,
-          topScorerName: weekly.topScorer?.name,
-          topScorerGoals: weekly.topScorer?.goals,
-        }),
-        body:
-          pickText(`wk:${weekly.weekStart}`, [
-            `${weekly.played} 场比赛共打进 ${weekly.goals} 球${weekly.topScorer ? `，射手王是 ${weekly.topScorer.name}（${weekly.topScorer.goals} 球）` : ""}`,
-            `本周 ${weekly.played} 战收获 ${weekly.goals} 球${weekly.topScorer ? `，${weekly.topScorer.name} 以 ${weekly.topScorer.goals} 球领跑射手榜` : ""}`,
-          ]) +
-          // 周报伤情分句同 #8 门槛：全周无人挂缺阵且无重伤时不拼（audit #8）
-          (wkInjuries.some((f) => f.outMatches > 0 || f.severity === "major")
-            ? `；${wkInjuries.length} 人受伤${wkOut > 0 ? pickText(`wko:${weekly.weekStart}`, INJURY_OUT_TAIL)(wkOut) : pickText(`wkc:${weekly.weekStart}`, INJURY_CLEAR_TAIL)}`
-            : ""),
-      });
-    }
+  if (weeklyP) {
+    const weeklyItem = weeklyToFeedItem(await weeklyP, before ? { before } : undefined);
+    if (weeklyItem) items.push(weeklyItem);
   }
 
   // 混排：at 倒序（null 沉底），同刻按 id 保序
@@ -1265,6 +1285,21 @@ export async function buildFeed(
     return a.id < b.id ? -1 : 1;
   });
   return items.slice(0, cap);
+}
+
+// 单赛事整段条目（feed_item segment='tournament:{tid}' 的原料）：不截断、不拼周报。
+export async function buildTournamentFeedItems(
+  db: D1Database,
+  tid: number,
+): Promise<FeedItemDTO[]> {
+  return buildFeedInternal(db, { tid, includeWeekly: false });
+}
+
+export async function buildFeed(
+  db: D1Database,
+  opts: { limit?: number; before?: string } = {},
+): Promise<FeedItemDTO[]> {
+  return buildFeedInternal(db, opts);
 }
 
 // ---------- 轮次综述页（/tournaments/:tid/round/:sid/:round） ----------

@@ -282,6 +282,7 @@ describe("读模型触发：终场报分", () => {
     });
     expect(rows.filter((j) => j.kind === "read-model").map((j) => j.payload)).toEqual([
       "rebuild=standings,stats&tid=7",
+      "rebuild=feed&tid=7",
     ]);
   });
 
@@ -297,6 +298,7 @@ describe("读模型触发：终场报分", () => {
     await drainFinish(env, 800);
     expect(jobs(sqlite).filter((j) => j.kind === "read-model").map((j) => j.payload)).toEqual([
       "rebuild=standings,stats&tid=7",
+      "rebuild=feed&tid=7",
     ]);
     expect(jobs(sqlite).filter((j) => j.kind === "injury-recalc")).toHaveLength(1);
   });
@@ -333,10 +335,11 @@ describe("读模型触发：已完赛场事件修正", () => {
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=toplists,stats,report&tid=7&mid=800", status: "pending" },
+      { kind: "read-model", payload: "rebuild=feed&tid=7", status: "pending" },
     ]);
   });
 
-  it("入队失败不影响完赛场事件写入：仍 200、无 job、console.error 一次", async () => {
+  it("入队失败不影响完赛场事件写入：仍 200、无 job、console.error 两次", async () => {
     const { env, sqlite } = freshEnv();
     addPlayers(sqlite);
     stubCompute(env);
@@ -357,8 +360,9 @@ describe("读模型触发：已完赛场事件修正", () => {
       expect(
         sqlGet<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM match_event WHERE match_id = 800")!.n,
       ).toBe(1);
-      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy).toHaveBeenCalledTimes(2);
       expect(errSpy).toHaveBeenCalledWith("read-model enqueue failed:", "模拟入队失败");
+      expect(errSpy).toHaveBeenCalledWith("feed enqueue failed:", "模拟入队失败");
     } finally {
       errSpy.mockRestore();
     }
@@ -379,6 +383,7 @@ describe("读模型触发：已完赛场事件修正", () => {
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=toplists,stats,report&tid=7&mid=800", status: "pending" },
+      { kind: "read-model", payload: "rebuild=feed&tid=7", status: "pending" },
     ]);
   });
 
@@ -397,10 +402,11 @@ describe("读模型触发：已完赛场事件修正", () => {
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=toplists,stats,report&tid=7&mid=800", status: "pending" },
+      { kind: "read-model", payload: "rebuild=feed&tid=7", status: "pending" },
     ]);
   });
 
-  it("live 场录事件不入队（读模型只看完赛数据）", async () => {
+  it("live 场录事件只入队 feed 分段重建（读模型 toplists 只看完赛数据）", async () => {
     const { env, sqlite } = freshEnv();
     addPlayers(sqlite);
     const compute = stubCompute(env);
@@ -411,10 +417,12 @@ describe("读模型触发：已完赛场事件修正", () => {
     expect(res.status).toBe(200);
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
-    expect(jobs(sqlite)).toEqual([]);
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=feed&tid=7", status: "pending" },
+    ]);
   });
 
-  it("live 场 PUT 事件不入队，也不调用 DO/waitUntil", async () => {
+  it("live 场 PUT 事件只入队 feed，不调用 DO/waitUntil", async () => {
     const { env, sqlite } = freshEnv();
     addPlayers(sqlite);
     const compute = stubCompute(env);
@@ -428,10 +436,12 @@ describe("读模型触发：已完赛场事件修正", () => {
     expect(res.status).toBe(200);
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
-    expect(jobs(sqlite)).toEqual([]);
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=feed&tid=7", status: "pending" },
+    ]);
   });
 
-  it("live 场 DELETE 事件不入队，也不调用 DO/waitUntil", async () => {
+  it("live 场 DELETE 事件只入队 feed，不调用 DO/waitUntil", async () => {
     const { env, sqlite } = freshEnv();
     addPlayers(sqlite);
     const compute = stubCompute(env);
@@ -445,7 +455,9 @@ describe("读模型触发：已完赛场事件修正", () => {
     expect(res.status).toBe(200);
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
-    expect(jobs(sqlite)).toEqual([]);
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=feed&tid=7", status: "pending" },
+    ]);
   });
 
   it("pending 场录事件被拒（400），不入队", async () => {
@@ -494,6 +506,7 @@ describe("读模型触发：伤病/名单/球队", () => {
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=toplists&tid=7", status: "pending" },
+      { kind: "read-model", payload: "rebuild=feed&tid=7", status: "pending" },
     ]);
   });
 
@@ -510,6 +523,7 @@ describe("读模型触发：伤病/名单/球队", () => {
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=toplists&tid=7", status: "pending" },
+      { kind: "read-model", payload: "rebuild=feed&tid=7", status: "pending" },
     ]);
     expect(sqlGet(sqlite, "SELECT id FROM injury WHERE id = ?", injuryId)).toBeUndefined();
   });
@@ -527,6 +541,7 @@ describe("读模型触发：伤病/名单/球队", () => {
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=toplists&tid=7", status: "pending" },
+      { kind: "read-model", payload: "rebuild=feed&tid=7", status: "pending" },
     ]);
   });
 
@@ -632,7 +647,7 @@ describe("读模型触发：赛事/报名/赛程", () => {
     ]);
   });
 
-  it("赛事改名 PATCH 不入队：读模型 body 不嵌赛事名", async () => {
+  it("赛事改名 PATCH 入队 feed 分段重建（读模型 body 不嵌赛事名）", async () => {
     const { env, sqlite } = freshEnv();
     seedTournament8(sqlite);
     const compute = stubCompute(env);
@@ -650,7 +665,9 @@ describe("读模型触发：赛事/报名/赛程", () => {
     });
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
-    expect(jobs(sqlite)).toEqual([]);
+    expect(jobs(sqlite)).toEqual([
+      { kind: "read-model", payload: "rebuild=feed&tid=8", status: "pending" },
+    ]);
   });
 
   it("同分规则 PATCH 入队 rebuild=standings&tid=8（影响积分榜排序）", async () => {
@@ -676,6 +693,7 @@ describe("读模型触发：赛事/报名/赛程", () => {
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=standings&tid=8", status: "pending" },
+      { kind: "read-model", payload: "rebuild=feed&tid=8", status: "pending" },
     ]);
   });
 
@@ -746,6 +764,7 @@ describe("读模型触发：赛事/报名/赛程", () => {
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=toplists&tid=8", status: "pending" },
+      { kind: "read-model", payload: "rebuild=feed&tid=8", status: "pending" },
     ]);
   });
 
@@ -761,10 +780,11 @@ describe("读模型触发：赛事/报名/赛程", () => {
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
       { kind: "read-model", payload: "rebuild=toplists&tid=8", status: "pending" },
+      { kind: "read-model", payload: "rebuild=feed&tid=8", status: "pending" },
     ]);
   });
 
-  it("单场落场入队 matches scan，请求路径不直接入队读模型、不调用 DO", async () => {
+  it("单场落场入队 matches scan，并直接入队 feed 分段重建、不调用 DO", async () => {
     const { env, sqlite } = freshEnv();
     seedTournament8(sqlite);
     const compute = stubCompute(env);
@@ -790,10 +810,12 @@ describe("读模型触发：赛事/报名/赛程", () => {
         readModelQueries: ["rebuild=toplists&tid=8"],
       }),
     ]);
-    expect(jobs(sqlite).filter((j) => j.kind === "read-model")).toEqual([]);
+    expect(jobs(sqlite).filter((j) => j.kind === "read-model")).toEqual([
+      { kind: "read-model", payload: "rebuild=feed&tid=8", status: "pending" },
+    ]);
   });
 
-  it("批量落场入队 stage scan（schedule_bulk），不直接入队读模型", async () => {
+  it("批量落场入队 stage scan（schedule_bulk），并直接入队 feed 分段重建", async () => {
     const { env, sqlite } = freshEnv();
     seedTournament8(sqlite);
     const compute = stubCompute(env);
@@ -818,7 +840,9 @@ describe("读模型触发：赛事/报名/赛程", () => {
     expect(injuryScans(sqlite)).toEqual([
       stageScan(80, "schedule_bulk", ["rebuild=toplists,stats&tid=8"]),
     ]);
-    expect(jobs(sqlite).filter((j) => j.kind === "read-model")).toEqual([]);
+    expect(jobs(sqlite).filter((j) => j.kind === "read-model")).toEqual([
+      { kind: "read-model", payload: "rebuild=feed&tid=8", status: "pending" },
+    ]);
   });
 
   it("单场落场入队失败不影响落库：仍 201、无 job、console.warn 一次", async () => {
@@ -937,7 +961,9 @@ describe("读模型触发：赛事/报名/赛程", () => {
     expect(injuryScans(sqlite)).toEqual([
       stageScan(80, "schedule_generate", ["rebuild=toplists,stats&tid=8"]),
     ]);
-    expect(jobs(sqlite).filter((j) => j.kind === "read-model")).toEqual([]);
+    expect(jobs(sqlite).filter((j) => j.kind === "read-model")).toEqual([
+      { kind: "read-model", payload: "rebuild=feed&tid=8", status: "pending" },
+    ]);
   });
 
   it("小组赛程生成：先入队 schedule 任务，消费后入队 stage scan", async () => {
@@ -963,11 +989,14 @@ describe("读模型触发：赛事/报名/赛程", () => {
     expect(jobs(sqlite).map((j) => [j.kind, j.status])).toEqual([
       ["schedule", "done"],
       ["injury-recalc", "pending"],
+      ["read-model", "pending"],
     ]);
     expect(injuryScans(sqlite)).toEqual([
       stageScan(80, "schedule_generate", ["rebuild=toplists,stats&tid=8"]),
     ]);
-    expect(jobs(sqlite).filter((j) => j.kind === "read-model")).toEqual([]);
+    expect(jobs(sqlite).filter((j) => j.kind === "read-model")).toEqual([
+      { kind: "read-model", payload: "rebuild=feed&tid=8", status: "pending" },
+    ]);
   });
 
   it("双循环异步任务成功后入队 stage scan", async () => {
@@ -991,11 +1020,14 @@ describe("读模型触发：赛事/报名/赛程", () => {
     expect(jobs(sqlite).map((j) => [j.kind, j.status])).toEqual([
       ["schedule", "done"],
       ["injury-recalc", "pending"],
+      ["read-model", "pending"],
     ]);
     expect(injuryScans(sqlite)).toEqual([
       stageScan(80, "schedule_generate", ["rebuild=toplists,stats&tid=8"]),
     ]);
-    expect(jobs(sqlite).filter((j) => j.kind === "read-model")).toEqual([]);
+    expect(jobs(sqlite).filter((j) => j.kind === "read-model")).toEqual([
+      { kind: "read-model", payload: "rebuild=feed&tid=8", status: "pending" },
+    ]);
   });
 
   it("入队失败不影响手动重算：仍 200、无 job、console.error 一次", async () => {

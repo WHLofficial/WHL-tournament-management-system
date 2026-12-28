@@ -323,6 +323,7 @@ describe("scheduled 5 分钟档", () => {
         }),
       },
       DB: createTestD1(sqlite),
+      COMPUTE: {},
     } as unknown as Bindings;
     const ctx = {
       waitUntil: (p: Promise<unknown>) => {

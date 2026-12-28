@@ -219,6 +219,7 @@ describe("归档前置检查与事务", () => {
     expect(res.status).toBe(200);
     expect(sqlAll(sqlite, "SELECT kind, payload, status FROM background_job")).toEqual([
       { kind: "read-model", payload: "rebuild=all&tid=8", status: "pending" },
+      { kind: "read-model", payload: "rebuild=feed&tid=8", status: "pending" },
     ]);
   });
 });

@@ -1,11 +1,9 @@
-// P2-B（plan 2026-12-09-free-phase2 §P2-B）：feed 全局读模型 + /feed、/home 改读 D1。
-// 口径：
-//   1) ComputeDO rebuild=feed 不需要 tid，body={items: buildFeed(limit:50)}，
-//      写 public_read_model(kind='feed', model_key='0') 与 DO storage read:feed:0；
-//   2) /feed（无 before）与 /home 命中读模型时只做 D1 单行 + slice，请求路径不调用 buildFeed；
-//   3) 有 COMPUTE 且 miss：只入队一行 read-model rebuild=feed 并 503（请求不碰 DO）；
-//   4) 带 before 翻页与无 COMPUTE 环境仍走 live buildFeed（P2-B 已知残留，不假装 Free-safe）。
-// 这里整体 mock 掉 lib/feedNews：请求路径上「不该发生的构建」靠零调用断言钉死。
+// feed 全局读模型 + /feed、/home 改读 D1。
+// ComputeDO 的分段重建模式见 tests/feedRebuild.test.ts；这里只保留请求路径读模型口径：
+//   1) /feed（无 before）与 /home 命中读模型时只做 D1 单行 + slice，请求路径不调用 buildFeed；
+//   2) 有 COMPUTE 且 miss：只入队一行 read-model rebuild=feed 并 503（请求不碰 DO）；
+//   3) 带 before 翻页与无 COMPUTE 环境仍走 live buildFeed（P2-B 已知残留，不假装 Free-safe）。
+// 这里整体 mock 掉 lib/feedNews 的构建出口：请求路径上「不该发生的构建」靠零调用断言钉死。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import type { FeedItemDTO } from "../shared/news";
@@ -16,11 +14,15 @@ import { computeDo, freshEnv as freshDoEnv } from "./readModelFixtures";
 
 const feedMock = vi.hoisted(() => ({ buildFeed: vi.fn() }));
 
-vi.mock("../worker/lib/feedNews", () => ({
-  buildFeed: feedMock.buildFeed,
-  buildWeekly: vi.fn(),
-  buildRoundRecap: vi.fn(),
-}));
+vi.mock("../worker/lib/feedNews", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../worker/lib/feedNews")>();
+  return {
+    ...actual,
+    buildFeed: feedMock.buildFeed,
+    buildWeekly: vi.fn(),
+    buildRoundRecap: vi.fn(),
+  };
+});
 
 const buildFeed = feedMock.buildFeed;
 
@@ -34,7 +36,7 @@ const item = (i: number): FeedItemDTO => ({
 
 const allItems = Array.from({ length: 60 }, (_, i) => item(i));
 
-// /feed 与 /home 仍挂 pubCache(300)：match 恒 miss，把边缘缓存桩成空壳，
+// /feed 挂 pubCache(10)、/home 挂 pubCache(300)：match 恒 miss，把边缘缓存桩成空壳，
 // 断言看的仍是真实 D1 路径；put 吃掉 clone，避免测试环境报 caches 未定义。
 (globalThis as unknown as { caches: unknown }).caches = {
   default: { match: async () => undefined, put: async () => {} },
@@ -137,26 +139,7 @@ type Home = {
   reactions: Record<string, Record<string, number>>;
 };
 
-describe("ComputeDO rebuild=feed", () => {
-  it("不需要 tid：写 feed/0 行与 read:feed:0，body 为 buildFeed(limit=50)", async () => {
-    const { env, store, ctx } = freshDoEnv();
-    const doInstance = computeDo(env, ctx);
-
-    const res = await doInstance.fetch(
-      new Request("https://compute.internal/rebuild?rebuild=feed"),
-    );
-
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, rebuild: "feed", tid: null, mid: null });
-    expect(buildFeed).toHaveBeenCalledWith(env.DB, { limit: 50 });
-
-    const body = JSON.parse((await readReadModel(env.DB, "feed", 0))!) as { items: FeedItemDTO[] };
-    expect(body.items).toHaveLength(50);
-    expect(body.items[0].id).toBe("match:900000");
-    const stored = JSON.parse(store.get("read:feed:0")!) as { items: FeedItemDTO[] };
-    expect(stored.items).toHaveLength(50);
-  });
-
+describe("ComputeDO 非 feed 重建语义", () => {
   it("缺 tid 仍只对 standings/toplists/stats 报错：feed 是唯一无需 tid 的种类", async () => {
     const { env, ctx } = freshDoEnv();
     const doInstance = computeDo(env, ctx);
@@ -197,7 +180,7 @@ describe("/api/public/feed 改读 D1 读模型", () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get("x-read-model")).toBe("d1");
-    expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=10");
     const body = (await res.json()) as { items: FeedItemDTO[] };
     expect(body.items.map((i) => i.id)).toEqual(["match:900000", "match:900001", "match:900002"]);
     expect(buildFeed).not.toHaveBeenCalled();
