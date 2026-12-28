@@ -7,7 +7,7 @@ import type { AdminProxyGrantDTO, ProxySessionDTO } from "../../shared/types";
 
 type StageKind = "elim" | "round_robin" | "group" | "qualifier";
 
-type GrantRow = {
+export type GrantRow = {
   id: number;
   match_id: number;
   team_id: number;
@@ -178,12 +178,11 @@ export async function getGranteeSession(
   return r ? toSession(r, acct) : null;
 }
 
-// 我在代打的清单（战术板身份切换器用）；比赛已开打或已撤销自动消失
-export async function listGranteeSessions(
+// 代打 session 原始行（不含账号姓名映射）：/bootstrap 先只查行，没有代打时就不必拉全账号列表
+export async function listGranteeSessionRows(
   db: D1Database,
   granteeUserId: number,
-  acct: AccountNames,
-): Promise<ProxySessionDTO[]> {
+): Promise<GrantRow[]> {
   const rows = await db
     .prepare(
       `SELECT ${GRANT_SELECT} WHERE g.grantee_user_id = ?
@@ -192,7 +191,20 @@ export async function listGranteeSessions(
     )
     .bind(granteeUserId)
     .all<GrantRow>();
-  return (rows.results ?? []).map((r) => toSession(r, acct));
+  return rows.results ?? [];
+}
+
+export function toGranteeSessions(rows: GrantRow[], acct: AccountNames): ProxySessionDTO[] {
+  return rows.map((r) => toSession(r, acct));
+}
+
+// 我在代打的清单（战术板身份切换器用）；比赛已开打或已撤销自动消失
+export async function listGranteeSessions(
+  db: D1Database,
+  granteeUserId: number,
+  acct: AccountNames,
+): Promise<ProxySessionDTO[]> {
+  return toGranteeSessions(await listGranteeSessionRows(db, granteeUserId), acct);
 }
 
 // 管理端列表：含已撤销/已开赛的（active 标出来），可按赛事或单场过滤

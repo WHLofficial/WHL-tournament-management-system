@@ -18,7 +18,15 @@ import { computeSuspensions, parseSuspensionConfig } from "../lib/suspension";
 import { listActiveInjuries } from "../lib/injury";
 import { SQUAD_PLAYERS_SQL, squadOwnedCountSql } from "../lib/squad";
 import { auditStmt } from "../lib/audit";
-import { accountNames, findGrantForGrantee, findGrantForTeam, getGranteeSession, listGranteeSessions } from "../lib/lineupProxy";
+import {
+  accountNames,
+  findGrantForGrantee,
+  findGrantForTeam,
+  getGranteeSession,
+  listGranteeSessionRows,
+  listGranteeSessions,
+  toGranteeSessions,
+} from "../lib/lineupProxy";
 import { loadPlayerMeta, trimPlayerMetaForPool } from "../lib/playerMeta";
 import { mediaUrl } from "../lib/media";
 import { getTiebreakers, readStandings, readTournamentForm, type StandRow } from "../lib/standings";
@@ -95,10 +103,11 @@ function poolPlayer(
 
 // 本队名单（抽成函数供 /me/team 与教练首屏聚合 /bootstrap 共用）
 async function buildMeTeam(env: AppEnv["Bindings"], tm: number) {
-  const team = await env.DB.prepare("SELECT id, name, logo_key FROM team WHERE id = ?")
-    .bind(tm)
-    .first<{ id: number; name: string; logo_key: string | null }>();
-  const [players, members, entries] = await Promise.all([
+  // 首波四条互不依赖（队名/名单/成员/参赛记录）并行发；player_meta 依赖球员 id，留在下一跳
+  const [team, players, members, entries] = await Promise.all([
+    env.DB.prepare("SELECT id, name, logo_key FROM team WHERE id = ?")
+      .bind(tm)
+      .first<{ id: number; name: string; logo_key: string | null }>(),
     env.DB.prepare(SQUAD_PLAYERS_SQL)
       .bind(tm)
       .all<{ id: number; name: string; number: string | null }>(),
@@ -1013,15 +1022,20 @@ app.get("/proxy/sessions", async (c) => {
 // 段间口径与 /me/team、/tactics、/me/matches、/proxy/sessions 完全一致（共用同一批构造器，不重抄）。
 app.get("/bootstrap", async (c) => {
   const user = c.get("user")!;
-  const [tm, acct] = await Promise.all([
+  // 先并行拿绑定队与代打 session 行；没有代打时不必拉全生态账号列表来解析姓名
+  const [tm, sessionRows] = await Promise.all([
     boundTeamId(c.env, user.id),
-    boundAccounts(c.env).then(accountNames),
+    listGranteeSessionRows(c.env.DB, user.id),
   ]);
+  const sessionsP =
+    sessionRows.length > 0
+      ? boundAccounts(c.env).then((rows) => toGranteeSessions(sessionRows, accountNames(rows)))
+      : Promise.resolve([]);
   const [team, tactics, matches, sessions] = await Promise.all([
     tm ? buildMeTeam(c.env, tm) : Promise.resolve(null),
     tm ? buildTactics(c.env.DB, tm) : Promise.resolve([]),
     tm ? buildMeMatches(c.env.DB, tm) : Promise.resolve([]),
-    listGranteeSessions(c.env.DB, user.id, acct),
+    sessionsP,
   ]);
   return c.json({ team, tactics, matches, sessions });
 });
