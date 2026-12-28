@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { stageTitle } from "../lib/stageTitle";
 import type {
   CarryConfig,
   EntryDTO,
@@ -51,13 +52,6 @@ function elimRoundName(round: number, rounds: number): string {
   if (slots === 4) return "1/4 决赛";
   return `1/${slots} 决赛`;
 }
-
-const stageTitle: Record<StageDTO["kind"], string> = {
-  elim: "淘汰赛",
-  round_robin: "循环赛",
-  group: "小组赛",
-  qualifier: "资格赛",
-};
 
 // 阶段名册（P1 Task 4/5）：管理详情已带 entries/rosterState（含 withdrawn），面板首屏直接用；
 // 只有旧接口没带 entries（undefined）时才回退 GET /stages/:stageId/entries。

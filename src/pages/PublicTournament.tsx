@@ -7,7 +7,7 @@ import { useAuth } from "../auth";
 import { POLL_MS } from "../lib/polling";
 import { FORMAT_LABEL, STATUS_LABEL } from "../labels";
 import { StandingsTables } from "./StandingsTab";
-import { stageTitle } from "./MatchesTab";
+import { stageTitle } from "../lib/stageTitle";
 import { elimRoundName } from "../../shared/rounds";
 import { defaultRoundIndex } from "../../shared/defaultRound";
 import { MatchScore, computeAgg, secondLegNote } from "../components/MatchScore";

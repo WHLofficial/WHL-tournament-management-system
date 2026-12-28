@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, ApiError } from "../api";
 import { Link } from "react-router";
 import { centerActiveRoundChip } from "../lib/roundTabsScroll";
+import { stageTitle } from "../lib/stageTitle";
 import { MatchScore, secondLegNote } from "../components/MatchScore";
 import { TeamLogo } from "../components/TeamLogo";
 import { EventDot } from "../components/Cards";
@@ -16,7 +17,6 @@ import type {
   MatchEventType,
   AdminMatchLineupDTO,
   PlayerDTO,
-  StageDTO,
   SuspensionConfig,
   SuspensionStatusDTO,
   SuspensionsResp,
@@ -49,13 +49,6 @@ const EVENT_LABEL: Record<Exclude<MatchEventType, "red_2y">, string> = {
 const EVENT_NAME: Record<MatchEventType, string> = {
   ...EVENT_LABEL,
   red_2y: "两黄变一红",
-};
-
-export const stageTitle: Record<StageDTO["kind"], string> = {
-  elim: "淘汰赛",
-  round_robin: "循环赛",
-  group: "小组赛",
-  qualifier: "资格赛",
 };
 
 // 终场已改为 202 后台结算：受理 ≠ 结算完成，积分榜/晋级/下一阶段可能还在跑。
