@@ -12,6 +12,8 @@ export class ApiError extends Error {
   }
 }
 
+export const UNAUTHORIZED_EVENT = "whl:unauthorized";
+
 // 服务端约定每个错误响应都带中文 message（worker/index.ts 的 onError 兜底 500 也带）。
 // 但边缘自己产生的错误没有 JSON 体（Cloudflare 超时/错误页是 HTML），res.json() 拿不到东西，
 // 此时只能按状态码给一句能指导动作的话——否则用户只看到「请求失败（504）」，
@@ -52,6 +54,9 @@ export async function api<T>(
     });
     const data: unknown = await res.json().catch(() => null);
     if (!res.ok) {
+      if (res.status === 401 && !path.startsWith("/api/auth/")) {
+        window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+      }
       const err = (data ?? {}) as { message?: string; code?: string; conflicts?: unknown };
       // 用着网站时密码被重置：陈旧会话收到此 403 就硬跳改密码页，不弹错误
       if (res.status === 403 && err.code === "password_change_required") {

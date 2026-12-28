@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { api } from "./api";
+import { useLocation, useNavigate } from "react-router";
+import { api, UNAUTHORIZED_EVENT } from "./api";
 import type { MeEnvelope, MeResp, Role } from "../shared/types";
 
 interface AuthState {
@@ -75,6 +76,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
   }, []);
+
+  const navigate = useNavigate();
+  const location = useLocation();
+  useEffect(() => {
+    function onUnauthorized() {
+      setUser(null);
+      if (location.pathname !== "/login" && location.pathname !== "/register") {
+        navigate("/login", {
+          state: { from: location.pathname + location.search },
+          replace: true,
+        });
+      }
+    }
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, [location.pathname, location.search, navigate]);
 
   return (
     <AuthCtx.Provider value={{ user, loading, authMode, authHome, refresh, applyUser, logout }}>
