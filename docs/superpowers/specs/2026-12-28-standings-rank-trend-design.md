@@ -23,7 +23,7 @@ Tour（赛事系统）的积分榜目前只显示当前名次；Club（俱乐部
 3. Tour 数据页签组件 `StatsDashboard`（公开 `/t/:id?tab=stats` 与管理端赛事管理「数据」tab 共用）展示「排名走势」多队图（方案 A，带阶段/小组与球队下拉）；「我的球队」页 `/my-team` 右栏「赛季状态」卡下方展示本队单队走势图。
 4. Tour `/api/coach/me/season` 的 `season.summary` 附带 `rankTrend`（复用 `readStageStandings` 已挂的快照，不新增接口），供 `/my-team` 右栏单队图使用。
 5. Club 代理接口 `GET /clubs/:id/standing` 在原有当前名次基础上附带该队的 `trend`；Club 详情「战绩」页签的联赛排名区展示单队排名走势。
-6. 历史赛事回填脚本（dry-run 默认，可 `--remote --commit`），以及回填后读模型重建/上线步骤说明。
+6. 历史赛事回填脚本（dry-run 默认，远程写入用 `--remote --commit --yes`，按赛事可通过 `--tournament <id>` 过滤），以及回填后读模型重建/上线步骤说明。
 7. Tour 与 Club 各新增 `recharts`（^3.11.3）依赖并更新 lockfile；两端图表组件用 Recharts 的 `LineChart` 实现。
 
 **不做**
@@ -117,8 +117,8 @@ CREATE INDEX idx_standing_rank_snapshot_tournament
 
 新增 `scripts/backfill-standing-rank-snapshots.ts`（沿用 `scripts/lib/d1.ts` 的 `queryD1`/`applySqlFile` 约定）：
 
-- 默认 dry-run：列出会处理的赛事/阶段/完整轮次数与预计行数，不写库；`--remote --commit` 才执行。
-- 可选参数按赛季/赛事 id 过滤；调用与 worker 相同的快照纯计算（不复制规则）。
+- 默认 dry-run：列出会处理的赛事/阶段/完整轮次数与预计行数，不写库；本地库用 `npx vite-node scripts/backfill-standing-rank-snapshots.ts`，远程先 `--remote` dry-run 核对，写入需同时带 `--commit --yes`（`--remote --commit --yes`）。脚本依赖 worker TS 模块，直接 `node` 运行会因无扩展名 `shared/types` 导入失败，必须经 `vite-node`（已加入 devDependencies）。
+- 可选参数 `--tournament <id>` 按赛事过滤（生产回填建议按赛事分批 commit）；调用与 worker 相同的快照纯计算（不复制规则）。
 - 回填只写 `standing_rank_snapshot`；完成后还需要让既有 `public_read_model kind='standings'` 缓存重建（否则公开接口仍返回旧缓存体，除非缓存过期）。上线步骤里列出：部署迁移/worker → 回填 → 对赛季内赛事触发 standings 读模型重建（现有 `rebuild=standings&tid=` / 管理端重建入口）→ 预热/验证。
 - 回滚：新增表和可选字段是向后兼容的；代码回滚后多余表无害，无需 drop table。
 
@@ -267,7 +267,7 @@ trend?: ClubStandingTrendPoint[];
 
 ## 上线与回滚
 
-1. Tour：应用 migration `0052`（本地/远程）→ 部署 worker 与前端 → 运行 `scripts/backfill-standing-rank-snapshots.ts --remote`（先 dry-run 核对）→ 触发 standings 读模型重建/预热（现有 `rebuild=standings&tid=<id>` 或管理端重建入口）→ 抽查公开接口 `rankTrend` 与页面。
+1. Tour：应用 migration `0052`（本地/远程）→ 部署 worker 与前端 → 先 `npx vite-node scripts/backfill-standing-rank-snapshots.ts --remote` dry-run 核对，再按赛事分批 `--remote --tournament <id> --commit --yes` 回填 → 触发 standings 读模型重建/预热（现有 `rebuild=standings&tid=<id>` 或管理端重建入口）→ 抽查公开接口 `rankTrend` 与页面。
 2. Club：确认 Tour 线上 `/standings` 已带 `rankTrend` 后部署 club worker + web（`TOUR_API_BASE` 指向同源）；旧缓存 5 分钟内自然失效，必要时手动清缓存。
 3. 回滚：Tour 回滚 worker/前端后可选保留新表；Club 回滚代码后旧 `ClubStanding` 无 `trend` 正常；无破坏性数据迁移。
 4. 版本号与 VERSIONS.md 按仓库发布惯例在实现阶段处理。
