@@ -3,7 +3,7 @@ import { lazy, type ComponentType, type LazyExoticComponent } from "react";
 export const CHUNK_RELOAD_KEY = "whl:lazy-chunk-reload";
 
 const CHUNK_ERROR_RE =
-  /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Loading chunk [\w-]+ failed/i;
+  /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Loading chunk [\w-]+ failed|Unable to preload CSS/i;
 
 export function isChunkLoadError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;

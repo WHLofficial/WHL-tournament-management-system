@@ -29,6 +29,7 @@ describe("isChunkLoadError", () => {
     expect(isChunkLoadError(new Error("error loading dynamically imported module"))).toBe(true);
     expect(isChunkLoadError(new Error("Importing a module script failed."))).toBe(true);
     expect(isChunkLoadError(new Error("Loading chunk 42 failed."))).toBe(true);
+    expect(isChunkLoadError(new Error("Unable to preload CSS for /assets/x.css"))).toBe(true);
     const named = new Error("x");
     named.name = "ChunkLoadError";
     expect(isChunkLoadError(named)).toBe(true);
