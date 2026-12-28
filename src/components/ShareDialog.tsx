@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { downloadCanvas } from "../lib/share";
 
 // 分享预览弹窗：绘制分享卡 + 保存/转发 + 复制链接
@@ -10,16 +10,22 @@ export function ShareDialog({
   title,
   url,
   draw,
+  controls,
+  redrawKey,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   url: string;
   draw: (canvas: HTMLCanvasElement) => Promise<void> | void;
+  controls?: ReactNode;
+  redrawKey?: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawRef = useRef(draw);
   drawRef.current = draw;
+  // 绘制请求序号：redrawKey 变化/关窗时让在途请求失效，防止旧图覆盖新图
+  const drawSeq = useRef(0);
   const [imgSrc, setImgSrc] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyFallback, setCopyFallback] = useState(false);
@@ -28,18 +34,36 @@ export function ShareDialog({
   // 微信内置浏览器（Android X5 / iOS WKWebView）没有下载与地址栏，靠长按图片保存
   const isWeChat = /MicroMessenger/i.test(navigator.userAgent);
 
+  // 每次打开重置弹窗状态；绘制拆到独立 effect 以便 redrawKey 触发重绘
   useEffect(() => {
     if (!open) return;
     setImgSrc(null);
     setCopied(false);
     setCopyFallback(false);
     setErr(null);
+  }, [open]);
+
+  // 绘制分享卡：依赖 open/redrawKey；旧请求完成时序号不匹配则丢弃，重绘期间保留旧图
+  useEffect(() => {
+    if (!open) return;
+    const seq = ++drawSeq.current;
     const c = canvasRef.current;
     if (!c) return;
     Promise.resolve(drawRef.current(c))
-      .then(() => setImgSrc(c.toDataURL("image/png")))
-      .catch(() => setErr("生成分享图失败"));
-  }, [open]);
+      .then(() => {
+        if (drawSeq.current !== seq) return;
+        setImgSrc(c.toDataURL("image/png"));
+        setErr("");
+      })
+      .catch(() => {
+        if (drawSeq.current !== seq) return;
+        setErr("生成分享图失败");
+      });
+    return () => {
+      // redrawKey 变化或关窗：使在途请求失效
+      drawSeq.current++;
+    };
+  }, [open, redrawKey]);
 
   // 系统分享面板（带图片文件）的可用性探测一次即可
   useEffect(() => {
@@ -105,7 +129,10 @@ export function ShareDialog({
 
   return (
     <div className="share-dialog-mask" onClick={onClose}>
-      <div className="share-dialog" onClick={(e) => e.stopPropagation()}>
+      <div
+        className={`share-dialog${controls ? " share-dialog--controls" : ""}`}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="share-dialog-head">
           <h3>{title}</h3>
           <button type="button" className="share-close" onClick={onClose} aria-label="关闭">
@@ -125,6 +152,7 @@ export function ShareDialog({
             aria-label="分享链接"
           />
         )}
+        {controls}
         <div className="share-actions">
           {(canShareFiles || !isWeChat) && (
             <button type="button" className="btn" onClick={save}>
