@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 让 Tour 公开/管理积分榜和 Club 战绩页都能展示「每轮结束后的联赛排名走势图」：后端以快照表保存每阶段每组每队每轮名次，前端用 Recharts 绘制（Tour 多队背景线 + 选中队高亮，方案 A；Club 单队线）。
+**Goal:** 让 Tour「数据」页签与「我的球队」右栏、以及 Club 战绩页都能展示「每轮结束后的联赛排名走势图」：后端以快照表保存每阶段每组每队每轮名次，前端用 Recharts 绘制（Tour 数据页签为多队背景线 + 选中队高亮，方案 A；MyTeam 右栏与 Club 为单队线）。
 
-**Architecture:** 新增 `standing_rank_snapshot` 表，由 `worker/lib/standings.ts` 的积分榜重算链路同批写入（复用一套纯计分/排序函数），读取端在 `readStageStandings` 批量挂 `rankTrend` 点列；Club 通过既有代理接口把命中行的 `rankTrend` 转成 `trend`。前端各自新增 Recharts 图表组件与纯数据处理函数。回填脚本只写快照，随后重建 standings 读模型。
+**Architecture:** 新增 `standing_rank_snapshot` 表，由 `worker/lib/standings.ts` 的积分榜重算链路同批写入（复用一套纯计分/排序函数），读取端在 `readStageStandings` 批量挂 `rankTrend` 点列；`/api/coach/me/season` 的 `summary` 附带本队 `rankTrend`；Club 通过既有代理接口把命中行的 `rankTrend` 转成 `trend`。Tour 前端在 `StatsDashboard`（公开/管理共用）与 `SeasonRail` 集成 Recharts 图表，Club 在战绩页集成单队图。回填脚本只写快照，随后重建 standings 读模型。
 
 **Tech Stack:** TypeScript、Cloudflare Workers/D1 (SQLite)、Hono、Vitest + node:sqlite（Tour worker 测试）或 D1 测试夹具、React 19、Vite 6、Recharts ^3.11.3、手写 CSS。
 
@@ -15,7 +15,7 @@
 ## Global Constraints
 
 - 以 spec 为唯一需求来源；按本计划任务顺序执行，每个任务独立提交（每个 Task 的 commit 步骤）。
-- Tour 实现从 `main` 最新提交 `58299e2` 拉独立分支/worktree；Club 仓库 `C:/Users/bhdjb/whlProgram/WHL-club-operations-platform` 当前工作区已有大量未提交改动与未跟踪文件，**必须从 `HEAD` (`8e57c8c`) 建独立 worktree**，绝不清理或顺手提交既有改动。
+- Tour 实现从 `main` 最新提交 `58299e2` 拉独立分支/worktree（已建 `C:/Users/bhdjb/.zcode/worktrees/301f/WHL-standings-trend`，分支 `feat/standings-rank-trend`）；Club 仓库 `C:/Users/bhdjb/whlProgram/WHL-club-operations-platform` 当前工作区已有大量未提交改动与未跟踪文件，**必须使用独立 worktree**：已建 `C:/Users/bhdjb/.zcode/worktrees/301f/WHL-club-standings-trend`，分支 `feat/standings-rank-trend`，基线 `20a64d2`（实现时 Club 主仓 HEAD；绝不清理或顺手提交既有改动）。
 - 不新增图表库以外的依赖；两端只加 `recharts@^3.11.3`；不引入 ECharts/Chart.js/uPlot/日期库。
 - 不改既有积分榜接口路由、响应字段名与 `ReadModelKind`；`rankTrend`/`trend` 缺失时保持向后兼容（返回 `[]` 或省略，按 spec）。
 - 不修改 Club 现有 standing 摘要字段语义；`position` 仍为行下标+1。
@@ -33,27 +33,30 @@
 2. **阶段改为淘汰/资格赛后残留旧快照继续展示** → Task 2 的清理测试：`buildStandingsForOneStageStmts` 与 `buildStandingsForStagesStmts` 对 `elim`/`qualifier` 阶段发出删除快照语句并清空旧行。
 3. **展示轮次映射缺失或同一阶段轮次存在多 leg 映射时取错 `displayRound`** → Task 3 的 API 测试：多映射取 `MAX(display_round)`，无映射为 `null`；`round` 仍为非法时该点被忽略。另外 h2h 同分链必须截至该轮而非全阶段 → Task 1 的 h2h 翻转测试。
 4. **Club 代理遇到旧响应无 `rankTrend` 或畸形点导致契约脏数据/破坏既有字段** → Task 7 测试：旧响应 `trend=[]`；非法点被过滤；非命中/失败分支保持原 body 精确；缓存值包含 `trend`。
-5. **Recharts 在 390px 多队/长队名/单轮/空数据或 jsdom 无 `ResizeObserver` 时崩溃、溢出、无法键盘读数** → Task 5/6/8 单测（mock `ResizeObserver`、单点/空数据/切换回查）与 Task 9 的 1440/390 真实浏览器截图验收。
+5. **Recharts 在 390px 数据页签多队、320px MyTeam 右栏、长队名/单轮/空数据或 jsdom 无 `ResizeObserver` 时崩溃、溢出、无法键盘读数** → Task 5/6/8 单测（mock `ResizeObserver`、单点/空数据/切换回查、StatsDashboard 阶段组选择、SeasonRail 条件渲染）与 Task 9 的 1440/390 数据页签 + 1440/390 MyTeam 右栏 + Club 真实浏览器截图验收。
 
 ---
 
 ## File Structure
 
-### Tour (`C:/Users/bhdjb/.zcode/worktrees/.../WHL-standings-trend-spec`，从 `main` 新建实现 worktree)
+### Tour (`C:/Users/bhdjb/.zcode/worktrees/301f/WHL-standings-trend`，分支 `feat/standings-rank-trend`，从 `main` 58299e2 新建)
 
 - Create `migrations/0052_standing_rank_snapshot.sql`
 - Modify `worker/lib/standings.ts` — 导出共享计分 helper、`buildRankSnapshotRows`、重算写快照/清理、读取挂 `rankTrend`
-- Modify `shared/types.ts` — `StandingTrendPointDTO`、`StandingRowDTO.rankTrend?`
+- Modify `shared/types.ts` — `StandingTrendPointDTO`、`StandingRowDTO.rankTrend?`、`CoachMeSeasonResp.season.summary.rankTrend`
+- Modify `worker/routes/coach.ts` — `/api/coach/me/season` 的 `summary.rankTrend`
 - Create `scripts/lib/standingsBackfill.ts` — 回填纯规划逻辑与 SQL 生成
 - Create `scripts/backfill-standing-rank-snapshots.ts` — CLI（dry-run / `--remote --commit`）
 - Create `src/lib/rankTrend.ts` — 图表数据纯函数
-- Create `src/components/RankTrendChart.tsx` — Recharts 图表组件
-- Modify `src/pages/StandingsTab.tsx` — 每组表格后挂图表
-- Modify `src/styles.css` — rank-trend 样式
+- Create `src/components/RankTrendChart.tsx` — Recharts 图表组件（multi 方案 A + single）
+- Modify `src/components/StatsDashboard.tsx` — 数据页签「排名走势」区块（独立 standings 请求、阶段/小组选择、错误/空态）
+- Modify `src/pages/myteam/SeasonRail.tsx` — 右栏赛季状态与最近五场之间插入单队趋势卡
+- Modify `src/styles.css` — rank-trend / mt-rank-trend / stats-rank-trend 样式
 - Modify `package.json`、`package-lock.json` — recharts
-- Tests: Create `tests/standings.snapshot.test.ts`、`tests/standings.snapshot.write.test.ts`、`tests/standings.rankTrend.api.test.ts`、`tests/standings.backfill.test.ts`、`tests/rankTrend.test.ts`、`tests/rankTrend.ui.test.tsx`；Modify `tests/standings.ui.test.tsx`、`tests/readModel.rebuild.test.ts`
+- **不改** `src/pages/StandingsTab.tsx` 与 `tests/standings.ui.test.tsx`
+- Tests: Create `tests/standings.snapshot.test.ts`、`tests/standings.snapshot.write.test.ts`、`tests/standings.rankTrend.api.test.ts`、`tests/standings.backfill.test.ts`、`tests/rankTrend.test.ts`、`tests/rankTrend.ui.test.tsx`、`tests/statsDashboard.rankTrend.ui.test.tsx`；Modify `tests/readModel.rebuild.test.ts`、`tests/coach.status.routes.test.ts`、`tests/myteam.ui.test.tsx`、`tests/public.schedule.ui.test.tsx`、`tests/tournamentManage.tab-url.test.tsx`（按新增 `/standings` 请求补 mock）
 
-### Club (`C:/Users/bhdjb/whlProgram/WHL-club-operations-platform` 的独立 worktree)
+### Club (`C:/Users/bhdjb/.zcode/worktrees/301f/WHL-club-standings-trend`，分支 `feat/standings-rank-trend`，基线 20a64d2；主仓既有脏文件勿碰)
 
 - Modify `src/contract/batch4.ts` — `ClubStandingTrendPoint`、`ClubStanding.trend?`
 - Modify `src/worker/routes/clubs.ts` — `pickStanding` 解析 trend、`loadStanding` 透传
@@ -195,7 +198,7 @@ git commit -m "feat(standings): 排名快照表与逐轮排名纯计算"
    - 再把 round2 某场 `UPDATE match SET status='pending' WHERE ...` 后 rebuild → 只剩 round1 快照，round2 旧快照已删。
 2. `it("阶段改为 elim/qualifier 时清理旧快照")`：先跑 stage 80 生成快照；`UPDATE stage SET kind='elim' WHERE id=80`；调用 `db.batch(await buildStandingsForOneStageStmts(db, 80))` → `SELECT COUNT(*) FROM standing_rank_snapshot WHERE stage_id=80` 为 0；恢复 kind 重建快照，再 `UPDATE stage SET kind='qualifier'` 并 `db.batch(await buildStandingsForStagesStmts(db, 8, []))` → 仍为 0（证明 forStages 即使空 targets 也清理）。
 3. `it("buildStandingsForStagesStmts 级联重算同时写快照，且与单阶段结果一致")`：阶段 80 完整比赛，`buildStandingsForStagesStmts(db, 8, [80])` 与另建数据库 `buildStandingsForOneStageStmts` 后快照行集合相同；同时 `standing` 表仍按原规则写入（回归断言原有排名/积分）。
-4. `it("快照排序使用赛事 tiebreakers 配置（h2h 按轮次生效）")`：阶段 80 仅 600/601 两场（round1 600 胜 601、round2 601 胜 600），`UPDATE tournament SET config_json='{"tiebreakers":["h2h"]}' WHERE id=8`；rebuild 后 round1 600 rank1，round2 601 rank1；再改回 `config_json` 无 h2h（或 `{"tiebreakers":["none"]}`）→ round2 600（seed 小）rank1。验证重算链路把 `getTiebreakers` 传给了 `buildRankSnapshotRows`。
+4. `it("快照排序使用赛事 tiebreakers 配置（h2h 按轮次生效）")`：阶段 80 用 600（seed1）/601（seed2）/602（seed3）三队，真实场次：round1 601 1-0 600（602 轮空），round2 600 1-0 602（601 轮空），round3 600 1-0 601；`UPDATE tournament SET config_json='{"tiebreakers":["h2h"]}' WHERE id=8`；rebuild 后 round2 排名必须为 `[601 rank1, 600 rank2, 602 rank3]`（601/600 同积 3 分，h2h 小循环 601 胜 600 占优），round3 为 `[600 rank1, 601 rank2, 602 rank3]`；再改回无 h2h（`{"tiebreakers":["none"]}`）rebuild 后 round2 变 `[600 rank1, 601 rank2, 602 rank3]`（seed 兜底）且 round3 仍 600 第一。该 round2 断言在 h2h 被丢弃或误用全阶段 h2h（两队 1-1 会回退 seed）时都会失败，验证重算链路把 `effectiveTiebreakers/getTiebreakers` 正确传给了 `buildRankSnapshotRows`。
 5. `it("超过 100 参数时快照 INSERT 分块仍完整写库")`：构造一个阶段超过 10 队（如 12 entries × 2 轮 = 24 行）确保语句按 ≤6 行/句分块，batch 后行数 = 24；或对 3 轮，检查无 SQLite 参数上限错误。
 
 - [ ] **Step 2: 运行测试确认失败**
@@ -238,11 +241,13 @@ git commit -m "feat(standings): 积分榜重算同批写入或清理排名快照
 **Files:**
 - Modify: `shared/types.ts`
 - Modify: `worker/lib/standings.ts`
+- Modify: `worker/routes/coach.ts`
 - Create: `tests/standings.rankTrend.api.test.ts`
 - Modify: `tests/readModel.rebuild.test.ts`
+- Modify: `tests/coach.status.routes.test.ts`
 
 **Interfaces:**
-- Consumes: Task 1/2 快照表、`readStageStandings`、`buildStandingsBody`、public/admin standings 路由、`stage_round_window`/`round_window` 表。
+- Consumes: Task 1/2 快照表、`readStageStandings`、`buildStandingsBody`、public/admin standings 路由、`buildMeSeason`（`/api/coach/me/season`）、`stage_round_window`/`round_window` 表。
 - Produces：
   - `shared/types.ts`：
     ```ts
@@ -256,6 +261,7 @@ git commit -m "feat(standings): 积分榜重算同批写入或清理排名快照
     }
     ```
     `StandingRowDTO` 增 `rankTrend?: StandingTrendPointDTO[];`（不动旧字段）。
+  - `shared/types.ts` 的 `CoachMeSeasonResp.season.summary` 增 `rankTrend: StandingTrendPointDTO[]`；`worker/routes/coach.ts` 的 `buildMeSeason` 已有 `standingRow`，输出 `rankTrend: standingRow?.rankTrend ?? []`（无榜行/淘汰赛 `[]`），不新增查询或路由。
   - `worker/lib/standings.ts`：`readStandings(db, stageId, chain?, rankTrendByEntry?: Map<number, StandingTrendPointDTO[]>)` 或等价内部函数——最终 `readStageStandings` 返回的每行 `rankTrend` 永远为数组（无快照 `[]`）；`readStandings` 单独调用时默认无趋势或按需查询（由调用方决定，公开 `readStageStandings` 必须有）。`readStageStandings` 批量查快照与展示轮次后为每行挂 `rankTrend`。
   - 查询展示轮次（一次/阶段批量，而非每行）：在 `readStageStandings` 每 stage：
     ```sql
@@ -279,6 +285,7 @@ git commit -m "feat(standings): 积分榜重算同批写入或清理排名快照
    - 断言普通 `readStageStandings` 响应每个 StandingRowDTO 均有 `Array.isArray(row.rankTrend) === true`。
 2. `it("公开与管理积分榜响应均返回 rankTrend")`：用 `app.request("/api/public/tournaments/9/standings", {}, env)` 取 body，找 entry 610 行断言 `rankTrend` 存在且值同 step 1（公开路由先读 read model 还是 fallback：若未预热走 fallback；也测 `readReadModel` 命中路径可省略，step 4 覆盖）；管理路由 `app.request("/api/admin/tournaments/9/standings", { headers: AUTH }, env)`（`AUTH` 常量/登录方式照抄 `tests/standings.carry.test.ts` L138 的用法）同样断言。
 3. `it("overlayNextOnStandingsBody 保留 rankTrend")`：构造带 `rankTrend` 的 `StageStandingDTO[]` JSON body + 一场 pending 比赛，调用 `overlayNextOnStandingsBody(db, 9, body)` 后 parse，断言 `rankTrend` 值与数组不变且 `nextOpponent` 已挂。
+4. 在 `tests/coach.status.routes.test.ts` 的本队赛季测试补断言：mock/fixture 的榜行带 `rankTrend` 时 `/api/coach/me/season` 的 `season.summary.rankTrend` 等于该行快照点；无榜行（淘汰赛/未开赛）为 `[]`；旧榜行无 `rankTrend` 字段也返回 `[]`。
 
 - [ ] **Step 2: 运行测试确认失败**
 
@@ -290,6 +297,7 @@ Expected: FAIL（`rankTrend` undefined / 类型不存在）。
 - `shared/types.ts` 在 `StandingRowDTO` 定义上方加 `StandingTrendPointDTO`，在 row 定义里加 `rankTrend?: StandingTrendPointDTO[];`（若 `StandingRowDTO` 字段有 DB 映射 helper，如 `toStandingRowDTO`，同步保留新字段；`grep "StandingRowDTO"` 找所有构造点，避免 TypeScript 报缺少/丢失字段；`attachNextOpponents` 返回值按对象展开，确保不新建丢失字段的对象）。
 - `worker/lib/standings.ts`：`readStageStandings` 在每阶段 `Promise.all` 中并行查询快照点列（按 `tournamentId, stageId` 一次查询，必要时再查展示轮次，或一条带相关子查询的 SQL 如上方）；按 `entryId` 建 `Map<number, StandingTrendPointDTO[]>` 并赋值 `row.rankTrend = map.get(row.entryId) ?? []`（注意 `StandRow`→DTO 映射处是否生成新对象：在 DTO 映射处挂，而不是只挂内部 `StandRow` 后丢掉）。无快照阶段仍所有行 `[]`。
 - 确保 `readReadModel` 缓存 body 自动含 `rankTrend`（无需改 `buildStandingsBody`；`readStageStandings` 已产出）。
+- `shared/types.ts` 给 `CoachMeSeasonResp.season.summary` 加 `rankTrend: StandingTrendPointDTO[]`；`worker/routes/coach.ts` 的 `buildMeSeason` 在 summary 对象里加 `rankTrend: standingRow?.rankTrend ?? []`（`standingRow` 为无榜时的兜底 `[]`），不改其它字段；`tests/coach.status.routes.test.ts` 现有 `toMatchObject` 断言补 `rankTrend` 或新增专门断言，确保无榜/旧数据不报错。
 
 - [ ] **Step 4: 扩展读模型测试**
 
@@ -301,14 +309,14 @@ Expected: PASS。
 
 - [ ] **Step 5: 类型检查与相关回归**
 
-Run: `npm run typecheck && ./node_modules/.bin/vitest run tests/standings.*.test.ts tests/readModel.*.test.ts`
+Run: `npm run typecheck && ./node_modules/.bin/vitest run tests/standings.*.test.ts tests/readModel.*.test.ts tests/coach.status.routes.test.ts`
 Expected: PASS（若 `tests/standings.ui.test.tsx` 等共享 fixture 类型受影响，补 `rankTrend` 不破坏既有断言）。
 
 - [ ] **Step 6: 提交**
 
 ```bash
-git add shared/types.ts worker/lib/standings.ts tests/standings.rankTrend.api.test.ts tests/readModel.rebuild.test.ts
-git commit -m "feat(standings): 积分榜读取与读模型挂载 rankTrend"
+git add shared/types.ts worker/lib/standings.ts worker/routes/coach.ts tests/standings.rankTrend.api.test.ts tests/readModel.rebuild.test.ts tests/coach.status.routes.test.ts
+git commit -m "feat(standings): 积分榜读取、读模型与教练赛季接口挂载 rankTrend"
 ```
 
 ---
@@ -428,76 +436,115 @@ git commit -m "feat(standings-ui): 排名走势数据纯函数并引入 Recharts
 
 ---
 
-## Task 6: Tour `RankTrendChart`（方案 A）与积分表集成
+## Task 6: Tour `RankTrendChart`（方案 A + 单队模式）与数据页签、MyTeam 右栏集成
 
 **Files:**
 - Create: `src/components/RankTrendChart.tsx`
-- Modify: `src/pages/StandingsTab.tsx`、`src/styles.css`
+- Modify: `src/components/StatsDashboard.tsx` — 数据页签「排名走势」区块（独立 fetch standings、阶段/小组选择、错误/空态）
+- Modify: `src/pages/myteam/SeasonRail.tsx` — 赛季状态卡与最近五场卡之间插入单队趋势卡
+- Modify: `src/styles.css`
 - Create: `tests/rankTrend.ui.test.tsx`
-- Modify: `tests/standings.ui.test.tsx`
+- Create: `tests/statsDashboard.rankTrend.ui.test.tsx`
+- Modify: `tests/myteam.ui.test.tsx`（以及因新增 `/standings` 请求需要补 mock 的现有 `tests/public.schedule.ui.test.tsx` / `tests/tournamentManage.tab-url.test.tsx`）
+- **不改** `src/pages/StandingsTab.tsx`、`tests/standings.ui.test.tsx`（积分榜页签保持原样）
 
 **Interfaces:**
-- Consumes: Task 5 的 `buildRankTrendModel`、`defaultTrendTeam`、`trendExtent`、`rankTickValues`、`teamTrendColor`、`TrendTeam`；`recharts`（`ResponsiveContainer`、`LineChart`、`Line`、`XAxis`、`YAxis`、`CartesianGrid`、`Tooltip`、`ReferenceLine`）。
+- Consumes: Task 5 的 `buildRankTrendModel`、`defaultTrendTeam`、`trendExtent`、`rankTickValues`、`TrendTeamInput`、`TrendTeam`；`StageStandingDTO`/`StandingRowDTO`；`recharts`（`ResponsiveContainer`、`LineChart`、`Line`、`XAxis`、`YAxis`、`CartesianGrid`、`Tooltip`、`ReferenceLine`）。
 - Produces：
-  - `src/components/RankTrendChart.tsx`：`export default function RankTrendChart({ rows }: { rows: StandingRowDTO[] })`（或 `TrendTeamInput[]`，从 `StandingRowDTO` 取 `teamId/teamName/teamLogoUrl/rankTrend`）；**每个积分表下方一张卡**（由 `StandingsTables` 在 `<RankZoneTable>` 后渲染）。
-  - 组件行为（spec 方案 A）：
+  - `src/components/RankTrendChart.tsx`：
+    ```ts
+    export type RankTrendChartProps = {
+      rows: TrendTeamInput[];
+      mode?: "multi" | "single"; // 默认 "multi"
+      title?: string;            // 默认 "排名走势"
+      height?: number;           // 默认 multi 236 / single 180
+      className?: string;
+    };
+    export default function RankTrendChart(props: RankTrendChartProps)
+    ```
+    组件行为（spec 方案 A + 单队模式）：
     - `const model = useMemo(() => buildRankTrendModel(rows), [rows]);`
-    - 无数据（`model.teams.length === 0 || model.roundCount === 0 || model.teams.every(t => t.points.length===0)`）→ 渲染 card 标题「排名走势」+ 空态文案「暂无排名走势（首轮全部结束后生成）」，不渲染 Recharts。
-    - 否则：`<section className="rank-trend-card" aria-label="排名走势">` 标题 + `<label>` 队名下拉 `<select aria-label="查看球队">` 选项为 `model.teams`（默认 `defaultTrendTeam(model.teams)`，受控 `selectedTeamId` state；rows 变化时若当前选中队不在 model 中则重置为默认）。下拉选项文案 `第 ${index+1} 名 · ${teamName}`（index 按 rows 顺序）。
-    - 图表容器 `.rank-trend-plot` 内 `<ResponsiveContainer width="100%" height={260}>`（移动端由 CSS 高度或固定 240/260 保证可读；不要在未测环境直接依赖 `window` 宽度）。`<LineChart data={chartData} margin={{top:8,right:16,bottom:8,left:0}} accessibilityLayer>`：
-      - `chartData`：按 `model.rounds` 每轮一行 `{round, label, ...每队 rank 字段}`？为保证缺轮不连线，建议每队一条 `<Line data={team.points} dataKey="rank" xAxisId="round" ...>`? 注意 Recharts 多条 Line 各自 data 需要 `data` 不同；更简单：构造 shared `chartData = model.rounds.map(r => ({round:r.round,label:r.label, ...Object.fromEntries(model.teams.map(t => [`team_${t.teamId}`, t.points.find(p=>p.round===r.round)?.rank]))}))`；`<XAxis dataKey="label" />`，每条 `<Line type="linear" dataKey={`team_${t.teamId}`} connectNulls={false} ...>`。为无障碍/自定义 tooltip 还需保留点对象（可用 `active` payload 或另建 `pointByRoundTeam` map + tooltip `label` 查 round 原对象）。
-      - XAxis `dataKey="label"`，`tick` 样式；YAxis `reversed domain={[minRank, maxRank]}` **注意 rank 1 应在顶部**：Recharts YAxis `reversed` 使小值在上；`domain={[trendExtent.minRank, trendExtent.maxRank]}`，`allowDecimals={false}`，`ticks={rankTickValues(maxRank)}`，宽队数时 `tick` 字号/宽度（如 maxRank>10 时 `fontSize:10`）。
-      - 背景线：所有队 `Line dot={false} activeDot={false} stroke={teamTrendColor(i)} strokeWidth={selected?2.8:1.2} strokeOpacity={selected?1:0.28} isAnimationActive={false} connectNulls={false}`；选中队置顶渲染（先画未选中、再画选中）保证可见。
-      - `ReferenceLine`：选中队平均值线？spec 要求参考线「均线或保级线——不适用就不画，不编造业务线」：有 `rankZones` 才可画晋级/降级线，但 RankTrendChart 入参不含 rankZones；因此本组件不画业务含义 ReferenceLine（如不放无意义参考线）；仅可用 `CartesianGrid strokeDasharray="3 3" vertical={false}`。不要伪造保级线。
-      - 自定义 `Tooltip`：`content` 自渲染 `.rank-trend-tooltip`，显示轮次 label、每行队伍色点 + 队名 + `第 N 名` + `M 分` + `净胜 +X`（使用模型点；若某队该轮无点不显示）；Recharts 在触屏/点击时 `trigger="click"`？配 `trigger="hover"` + `defaultIndex`/自定义 pinned 状态：spec 要求触屏轻点钉住、再次轻点取消。实现方式：Recharts chart `onClick`（或 wrapper 捕获点击）用 `activeLabel`/最近 round 设置 `pinnedRound` state；`Tooltip` 根据 pinnedRound 覆盖；`<LineChart ... onClick={...}>` 里的 `activePayload`/`activeLabel` 可用；同时选中队读数区显示。作为最小可靠实现：在组件 state 维护 `pinnedRound: number | null`，`useEffect`/`onClick` 从 Recharts `CategoricalChartState` 的 `activeLabel` 或 `activePayload` 取 round（若不可靠，用 `label` 映射回 round）；tooltip `trigger={pinnedRound ? "click" : "hover"}` 或传自定义 `active`/`payload`；保证测试中点击图表/点后 `钉住` 文案/读数出现（jsdom 可 mock ResponsiveContainer 尺寸）。
-      - 键盘读数：wrapper `div.rank-trend-plot` `tabIndex={0}` `onKeyDown`：←/→ 在 `model.rounds` 移动 `activeIndex`（pinned 或 keyboardIndex），Home/End 首尾，Esc 清除钉住；默认 `activeIndex` 为最后有数据的一轮？spec 要求默认显示选中队最后一个点读数。设置 `readoutRound` = pinnedRound ?? keyboardIndex ?? 最后一轮有选中队点的 round；下方 `.rank-trend-readout` `role="status" aria-live="polite"` 文本：`第 16 轮后：球队名 第 2 名 · 1 场 · 0 分 · 净胜 -2`（或最后一轮）；键盘操作时更新并显示。
-      - 隐蔽数据表：`<table className="sr-only rank-trend-table">`（或 `.visually-hidden`；styles.css 若已有 `.sr-only`/`.visually-hidden` 则复用，否则新增 `.rank-trend-table{position:absolute;...}`），caption `球队 排名走势（表格）`，每队一行或每点一行，包含轮次 label 与名次；供读屏与测试 `getByRole("table")` 校验。
-      - 点击钉住：点击图表/某点后固定 tooltip 到该轮，再次点同一轮取消；选中队切换保留钉住轮次（若该队该轮无点则 tooltip 仅显示有点队伍/读数说明无数据？读数区若选中队无点显示「该轮无数据」并保持钉住）。触屏点击用同一 `onClick`。
-      - 所有 `<Line>` `isAnimationActive={false}`。
-      - 图表宽/高容器 `.rank-trend-plot` `width:100%`，CSS `min-width:0`；不要在页面任意位置 `overflow-x` 撑开；移动端卡片内边距/字号调整，`select` 宽不溢出（max-width:100%）。
-  - `StandingsTables`：在 `div.standings-grid` 内每个 group 外层包 `<div className="standings-group" key={g.groupId ?? 0}>`（或 key 放到 Fragment/React.Fragment），包含 `<RankZoneTable .../>` 与 `<RankTrendChart rows={g.rows} />`；不加新表格列/不改原表格结构文案；单组也包 wrapper 以应用 CSS gap。`RankZoneTable` 原 key 保留/移到 wrapper，确保 DOM 测试仍能找到 table/caption。
-  - `src/styles.css` 在 `.standings-grid` 附近加 `.standings-group`（纵向 flex/grid gap 8px, min-width:0）、`.rank-trend-card`（背景 `#fff`，边框 `1px solid var(--border)`，圆角 12px，padding 14px 16px）、`.rank-trend-head`、`.rank-trend-select`（font 13px，border/radius 用现有 token，max-width 100%）、`.rank-trend-plot`（outline focus-visible 用品牌色）、`.rank-trend-readout`、`.rank-trend-tooltip`、移动端媒体查询（max-width 640px padding 12px、select 布局纵向）。不修改全局 body 或其它页面样式。
+    - 空数据（`model.teams.length === 0 || model.roundCount === 0 || model.teams.every(t => t.points.length === 0)`）→ 仍渲染 `<section className="rank-trend-card ...">`，含 `title` + 空态文案「暂无排名走势（首轮全部结束后生成）」，不渲染下拉/Recharts/隐藏表。
+    - 非空：`<section className={["rank-trend-card", mode === "single" ? "rank-trend-card--single" : "", className].filter(Boolean).join(" ")} aria-label={title}>`；`<h4 className="rank-trend-title">{title}</h4>`；multi 模式另有副标题「名次越靠上越好 · 浅色线为其他球队」和 `<label>` + `<select aria-label="查看球队排名走势">`（选项 `第 ${index+1} 名 · ${teamName}`，顺序按 `model.teams`）；single 模式只显示标题。
+    - 默认选中：multi 取 `defaultTrendTeam(model.teams)`，若其 `points` 为空则取第一个有 `points` 的队（避免默认空图），都没有则 `model.teams[0]`；受控 `selectedTeamId` state，`rows` 变化且当前选中队不存在时重置为默认。single 固定为 `model.teams[0]`。
+    - 图表：`.rank-trend-plot` 内 `<ResponsiveContainer width="100%" height={height}>`；`LineChart data={chartData}`，`chartData` 每轮一行 `{ round, label, team_<teamId>: rank|null }`；`XAxis dataKey="label"`（轮次显示用 `第 displayRound ?? round 轮`）；`YAxis reversed domain={[1, Math.max(2, maxRank)]}`、`allowDecimals={false}`、`ticks={rankTickValues(Math.max(2, maxRank))}`；`CartesianGrid vertical={false} stroke="var(--border)" strokeOpacity={0.6}`；`LineChart margin={{ top: 8, right: 12, bottom: 4, left: 0 }}`。
+    - 线条：multi 模式背景队各一条 `<Line type="linear" dataKey={`team_${teamId}`} stroke="var(--muted)" strokeWidth={1.25} strokeOpacity={0.35} dot={false} activeDot={false} connectNulls={false} isAnimationActive={false} />`，悬停/选中的队置顶再画一条 `stroke="#0e7a46" strokeWidth={2.25} dot={{ r: 3.5, strokeWidth: 2, stroke: "var(--card)", fill: "#0e7a46" }} activeDot={{ r: 5 }}`；single 模式只画本队一条主线（同墨绿样式），无背景线；所有 Line `isAnimationActive={false}`。
+    - hover tooltip：Recharts `<Tooltip trigger="hover" content={...} />` 自定义内容，只显示**选中队**该轮：`<label>`、队名、`第 X 名`、`Y 分`、`净胜 +Z`、`已赛 W 场`；样式 `.rank-trend-tooltip`，`wrapperStyle={{ maxWidth: "100%", outline: "none", zIndex: 10 }}`。
+    - 钉住/键盘读数：组件 state `pinnedRound: number | null`、`keyboardIndex: number | null`；activeRound = `pinnedRound ?? keyboardStep`（键盘选中的轮）?? 最后一轮；`.rank-trend-plot` `role="group"` `tabIndex={0}` `aria-label={`${title}图，使用左右方向键查看每轮排名`}` `data-testid="rank-trend-plot"`；`LineChart onClick={(state) => ...}` 用 `state?.activeLabel` 匹配 `label→round`（或 `activePayload[0].payload.round`）切换 `pinnedRound`（同轮再点取消）；`onKeyDown` ←/→/Home/End 更新键盘轮次（从首/尾/相邻有数据的 round），Esc 清 `pinnedRound` 与键盘选中；渲染受控 `<ReferenceLine x={activeLabel} stroke="var(--pitch)" strokeOpacity={0.35} />`（仅 active 时）；卡片内 `<div className="rank-trend-readout" role="status" aria-live="polite">` 始终显示当前轮读数：`第 X 轮后：<队名> 第 N 名 · M 分 · 净胜 +Z · 已赛 W 场`；当前选中队该轮无点时显示 `第 X 轮：<队名> 该轮无数据`；钉住/键盘读数用卡片内自渲染的 `.rank-trend-tooltip` 面板展示（若 pinnedRound 非空），不依赖 Recharts 内部 tooltip 生命周期；hover tooltip 与钉住面板二选一优先显示钉住/键盘。
+    - 单轮（rounds.length===1）：主线仍显示单个圆点（`dot` 生效）且读数区有内容；缺失点 `connectNulls={false}`。
+    - 无障碍：`.rank-trend-plot` 的 `aria-label` 动态摘要（选中队各轮名次或末轮名次）；隐藏数据表 `<table className="rank-trend-table">`（视觉隐藏样式，`caption` 为 `${title}数据`），表头 `轮次 / 名次 / 积分 / 净胜 / 已赛`（每队每轮一行，含队名）；颜色不是唯一信息。
+    - 点击/键盘测试友好：给 `LineChart` 外部/内部通过 mock 捕获 props（见测试），组件导出 `RankTrendChart` 默认；所有交互控件有 `aria-label`/`data-testid`。
+  - `src/components/StatsDashboard.tsx`：
+    - 新增独立的 standings 请求：`useEffect` 根据 `base`/`tid`（及现有重试工具）请求 `${base}/tournaments/${tid}/standings`，state `trendStandings: StageStandingDTO[]`、`trendLoading`、`trendError`；请求失败只影响「排名走势」区块，显示 `<p className="stats-empty">排名走势暂不可用</p>`；loading 显示「加载中…」；成功后从 `standings` 推导 `trendGroups`（`useMemo`）：遍历 stage（跳过无 groups/无行），每 group 输出 `{ key: `${stage.id}:${g.groupId ?? 0}`, label: stageLabel + (stage.groups.length > 1 ? ` · ${g.name}` : ""), rows: g.rows }`（`stageLabel = st.name || (st.kind === "group" ? "小组赛" : "联赛")`）；`hasAnyTrend = trendGroups.some(g => g.rows.some(r => (r.rankTrend?.length ?? 0) > 0))`。
+    - 在现有「概览」区块之后加入 `<section className="stats-rank-trend"><h3>排名走势</h3>...`：如果 `trendLoading` 显示「加载中…」；else 如果 `trendError` 显示「排名走势暂不可用」；else 如果 `!hasAnyTrend || trendGroups.length === 0` 显示 `<p className="stats-empty">暂无排名走势（首轮全部结束后生成）</p>`；else 渲染：仅当 `trendGroups.length > 1` 渲染 `<select aria-label="选择阶段或小组" value={selectedTrendGroupKey} onChange=...>`（options 为全部 `trendGroups`，默认选第一个 `hasTrend` 的 group key；若当前 selectedKey 不在 groups 中则重置）；下方 `<RankTrendChart rows={selectedGroup.rows} />`。多个组切换后传给图表的 rows 随之变化。
+    - 不修改 `StatsDashboard` 其它 fetch/渲染逻辑；不修改 `StandingsTables`/`StandingsTab`。
+    - 现有测试的 mock：若现有 `tests/public.schedule.ui.test.tsx` 等已 mock `/standings` 返回空 standings，仍应正常渲染「暂无排名走势…」；若某现有测试未 mock `/standings` 且断言 stats 页面无错误/无额外 fetch，按失败补 mock（返回 `{standings:[], rankZones:null}` 或含趋势 fixture），不改生产行为绕过。
+  - `src/pages/myteam/SeasonRail.tsx`：
+    - 在 `.mt-rail` 内 `section.mt-card.mt-season` 之后、`section.mt-card.mt-form` 之前插入条件卡片：
+      ```tsx
+      {season && !seasonErr && season.summary.rank != null && (
+        <RankTrendChart
+          className="mt-rank-trend"
+          rows={[{ teamId: season.team.id, teamName: season.team.name, teamLogoUrl: season.team.logoUrl, rankTrend: season.summary.rankTrend }]}
+          mode="single"
+          title="排名走势"
+          height={176}
+        />
+      )}
+      ```
+      （`season.team.logoUrl` 字段名以现有 `SeasonRail`/`CoachMeSeasonResp` 类型为准，如为 null/缺省按 `teamLogoUrl?: string|null` 传入；若现有类型无 `logoUrl` 则传 `null`/省略，不新增后端字段。）
+    - 有 season 且 rank 非空但 `rankTrend` 为空/缺省 → 组件自身显示空态「暂无排名走势（首轮全部结束后生成）」；淘汰赛/无排名（`rank == null`）或 `seasonErr` 时不渲染该卡片。
+  - `src/styles.css`：在 `.standings-grid`/`.stats-*` 附近新增 `.rank-trend-card`（背景 `#fff`、边框 `1px solid var(--border)`、圆角 12px、padding 14px 16px、display:flex column gap 10px、min-width:0）、`.rank-trend-card--single`（padding 12px 14px、gap 6px）、`.rank-trend-head`（flex justify-between、gap 8px、flex-wrap wrap）、`.rank-trend-title`（font-size 15px、margin 0、字体同卡片标题）、`.rank-trend-sub`（font-size 12px、color var(--muted)）、`.rank-trend-select`（font-size 13px、max-width:100%、border/radius 用现有 token、background:#fff、color:var(--ink)）、`.rank-trend-plot`（width:100%、min-width:0、outline focus-visible brand）、`.rank-trend-readout`（font-size 12px、color var(--muted)、min-height 18px）、`.rank-trend-tooltip`（background:#fff、border 1px solid var(--border)、border-radius 8px、padding 8px 10px、font-size 12px、box-shadow、max-width:min(260px,calc(100vw - 32px))、color var(--ink)）、`.rank-trend-table`（视觉隐藏，position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap）、`.mt-rank-trend`（右栏卡同宽、min-width:0，标题字号/间距适配 320px；`.mt-rank-trend .rank-trend-card` 可继承 `.mt-card` 风格：background var(--card)/border 等）；`.stats-rank-trend` 上/下间距与 stats 区块一致；`@media (max-width:640px)` 内 `.rank-trend-head` 纵向或 select 占满、plot 高度不溢出；不修改全局 body 或其它页面样式。
+    - Recharts stroke 用具体色值 `#0e7a46`（与 `--pitch` 一致）与 `var(--muted)`（如 Recharts 不接受 CSS var 则用 `#5f6b64`），避免颜色不一致。
 
-- [ ] **Step 1: 写失败组件测试 + 集成断言**
+- [ ] **Step 1: 写失败组件测试 + 集成测试**
 
 新建 `tests/rankTrend.ui.test.tsx`（顶部 `// @vitest-environment jsdom`；手搓 `react-dom/client` + `act`，照 `tests/standings.ui.test.tsx` 的 `mount/flush/unmount` helper）：
-- setup：`(globalThis as any).ResizeObserver = class { observe(){} unobserve(){} disconnect(){} }`；mock `recharts` 的 `ResponsiveContainer` 以便 jsdom 渲染（`vi.mock("recharts", async (orig) => { const mod = await orig(); return { ...mod, ResponsiveContainer: ({children}: any) => <div data-testid="chart-box">{children}</div> }; })`——注意 `children` 可能为函数，若是函数传 `{width:720,height:260}`；保留其余真组件，使 `<svg>` 的 `<title>`/text/button 可查；如真 Recharts 在 jsdom 复杂，可 mock `LineChart`/`Line` 为带 `data-testid`/`data-key`/`data-opacity` 的 svg 子树，但至少测试组件对模型生成的关键属性：线条数量、选中 strokeOpacity 1 vs 背景 0.28、YAxis reversed/ticks 传入—可通过捕获 props mock 记录）。
-- 测试：
-  1. `it("渲染方案 A：所有队有背景线（未选中细浅），选中队粗墨绿；切换下拉后高亮/读数变化")`：fixture 3 队 rows（真实 StandingRowDTO 形态，含 teamId/teamName/rankTrend），mount `<RankTrendChart rows={rows}/>`；断言 select 存在且默认选第 1 队；所有队 line 存在（数量=3）且背景 line class/opacity 标记，选中队 line `data-active="true"` 或 style `stroke-width` 更粗/`stroke-opacity` 高；change select 到第 2 队 → 高亮切换、readout 文本含第 2 队名与 `第 X 名`。用 data-testid/data-team-id 属性让测试稳定。
-  2. `it("空数据/单轮/部分队缺轮次安全渲染")`：空 rows / 全空 trend → 显示「暂无排名走势（首轮全部结束后生成）」，无 select/无图表且无异常；单轮（rounds length 1）→ 图与表格渲染、select 可用、无除零/NaN；某队无 trend 不参与选择器选项？按 spec 所有队都进图与选择器（team 列表=rows；无 trend 队选中后图表为空/或 line 无点，但选择器允许选择，readout 显示空态文案「暂无排名走势」? 组件整体非空态，选中队无点显示「该轮无数据」/`暂无排名走势`；实现明确并在测试断言不崩）。选一个无数据队后不崩且 readout 文本含队名/该队无数据提示。
-  3. `it("触屏点击钉住、再点取消；键盘 ←→ Home End Esc 更新读数")`：在图表 wrapper 点击某轮（可用自定义 tooltip 激活或 `handlePinRound(round)` 通过 Recharts onClick mock；测试可直接触发 wrapper 的 `onClick`/自定义按钮？为可测性给组件加 `data-testid="rank-trend-plot"`，并暴露内部 `<LineChart onClick>` 的真实点击模拟困难：可给组件实现 `onClick` 处理函数并让测试调用 wrapper dispatch click；Recharts onClick 通过 mock LineChart 调用 props.onClick({activeLabel: label}) 模拟）。断言点击后出现 `钉住` tooltip/`aria-pressed` 或 readout 更新，第二次同轮点击取消（tooltip 消失/`钉住`文案消失）；键盘：wrapper focus `fireEvent.keyDown(plot,{key:"ArrowLeft"})` 读数切到上一轮、`Home` 第一轮、`End` 最后一轮、`Escape` 清钉住；`ArrowLeft` 到边界不越界；readout `role="status" aria-live="polite"` 存在。
-  4. `it("隐藏数据表包含每队每轮名次")`：`getByRole("table")` 或 querySelector `.rank-trend-table` 行数/内容覆盖各队与轮次。
-- 修改 `tests/standings.ui.test.tsx`（或新建集成断言在同文件）：在 `StandingsTables` 渲染 fixture（现有 `stage()`/`row()` helper，补 `rankTrend` 字段）后，断言每个积分表后跟 `.rank-trend-card`（两组 fixture 时有 2 张图/空态卡），空 trend 时显示空态文案；无 rankTrend 字段时不报错并显示空态。随后跑测试确认失败（`npm run test -- tests/rankTrend.ui.test.tsx tests/standings.ui.test.tsx`）。
+- setup：`(globalThis as any).ResizeObserver = class { observe(){} unobserve(){} disconnect(){} }`；mock `recharts` 的 `ResponsiveContainer` 以便 jsdom 渲染（`vi.mock("recharts", async (orig) => { const mod = await orig(); return { ...mod, ResponsiveContainer: ({children}: any) => <div data-testid="chart-box">{typeof children === "function" ? children({width:720,height:260}) : children}</div> }; })`——保留其余真组件；若真 Recharts 在 jsdom 复杂，可 mock `LineChart`/`Line` 为带 `data-testid`/`data-key`/`data-opacity` 的 svg 子树并记录 props，至少断言模型生成的关键属性：线条数量、选中 vs 背景属性、YAxis reversed/ticks、`onClick` 可驱动钉住）。
+- 用例：
+  1. `it("multi 方案 A：背景线与选中队高亮、下拉切换、读数/摘要更新")`：fixture 3 队 `TrendTeamInput`（含 `rankTrend`）；mount `<RankTrendChart rows={rows}/>`；断言标题「排名走势」、select 存在默认选第 1 队；所有队 Line 存在（背景 2 条+选中 1 条或按 props 断言）、选中线颜色 `#0e7a46`/粗、背景浅色；change select 到第 2 队 → `aria-label`/隐藏表/readout 文本含第 2 队名与对应名次。
+  2. `it("空数据/单轮/部分队缺轮次/单队模式安全渲染")`：空 rows / 全空 trend → 显示空态文案、无 select、无图表且无异常；单轮 → 图与隐藏表渲染、无 NaN、readout 有内容；某队无 trend 不崩，选中后显示「该轮无数据」或空态提示；`mode="single"` → 无 select、无背景线、只 1 条线、标题可覆盖。
+  3. `it("触屏点击钉住、再点取消；键盘 ←→ Home End Esc 更新读数")`：mock LineChart 的 `props.onClick({activeLabel: "第 16 轮"})`（或点击 wrapper）设置 `pinnedRound`，断言 `.rank-trend-tooltip` 出现且含该轮名次；再次同轮点击消失；键盘 ArrowLeft/Home/End/Escape 更新 readout / 清钉住；边界不越界；readout `role="status" aria-live="polite"` 存在。
+  4. `it("隐藏数据表包含每队每轮名次")`：`.rank-trend-table` 行数/内容覆盖各队与轮次，caption 为 `排名走势数据`。
+- 新建 `tests/statsDashboard.rankTrend.ui.test.tsx`（`// @vitest-environment jsdom`）：mock `fetch` 或现有 api helper + 挂载 `<StatsDashboard tid={1} base="/api/public"/>`（参照现有 `tests/public.schedule.ui.test.tsx` mock 方式；同样覆盖管理端 `base="/api/admin"`）：
+  1. 有 standings 多阶段多组+rankTrend → 出现「排名走势」、阶段/小组选择器（选项数=组数）、默认选首个有 trend 的组、图表默认队为第一队；切换 select 后传给图表的 rows/隐藏表变化（mock RankTrendChart 以捕获 props 或断言隐藏表）。
+  2. 单组/单阶段 → 无阶段选择器但有图；`standings` 全空或全无 `rankTrend` → 空态「暂无排名走势（首轮全部结束后生成）」、无图。
+  3. `/standings` 请求失败 → 显示「排名走势暂不可用」，且原有 stats 数据区块（概览/趣味数据等）仍渲染；stats 请求失败而 standings 成功时排名走势仍渲染（互不阻塞）。
+  4. 公开/管理端 base URL 分别请求 `/api/public/tournaments/1/standings` 与 `/api/admin/tournaments/1/standings`（管理端按现有 auth mock 方式）。
+- 修改 `tests/myteam.ui.test.tsx`：`season(partial)` helper 的 summary 增加 `rankTrend: []` 默认；新增断言：
+  1. 有 season 且有排名时，右栏渲染单队图卡片：标题「排名走势」、无 `查看球队排名走势` 下拉、隐藏表含本队名与名次；带非空 `rankTrend` 时证明传入了数据。
+  2. `summary.rankTrend` 为 `[]` / 缺省时仍渲染卡片但显示空态「暂无排名走势（首轮全部结束后生成）」。
+  3. 淘汰赛/无排名（`summary.rank == null`）或 season 加载错误时不渲染该卡片。
+- 修改受 `StatsDashboard` 新增 `/standings` 请求影响的既有测试 mock（`tests/public.schedule.ui.test.tsx`、`tests/tournamentManage.tab-url.test.tsx` 等；先跑相关测试确认具体失败点，补 mock 不改变原有断言）。
+- 运行新测试确认 FAIL：`./node_modules/.bin/vitest run tests/rankTrend.ui.test.tsx tests/statsDashboard.rankTrend.ui.test.tsx tests/myteam.ui.test.tsx`。
 
-- [ ] **Step 2: 运行测试确认失败**
-
-Run: `./node_modules/.bin/vitest run tests/rankTrend.ui.test.tsx tests/standings.ui.test.tsx`
-Expected: FAIL（组件不存在/未渲染图表）。
-
-- [ ] **Step 3: 实现 `src/components/RankTrendChart.tsx` 与 `StandingsTables` 集成 + CSS**
+- [ ] **Step 2: 实现 `src/components/RankTrendChart.tsx`**
 
 按 Interfaces 完整实现；注意：
-- Recharts import 仅从 `"recharts"`，避免深路径导致产物问题；组件默认导出供懒加载/测试使用。
-- `rows` 可能是共享对象导致 `useMemo` 依赖变化；用 `rows` 引用 + `model` 稳定即可；`selectedTeamId` 用 `useState<number | null>(null)`，在 `useEffect` 中若 `selectedTeamId` 为 null 或不存于 `model.teams` 则设置默认队 id（`defaultTrendTeam`）；避免每次 render setState 循环。
-- 颜色/线条：`teamTrendColor(index)` 返回可读色，背景线 opacity 0.28；选中线 `#0e7a46`? 可用色函数对选中队用固定主色（如 `var(--pitch)`/`#0e7a46`），其它队调色板；CSS 中定义 fallback；不要硬编码 brand hex 多套不一致——用 `#0e7a46`（与 `--pitch` 一致）或 CSS variable value in style; Recharts stroke 需要具体颜色字符串，选 `#0e7a46`。
-- Y 轴反转让 rank 1 在顶部；domain `[minRank, maxRank]`；`ticks=rankTickValues(maxRank)`；如果 selectedTeam 的点 rank 超出 extent 已含所有队。
-- Tooltip 自定义 content：确保输出包含轮次 label、每队名/名次/积分/净胜，样式 `.rank-trend-tooltip`（背景白、边框、阴影、字号 12px，`max-width` 防溢出）。Recharts Tooltip `wrapperStyle` 不设置导致自动定位溢出；移动端可用 `allowEscapeViewBox={{x:true,y:true}}`? 避免溢出 viewport：设置 `wrapperStyle={{outline:"none", zIndex:10}}`, `offset={12}`, `portal`? Recharts Tooltip portal 可能不需要；CSS tooltip max-width:min(260px, calc(100vw - 32px)); 位置由 Recharts 计算但卡片内溢出隐藏? `.rank-trend-card{overflow:visible}`; `.rank-trend-plot` 不要 overflow hidden，避免裁 tooltip；页面无横向滚动由测试/截图验证。
-- `pinnedRound` + `onClick`：Recharts `LineChart onClick={(state) => { const label = state?.activeLabel; const round = model.rounds.find(r => r.label === label)?.round ?? state?.activePayload?.[0]?.payload?.round; if (round != null) setPinnedRound(prev => prev === round ? null : round); }}`；Tooltip `active={pinnedRound != null ? true : undefined}` 非标准？Recharts Tooltip 有 `active` prop（受控显示）可用 `active={pinnedRound !== null}` 与 `payload`/`label` 自定？更稳妥：自定义 tooltip content 始终可用默认 hover；pinned 状态通过 `active` + `payload` 构造自 `model` 对应 round（Recharts Tooltip 接受 `payload` prop? Tooltip props `active`, `payload`, `label`）。若 API 版本差异导致无法传，可改为在卡片内渲染独立 `.rank-trend-pin` tooltip 面板（固定展示 pinnedRound 信息）并同时保留 Recharts Tooltip hover；测试断言该面板即可。选简单可靠实现：**自渲染钉住信息块** `.rank-trend-tooltip`（当 `pinnedRound != null` 或键盘 active 时显示在图表下/覆盖层），Recharts 的 `Tooltip` 传 `content={<ChartTooltip rows=... selectedTeamId=... />}` 处理 hover；这样钉住不依赖 Recharts 内部 Tooltip 控制。Spec「点过某点显示详情的 tooltip、再点一次或按 Esc 收起」通过该 `.rank-trend-tooltip` 元素满足。实现时确保点击图表（`LineChart onClick` / wrapper onClick 捕获）可设置/取消 `pinnedRound`；键盘 share 同状态。测试用 mock 的 LineChart 调用 `props.onClick({activeLabel})` 或 wrapper 点击。若 LineChart onClick 与点具体数据点交互有偏差，可后续截图验收调整，但保留测试与可访问性。
-- 文字标签：`<span className="rank-trend-title">排名走势</span>` 或 `<h4>`；卡片内不重复表格组名（表已有 caption）；截图验收时确认层级。
+- Recharts import 仅从 `"recharts"`，不引深路径；默认导出；颜色用 `#0e7a46`/`var(--muted)` fallback；`isAnimationActive={false}` 全部 Line。
+- `rows` 用 `useMemo`；`selectedTeamId` 变化/`rows` 变化时重置逻辑放 `useEffect`，避免 render 中 setState 循环；`model.teams` 顺序保持积分榜顺序。
+- `chartData` 每轮一行、每队 `team_${teamId}` 键；缺失轮为 `null` 且 `connectNulls={false}`。
+- `pinnedRound`/键盘状态用纯状态实现；Recharts `onClick` 的 `activeLabel` 匹配 `model.rounds[].label` 反推 `round`；找不到时尝试 `state?.activePayload?.[0]?.payload?.round`；钉住/键盘读数面板 `.rank-trend-tooltip` 自渲染，不依赖 Recharts Tooltip 控制；hover 自定义 Tooltip 只显示选中队；`ReferenceLine` active 时显示。
+- 空态/单轮/单队模式按 Interfaces；`height`/`title`/`className` 生效。
+- 运行 `./node_modules/.bin/vitest run tests/rankTrend.ui.test.tsx tests/rankTrend.test.ts`，确保 PASS（如遇 Recharts ESM/jsdom 兼容问题处理 mock/配置，不删断言）。
 
-Run: `./node_modules/.bin/vitest run tests/rankTrend.ui.test.tsx tests/standings.ui.test.tsx tests/rankTrend.test.ts`
-Expected: PASS（若 Recharts ESM/CJS vitest 兼容问题，检查 vitest 配置 `deps.inline`/`server.deps.inline` 或 mock；不要绕开测试删断言）。
+- [ ] **Step 3: 实现 `StatsDashboard`、`SeasonRail` 集成与 CSS**
 
-- [ ] **Step 4: 运行 Tour 前端相关与 tsc**
+- `StatsDashboard.tsx` 按 Interfaces 增加独立 standings fetch 与「排名走势」区块；确认公开端使用现有 `withReadModelRetry` 包装（查看文件顶部 imports），管理端直接 `api`/fetch；请求异常 catch 设置 `trendError`，不向页面抛错；用 `cancelled` flag 防止卸载后 setState；保留原 stats 请求/渲染/标题顺序，仅将新区块放在「概览」之后。
+- `SeasonRail.tsx` 按 Interfaces 导入 `RankTrendChart` 并插入条件卡片；若 `SeasonRail` 内没有 `season.team.logoUrl` 字段（检查 `CoachMeSeasonResp` 类型），传 `null`；不修改 `MyTeam.tsx` 的 hook/布局。
+- `src/styles.css` 按 Interfaces 添加 `.rank-trend-*`/`.mt-rank-trend`/`.stats-rank-trend` 样式；检查是否已有 `.sr-only`/`.visually-hidden` 可复用（隐藏表仍可加 `.rank-trend-table` 保险），不改全局规则。
+- 运行 `./node_modules/.bin/vitest run tests/rankTrend.ui.test.tsx tests/statsDashboard.rankTrend.ui.test.tsx tests/myteam.ui.test.tsx tests/public.schedule.ui.test.tsx tests/tournamentManage.tab-url.test.tsx`，Expected: PASS。
 
-Run: `npm run typecheck && ./node_modules/.bin/vitest run tests/standings.ui.test.tsx tests/rankTrend.ui.test.tsx tests/rankTrend.test.ts`
-Expected: PASS。
+- [ ] **Step 4: Tour 前端相关回归与类型检查**
+
+Run: `npm run typecheck && ./node_modules/.bin/vitest run tests/rankTrend.*.test.* tests/statsDashboard.*.test.* tests/myteam.*.test.* tests/public.*.test.* tests/standings.ui.test.tsx`
+Expected: PASS（`tests/standings.ui.test.tsx` 全绿，证明未改积分榜页签行为；`myteam.data.ui.test.tsx` 若因 fixture 类型失败一并修）。
 
 - [ ] **Step 5: 提交**
 
 ```bash
-git add src/components/RankTrendChart.tsx src/pages/StandingsTab.tsx src/styles.css tests/rankTrend.ui.test.tsx tests/standings.ui.test.tsx
-git commit -m "feat(standings-ui): 积分表下方接入 Recharts 排名走势图（方案 A）"
+git add src/components/RankTrendChart.tsx src/components/StatsDashboard.tsx src/pages/myteam/SeasonRail.tsx src/styles.css tests/rankTrend.ui.test.tsx tests/statsDashboard.rankTrend.ui.test.tsx tests/myteam.ui.test.tsx tests/public.schedule.ui.test.tsx tests/tournamentManage.tab-url.test.tsx
+git commit -m "feat(standings-ui): 数据页签与我的球队右栏接入 Recharts 排名走势图（方案 A）"
 ```
 
 ---
@@ -646,10 +693,11 @@ Expected: 全部 PASS。
 - [ ] **Step 3: 真实浏览器截图验收（1440 与 390）**
 
 启动/使用本地 dev 服务（Tour 前端/Worker 本地，Club 本地 dev；如涉及真实登录/数据用本地管理员 fixture 或临时数据，不要改生产数据；可参考既有 Playwright 视觉脚本/手动浏览器方式）。需截取并检查：
-1. Tour 公开积分榜（含已生成快照的赛事/阶段/多组）1440 宽与 390 宽：每组表格下方图卡正常，默认选中积分榜第一队，背景线浅、选中队粗墨绿，Y 轴 1 在顶部，X 轴「第 N 轮」，无横向溢出，卡片布局在 `standings-grid` 中整齐（两列/单列）。
-2. 操作验收：切换下拉到第二队，高亮/读数更新；hover 显示 tooltip（轮次/队名/名次/积分/净胜）；触屏模拟点某点钉住、再点取消；键盘 Tab 聚焦图表，←→/Home/End/Esc 更新读数与钉住；检查空态赛事（首轮未完成）显示「暂无排名走势（首轮全部结束后生成）」。若某场景本地数据无法构造，用可控 fixture/测试覆盖并说明；不要跳过 1440/390 截图本身。
-3. Tour 管理端积分榜同页签/同 StandingsTables 也显示图表（确认无样式错位）。
-4. Club 战绩页签联赛排名卡 1440/390：单队图标题/线/圆点/读数正常；旧 HeroStat/DetailLine 与近期战绩不重叠；无 trend（旧缓存/上游无字段）显示空态；长队名/窄屏不溢出。截图结论记录到最终汇报（路径、viewports、检查点）。
+1. Tour 公开赛事「数据」页签（`?tab=stats`，含已生成快照的赛事/多阶段多组）1440 宽与 390 宽：「排名走势」区块在「概览」后正常出现；阶段/小组选择器可切换；默认选中该组积分榜第一队，背景线浅、选中队粗墨绿，Y 轴 1 在顶部，X 轴「第 N 轮」，无横向溢出，其它统计区块（趣味数据等）不被破坏；检查积分榜页签仍原样无图。
+2. 操作验收：切换球队下拉到第二队，高亮/读数更新；hover 显示 tooltip（轮次/队名/名次/积分/净胜）；触屏模拟点某点钉住、再点取消；键盘 Tab 聚焦图表，←→/Home/End/Esc 更新读数与钉住；检查空态（首轮未完成/无趋势）显示「暂无排名走势（首轮全部结束后生成）」；若某场景本地数据无法构造，用可控 fixture/测试覆盖并说明；不要跳过 1440/390 截图本身。
+3. Tour 管理端赛事管理「数据」tab 同样显示「排名走势」区块并可切阶段/小组（确认无样式错位、无权限/接口错误）。
+4. Tour `/my-team` 桌面上右栏赛季状态卡与最近五场卡之间出现单队「排名走势」卡：无球队下拉、墨绿单线、标题/读数正常；390 手机端右栏折为整行时卡片不溢出；有排名但空趋势显示空态；淘汰赛/无排名不渲染该卡。
+5. Club 战绩页签联赛排名卡 1440/390：单队图标题/线/圆点/读数正常；旧 HeroStat/DetailLine 与近期战绩不重叠；无 trend（旧缓存/上游无字段）显示空态；长队名/窄屏不溢出。截图结论记录到最终汇报（路径、viewports、检查点）。
 
 - [ ] **Step 4: 最终 code review & 清理**
 
@@ -661,6 +709,6 @@ Expected: 全部 PASS。
 
 ## Self-Review（计划完稿检查）
 
-- Spec coverage：migration schema/唯一键/索引（Task 1）；连续完整轮次 + 轮空 + h2h 截至该轮（Task 1）；重算同批写快照、淘汰清理、容错幂等（Task 2）；`StandingTrendPointDTO`/`rankTrend` 读模型/公开/管理/overlay 保留（Task 3）；回填 helper/CLI/dry-run、仅写快照、幂等、重建读模型提示（Task 4）；Recharts 依赖/纯函数（Task 5）；Tour 方案 A（多队浅线+选中高亮+下拉+tooltip/触屏钉住/键盘/隐藏表格/Y 反转/X 展示轮次/空态/无动画/CSS 响应式）（Task 6）；Club 代理 trend/契约/过滤/缓存兼容（Task 7）；Club 单队图+ResultsTab 集成+空态/无障碍/Recharts（Task 8）；两端 typecheck/test/build/1440+390 真实浏览器截图/体积记录/清理（Task 9）。版本号与 VERSIONS 按“合并发布阶段”处理，不在实现分支擅自 bump。
+- Spec coverage：migration schema/唯一键/索引（Task 1）；连续完整轮次 + 轮空 + h2h 截至该轮（Task 1）；重算同批写快照、淘汰清理、容错幂等（Task 2）；`StandingTrendPointDTO`/`rankTrend` 读模型/公开/管理/overlay 保留 + `/api/coach/me/season` summary.rankTrend（Task 3）；回填 helper/CLI/dry-run、仅写快照、幂等、重建读模型提示（Task 4）；Recharts 依赖/纯函数（Task 5）；Tour 方案 A（数据页签 StatsDashboard 多队浅线+选中高亮+下拉+阶段组选择+独立 mock/错误/空态；MyTeam 右栏 SeasonRail 单队模式；tooltip/触屏钉住/键盘/隐藏表格/Y 反转/X 展示轮次/空态/无动画/CSS 响应式；不改积分榜表格）（Task 6）；Club 代理 trend/契约/过滤/缓存兼容（Task 7）；Club 单队图+ResultsTab 集成+空态/无障碍/Recharts（Task 8）；两端 typecheck/test/build/1440+390 数据页签 + 管理端数据 tab + 我的球队右栏 + Club 真实浏览器截图/体积记录/清理（Task 9）。版本号与 VERSIONS 按“合并发布阶段”处理，不在实现分支擅自 bump。
 - Placeholder scan：计划不含 "TODO/TBD/implement later"；所有测试/实现/命令给出具体位置与断言目标；对不确定的既有 fixture/SQL 表列处标注“以现有代码为准”并要求读现有模式，不是功能占位。
 - Type consistency：`StandingTrendPointDTO`/`ClubStandingTrendPoint` 均 `{round, displayRound, rank, played, pts, goalDiff}`；`buildRankSnapshotRows` 输入/输出类型与 Task 2/4 调用一致；`pickStanding` 新返回结构在 Task 7 调用点更新；`TrendTeamInput`/`TrendSeriesPoint` 与组件 consume 一致。
