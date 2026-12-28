@@ -445,7 +445,7 @@ export default function PublicTournament() {
         {t.description ? ` · ${t.description}` : ""}
       </p>
 
-      <nav className="tabs">
+      <nav className="tabs" role="tablist" aria-label="赛事页签">
         {(
           [
             ["schedule", "赛程"],
@@ -457,6 +457,9 @@ export default function PublicTournament() {
         ).map(([key, label]) => (
           <button
             key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
             className={`tab${tab === key ? " tab-active" : ""}`}
             onClick={() => setTab(key)}
           >

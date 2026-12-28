@@ -217,3 +217,25 @@ function mediaBody(css: string, query: string): string {
   expect(head, `锚点缺失：@media ${query}`).toBeGreaterThan(0);
   return braceBody(css, css.indexOf("{", head));
 }
+
+describe("顶栏当前页 aria-current", () => {
+  it("平铺导航当前页链接带 aria-current=page", () => {
+    authMock.mockReturnValue(authState({ user: ADMIN }));
+    mountTopBar("/admin/teams");
+    expect(
+      host!.querySelector('.nav-links a[href="/admin/teams"]')?.getAttribute("aria-current"),
+    ).toBe("page");
+    expect(
+      host!.querySelector('.nav-links a[href="/admin"]')?.getAttribute("aria-current"),
+    ).toBeNull();
+  });
+
+  it("≡ 菜单里的当前项也带 aria-current=page", () => {
+    authMock.mockReturnValue(authState({ user: SUPER }));
+    mountTopBar("/tactics");
+    openMenu();
+    expect(
+      host!.querySelector('.user-menu-nav a[href="/tactics"]')?.getAttribute("aria-current"),
+    ).toBe("page");
+  });
+});

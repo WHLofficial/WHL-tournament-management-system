@@ -290,10 +290,13 @@ export function TournamentManage() {
       )}
       {health?.healthy && rebuildMsg && <p className="muted">{rebuildMsg}</p>}
 
-      <nav className="tabs">
+      <nav className="tabs" role="tablist" aria-label="赛事管理页签">
         {TAB_KEYS.map((key) => (
           <button
             key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
             className={`tab${tab === key ? " tab-active" : ""}`}
             onClick={() => {
               // Low-8：从赛季总览点“排期”是带 drill 的合法下钻；
