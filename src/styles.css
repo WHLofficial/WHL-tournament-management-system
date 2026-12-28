@@ -64,6 +64,7 @@
   --border: #dfe5df;
   --live: #e8590c;
   --live-bg: #fdeee2;
+  --live-text: #9c3a06;
   /* 主色 10% 的淡底（当前页签、选中候选行）：写成 color-mix 好让它在换主色时自己跟着走，
      上一行是给不支持 color-mix 的浏览器的退路（10% 的 --pitch 旧写法） */
   --pitch-soft: rgba(14, 122, 70, 0.1);
@@ -930,7 +931,7 @@ button.btn.ghost:hover:not(:disabled) {
 .mr-score { font-family: var(--mono); font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
 .mr-sub { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); font-weight: 400; white-space: nowrap; }
 .m-badge { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
-.m-badge.ms-live { background: var(--live-bg); border-color: var(--live); color: #9c3a06; }
+.m-badge.ms-live { background: var(--live-bg); border-color: var(--live); color: var(--live-text); }
 .m-badge.ms-live::before {
   content: "";
   display: inline-block;
@@ -985,7 +986,7 @@ button.btn.ghost:hover:not(:disabled) {
   border-radius: 8px;
   background: var(--live-bg);
 }
-.error-text { color: #dc2626; font-size: 13px; }
+.error-text { color: #b91c1c; font-size: 13px; }
 .event-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 /* li 内可挂伤停登记面板，故用栅格：首行布局交给 .ev-line */
 .event-list li { display: grid; gap: 6px; font-size: 13px; }
@@ -1402,7 +1403,7 @@ button.add-stage {
   margin: 0;
 }
 .btn-danger-ghost {
-  color: #e03131 !important;
+  color: #b91c1c !important;
   border-color: rgba(224, 49, 49, 0.5) !important;
 }
 .btn-danger-ghost:hover:not(:disabled) {
@@ -1698,7 +1699,7 @@ button.add-stage {
   font-weight: 700;
 }
 .up-score-live {
-  color: var(--live);
+  color: var(--live-text);
 }
 .up-live {
   border-color: var(--live);
@@ -4900,12 +4901,12 @@ button.add-stage {
   font-weight: 700;
 }
 .asg-tab.on em {
-  color: var(--pitch);
+  color: var(--pitch-deep);
 }
 .asg-tab.bad,
 .asg-tab.bad em {
   border-color: #c92a2a;
-  color: #c92a2a;
+  color: #b91c1c;
 }
 .asg-loaderr {
   margin-top: 0;
@@ -4957,13 +4958,13 @@ button.add-stage {
   pointer-events: none;
 }
 .asg-board-defense .asg-board-cap {
-  color: #9c5a34;
+  color: #8a4e2c;
 }
 .asg-board-cap em {
   font-style: normal;
   font-size: 10.5px;
   font-weight: 400;
-  color: rgba(26, 36, 32, 0.55);
+  color: var(--muted);
 }
 /* 钉子：白底卡片，上面一行槽位短码、下面一行姓氏；空位虚线框写「空」 */
 .asg-nail {
@@ -5171,7 +5172,7 @@ button.add-stage {
   --line-strong: #c8d2ca;
   --hard: #b23a2b;
   --hard-soft: #fbebe7;
-  --soft: #a96f16;
+  --soft: #8a5a0e;
   --soft-soft: #fbf5e2;
   --report: #3f6f8f;
   --report-soft: #edf4f7;
@@ -5186,9 +5187,9 @@ button.add-stage {
   --event: #b9643a;
   --event-bg: #fbeee6;
   /* 四季 phase 色 */
-  --phase-summer: #2f7d5a;
+  --phase-summer: #256247;
   --phase-summer-soft: #e7f0ea;
-  --phase-autumn: #b8892e;
+  --phase-autumn: #8a611c;
   --phase-autumn-soft: #fbf3df;
   --phase-winter: #3f6f8f;
   --phase-winter-soft: #edf4f7;
@@ -6964,7 +6965,7 @@ button.add-stage {
   letter-spacing: .08em;
 }
 .mt-next-state { display: block; font-size: 11px; color: var(--muted); min-height: 1em; }
-.mt-next-state.live { color: var(--live); font-weight: 600; }
+.mt-next-state.live { color: var(--live-text); font-weight: 600; }
 .mt-next-pen,
 .mt-next-walkover { display: block; font-size: 11px; color: var(--muted); }
 
@@ -7370,7 +7371,7 @@ button.add-stage {
 }
 .mt-sched-notes { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .mt-sched-note { font-size: 12px; color: var(--muted); }
-.mt-live-note { font-size: 12px; color: var(--live); font-weight: 600; }
+.mt-live-note { font-size: 12px; color: var(--live-text); font-weight: 600; }
 .mt-sched-bye { font-size: 14px; color: var(--muted); padding: 4px 0; }
 .mt-sched-empty { margin: 4px 0 0; }
 
@@ -7753,8 +7754,8 @@ button.injury-kpi-action:hover {
   box-shadow: inset 3px 0 0 var(--pitch);
 }
 
-.injury-table tbody tr.injury-row-healed td { color: #7b857f; }
-.injury-table tbody tr.injury-row-healed .injury-sub { color: #8a938d; }
+.injury-table tbody tr.injury-row-healed td { color: var(--muted); }
+.injury-table tbody tr.injury-row-healed .injury-sub { color: var(--muted); }
 
 .injury-player {
   display: flex;
@@ -7818,11 +7819,11 @@ button.injury-kpi-action:hover {
   white-space: nowrap;
 }
 
-.injury-badge-minor { background: #fef3c7; color: #a16207; }
+.injury-badge-minor { background: #fef3c7; color: #925a06; }
 .injury-badge-major { background: #fee2e2; color: #b91c1c; }
 .injury-badge-auto { background: #e8f5ee; color: #0e7a46; }
 .injury-badge-manual { background: #eef2f7; color: #475569; }
-.injury-badge-healed { background: #f1f5f9; color: #64748b; }
+.injury-badge-healed { background: #f1f5f9; color: #556070; }
 
 /* lifecycle 补充状态：awaiting/遗留原因小字 + 窗口未记录徽标（spec §11.3）。 */
 .injury-state-note {
