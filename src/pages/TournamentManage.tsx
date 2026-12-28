@@ -202,18 +202,18 @@ export function TournamentManage() {
 
   if (missing)
     return (
-      <div className="container">
+      <main id="main-content" tabIndex={-1} className="container">
         <p className="error-msg" role="alert">赛事不存在。</p>
         <Link to="/admin">返回赛事列表</Link>
-      </div>
+      </main>
     );
-  if (!detail) return <div className="container">加载中…</div>;
+  if (!detail) return <main id="main-content" tabIndex={-1} className="container">加载中…</main>;
 
   const t = detail.tournament;
   const actions = NEXT_ACTIONS[t.status];
 
   return (
-    <div className="container">
+    <main id="main-content" tabIndex={-1} className="container">
       <div className="page-head">
         <div>
           <p className="muted">
@@ -326,7 +326,7 @@ export function TournamentManage() {
       {tab === "toplists" && <Toplists tid={detail.tournament.id} base="/api/admin" />}
       {tab === "stats" && <StatsDashboard tid={detail.tournament.id} base="/api/admin" />}
       {tab === "settings" && <SettingsTab detail={detail} reload={reload} onDeleted={() => navigate("/admin")} />}
-    </div>
+    </main>
   );
 }
 

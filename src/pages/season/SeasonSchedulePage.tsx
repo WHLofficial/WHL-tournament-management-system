@@ -762,7 +762,7 @@ export function SeasonSchedulePage() {
 
   if (loading && !overview) {
     return (
-      <div className="sp-page">
+      <main id="main-content" tabIndex={-1} className="sp-page">
         <Sprite />
         <div className="page">
           <div className="crumbs"><span className="crumb-sep">赛季 / 正在加载…</span></div>
@@ -782,12 +782,12 @@ export function SeasonSchedulePage() {
             <p className="muted">正在加载赛季排期…</p>
           </section>
         </div>
-      </div>
+      </main>
     );
   }
   if (!overview) {
     return (
-      <div className="sp-page">
+      <main id="main-content" tabIndex={-1} className="sp-page">
         <Sprite />
         <div className="page">
           <div className="crumbs"><span className="crumb-sep">赛季 / 赛季排期</span></div>
@@ -797,7 +797,7 @@ export function SeasonSchedulePage() {
             <button className="btn primary" type="button" onClick={() => void refresh()}>重试</button>
           </section>
         </div>
-      </div>
+      </main>
     );
   }
   const headerUI = (
@@ -888,7 +888,7 @@ export function SeasonSchedulePage() {
   }
 
   return (
-    <div className="sp-page">
+    <main id="main-content" tabIndex={-1} className="sp-page">
       <Sprite />
       <div className="page">
         {headerUI}
@@ -1929,7 +1929,7 @@ export function SeasonSchedulePage() {
           {toast}
         </div>
       </div>
-    </div>
+    </main>
   );
 }
 
