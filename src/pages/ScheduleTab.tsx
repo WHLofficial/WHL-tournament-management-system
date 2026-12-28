@@ -597,7 +597,7 @@ function StageBlock({
       <div className="stage-head">
         <h3>
           {renaming ? (
-            <input
+            <input aria-label="阶段名称"
               className="stage-rename-input"
               autoFocus
               value={nameDraft}
@@ -2130,7 +2130,7 @@ function AddStageForm({
             </>
           )}
           {cross && (
-            <input
+            <input aria-label="跨阶段对阵模板"
               type="text"
               value={cross}
               onChange={(e) => setCross(e.target.value)}

@@ -79,7 +79,7 @@ export default function MyTeam() {
               还没加入球队。找管理员要一个 8 位认证码，在下面输入就能绑定。
             </p>
             <form onSubmit={bind} className="inline-form">
-              <input
+              <input aria-label="球队认证码"
                 value={code}
                 onChange={(e) => setCode(e.target.value.toUpperCase())}
                 placeholder="认证码"

@@ -1216,7 +1216,7 @@ function ScoreForm({
         </div>
         {woSide !== "" && (
           <>
-            <input
+            <input aria-label="弃权备注"
               className="input"
               value={woNote}
               maxLength={50}
@@ -1583,7 +1583,7 @@ function EventForm({
             {m.awayTeamName ?? "客队"}
           </button>
         </div>
-        <select
+        <select aria-label="事件类型"
           className="input"
           value={type}
           onChange={(e) => {
@@ -1602,7 +1602,7 @@ function EventForm({
             </option>
           ))}
         </select>
-        <select
+        <select aria-label="球员"
           className="input"
           value={playerId}
           onChange={(e) => setPlayerId(e.target.value)}
@@ -1617,7 +1617,7 @@ function EventForm({
           ))}
         </select>
         {goalish && !noAssist && (
-          <select
+          <select aria-label="助攻球员"
             className="input"
             value={assistId}
             onChange={(e) => setAssistId(e.target.value)}
@@ -1634,7 +1634,7 @@ function EventForm({
           </select>
         )}
         {type === "goal" && !noAssist && assistId !== "" && (
-          <select
+          <select aria-label="助攻方式"
             className="input"
             value={assistMethod}
             onChange={(e) => setAssistMethod(e.target.value)}
@@ -1648,7 +1648,7 @@ function EventForm({
           </select>
         )}
         {type === "goal" && (
-          <select
+          <select aria-label="进球方式"
             className="input"
             value={method}
             onChange={(e) => {
@@ -1670,7 +1670,7 @@ function EventForm({
           </select>
         )}
         <div className="ev-tail">
-          <input
+          <input aria-label="事件分钟"
             className="input"
             type="number"
             min="0"

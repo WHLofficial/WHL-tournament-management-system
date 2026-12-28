@@ -116,7 +116,7 @@ export function AdminTeams() {
           游戏球队 ID 就是游戏内球队编号，也是俱乐部平台的俱乐部号（三处同号）；建完会自动在俱乐部平台建档。
         </p>
         <form onSubmit={create} className="inline-form">
-          <input
+          <input aria-label="游戏球队 ID"
             value={gameTeamId}
             onChange={(e) => setGameTeamId(e.target.value)}
             onBlur={() => {
@@ -127,7 +127,7 @@ export function AdminTeams() {
             placeholder="游戏球队 ID"
             style={{ width: 120 }}
           />
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="球队名" />
+          <input aria-label="球队名" value={name} onChange={(e) => setName(e.target.value)} placeholder="球队名" />
           <SubmitButton busy={createForm.busy}>创建</SubmitButton>
         </form>
         {idValid && official && <p className="muted">EA 目录：#{idNum} = {official}</p>}
@@ -143,7 +143,7 @@ export function AdminTeams() {
           每行「游戏球队 ID 队名」，一次最多 64 支；ID 已占用或队名重复的行会跳过并列出原因。
         </p>
         <form onSubmit={bulk}>
-          <textarea
+          <textarea aria-label="批量建队名单"
             className="paste-box"
             rows={6}
             value={paste}

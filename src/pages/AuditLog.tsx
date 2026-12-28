@@ -107,7 +107,7 @@ export function AuditLog() {
             runFirstPage();
           }}
         >
-          <input
+          <input aria-label="账号 ID"
             className="input-sm"
             type="number"
             min={1}
@@ -116,7 +116,7 @@ export function AuditLog() {
             onChange={(e) => setAccount(e.target.value)}
             style={{ width: 110 }}
           />
-          <input
+          <input aria-label="事件类型"
             className="input-sm"
             list="audit-events"
             placeholder="事件类型（可留空）"
