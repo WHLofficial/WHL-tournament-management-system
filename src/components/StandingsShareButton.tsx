@@ -34,6 +34,18 @@ function sameColumnKeys(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((key, index) => key === b[index]);
 }
 
+export function computeMenuLayout(
+  rect: { top: number; bottom: number },
+  viewportHeight: number,
+): { up: boolean; maxHeight: number } {
+  const GAP = 12;
+  const below = Math.max(0, viewportHeight - rect.bottom - GAP);
+  const above = Math.max(0, rect.top - GAP);
+  const up = below < 220 && above > below;
+  const maxHeight = Math.max(120, Math.min(420, up ? above : below));
+  return { up, maxHeight };
+}
+
 export function StandingsShareButton({ title, data }: StandingsShareButtonProps) {
   const [selectedColumns, setSelectedColumns] = useState<ColumnKey[]>(() => [
     ...LOCKED_COLUMN_KEYS,
@@ -41,6 +53,7 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
   const [activePersonalId, setActivePersonalId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuLayout, setMenuLayout] = useState<{ up: boolean; maxHeight: number } | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const [presets, setPresets] = useState<StandingsSharePreset[]>(() =>
@@ -91,6 +104,12 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
     if (menuOpen) {
       setMenuOpen(false);
       return;
+    }
+    const rect = wrapRef.current?.getBoundingClientRect();
+    if (rect) {
+      setMenuLayout(computeMenuLayout(rect, window.innerHeight));
+    } else {
+      setMenuLayout(null);
     }
     setPresets(loadPersonalPresets(browserStorage()));
     setMenuOpen(true);
@@ -328,7 +347,11 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
         分享
       </button>
       {menuOpen && (
-        <div className="share-menu" role="menu">
+        <div
+          className={`share-menu${menuLayout?.up ? " share-menu--up" : ""}`}
+          role="menu"
+          style={menuLayout ? { maxHeight: `${menuLayout.maxHeight}px` } : undefined}
+        >
           {SYSTEM_PRESETS.map((preset) => (
             <button
               key={preset.id}

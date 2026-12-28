@@ -4,7 +4,10 @@ import { resolve } from "node:path";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { StandingsShareButton } from "../src/components/StandingsShareButton";
+import {
+  StandingsShareButton,
+  computeMenuLayout,
+} from "../src/components/StandingsShareButton";
 import type { TableCardData } from "../src/lib/share";
 import {
   PERSONAL_PRESETS_KEY,
@@ -306,6 +309,61 @@ describe("StandingsShareButton 分享菜单", () => {
     await openMenu();
     expect(q(".share-menu-title").textContent?.trim()).toBe("我的预设");
     expect(menuItem("我的卡")).not.toBeNull();
+  });
+});
+
+describe("computeMenuLayout 分享菜单视口布局", () => {
+  it("下方空间充裕时保持向下展开并封顶 420", () => {
+    expect(computeMenuLayout({ top: 100, bottom: 136 }, 800)).toEqual({
+      up: false,
+      maxHeight: 420,
+    });
+  });
+
+  it("靠近视口底部时上翻且最大高度贴合上方可用空间", () => {
+    expect(computeMenuLayout({ top: 400, bottom: 436 }, 667)).toEqual({
+      up: true,
+      maxHeight: 388,
+    });
+  });
+
+  it("极端空间下最大高度被夹在 120 到 420 之间", () => {
+    expect(computeMenuLayout({ top: 50, bottom: 80 }, 100)).toEqual({
+      up: true,
+      maxHeight: 120,
+    });
+    expect(computeMenuLayout({ top: 20, bottom: 60 }, 2000)).toEqual({
+      up: false,
+      maxHeight: 420,
+    });
+  });
+
+  it("靠近视口底部打开菜单时应用上翻类并按可用高度限制", async () => {
+    const originalHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 667 });
+    cleanups.push(() => {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
+    });
+
+    mount(<StandingsShareButton title={TITLE} data={makeData()} />);
+    const wrap = q(".share-menu-wrap");
+    const rectSpy = vi.spyOn(wrap, "getBoundingClientRect").mockReturnValue({
+      top: 400,
+      bottom: 436,
+      left: 0,
+      right: 0,
+      width: 0,
+      height: 36,
+      x: 0,
+      y: 400,
+      toJSON: () => ({}),
+    } as DOMRect);
+    cleanups.push(() => rectSpy.mockRestore());
+
+    await openMenu();
+    const menu = q(".share-menu");
+    expect(menu.classList.contains("share-menu--up")).toBe(true);
+    expect(menu.style.maxHeight).toBe("388px");
   });
 });
 
@@ -651,6 +709,7 @@ describe("StandingsShareButton 多预设与编辑态", () => {
     expect(q(".share-columns-editing").textContent).toContain("正在编辑：甲");
 
     await click(buttonByText("新建预设"));
+    expect(feedbackText()).toBe("");
     expect(nameInput().value).toBe("");
     expect(maybe(".share-columns-editing")).toBeNull();
     expectColumnChecks(
@@ -663,6 +722,9 @@ describe("StandingsShareButton 多预设与编辑态", () => {
     }
     expect(buttonByText("保存预设")).not.toBeNull();
     expect(qa("button").some((b) => b.textContent?.trim() === "保存修改")).toBe(false);
+    expect(qa("button").some((b) => b.textContent?.trim() === "另存为新预设")).toBe(false);
+    expect(qa("button").some((b) => b.textContent?.trim() === "新建预设")).toBe(false);
+    expect(qa("button").some((b) => b.textContent?.trim() === "删除预设")).toBe(false);
 
     await click(checkbox("平"));
     setInputValue(nameInput(), "乙");
@@ -928,5 +990,9 @@ describe("StandingsShareButton 移动端 375×667 可用性约束", () => {
     );
     expect(css).toMatch(/\.share-columns-save\s+\.input\s*\{[^}]*min-width:\s*0/);
     expect(css).toMatch(/\.share-menu\s*\{[^}]*max-height:\s*min\(60vh,\s*420px\)[^}]*overflow-y:\s*auto/);
+    expect(css).toMatch(/\.share-menu--up\s*\{[^}]*top:\s*auto[^}]*bottom:\s*calc\(100% \+ 6px\)/);
+    expect(css).toMatch(
+      /\.share-columns-editing\s*\{[^}]*margin:\s*0[^}]*flex-basis:\s*100%/,
+    );
   });
 });

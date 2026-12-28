@@ -567,6 +567,15 @@ describe("savePersonalPreset", () => {
     expect(a.ok && b.ok).toBe(true);
     if (!a.ok || !b.ok) return;
 
+    const unchanged = savePersonalPreset(storage, {
+      id: a.preset.id,
+      name: "甲",
+      columns: ["rank", "team", "played", "pts"],
+    });
+    expect(unchanged.ok).toBe(true);
+    if (!unchanged.ok) return;
+    expect(unchanged.preset.id).toBe(a.preset.id);
+
     const updated = savePersonalPreset(storage, {
       id: a.preset.id,
       name: "甲改",
@@ -578,6 +587,7 @@ describe("savePersonalPreset", () => {
     expect(updated.preset.name).toBe("甲改");
     expect(updated.preset.columns).toEqual(["rank", "team", "played", "won", "pts"]);
     expect(updated.presets).toHaveLength(2);
+    expect(loadPersonalPresets(storage)).toEqual(updated.presets);
 
     const before = storage.peek();
     expect(savePersonalPreset(storage, { id: b.preset.id, name: "甲改", columns: ["rank"] }))
