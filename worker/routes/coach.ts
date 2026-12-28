@@ -337,6 +337,7 @@ app.get("/me/status", async (c) => {
 // club 端点按 fc_id 查（tour player.id 与 fc_id 同键），返回 seasons[].total。
 const PLAYER_STATS_TTL_SECONDS = 600;
 const PLAYER_STATS_DEGRADED_TTL_SECONDS = 60;
+const PLAYER_STAT_CACHE_PREFIX = "cache:coach-player-stat:v1";
 const CLUB_FETCH_TIMEOUT_MS = 5000;
 
 function clubApiBase(env: AppEnv["Bindings"]): string | null {
@@ -400,13 +401,23 @@ async function clubSeasonOf(env: AppEnv["Bindings"], requested: number | null): 
   return m ? Number(m[1]) : null;
 }
 
+type PlayerSeasonStat = { position: string | null; stats: CoachPlayerSeasonStatDTO | null };
+
+// 返回 null 表示接口失败/基础配置缺失；成功但无赛季 total 返回 { position, stats: null }。
 async function playerSeasonStatOf(
   env: AppEnv["Bindings"],
   playerId: number,
   season: number | null,
-): Promise<{ position: string | null; stats: CoachPlayerSeasonStatDTO | null } | null> {
+): Promise<PlayerSeasonStat | null> {
   const base = clubApiBase(env);
   if (!base || season == null) return null;
+  const cacheKey = `${PLAYER_STAT_CACHE_PREFIX}:${season}:${playerId}`;
+  try {
+    const cached = await env.KV.get<PlayerSeasonStat>(cacheKey, "json");
+    if (cached && typeof cached === "object" && "stats" in cached) return cached;
+  } catch {
+    /* KV 不可用就回源 club */
+  }
   type ClubTotal = {
     appearances?: number;
     goals?: number;
@@ -428,28 +439,40 @@ async function playerSeasonStatOf(
     result?: ClubRoot;
   };
   const payload = await fetchClubJson<ClubPayload>(`${base}/api/players/${playerId}/matches`);
+  if (payload == null) return null;
   // 真实 club 响应是顶层 { player, seasons, matches }；旧/测试可能是 { result: ... }。
-  const root = payload?.result ?? payload;
+  const root = payload.result ?? payload;
   const position = root?.player?.position ?? null;
   const total = root?.seasons?.find((s) => s.season === season)?.total;
   // total 缺失也要带上 position：门将列（零封/扑救）靠它决定语义，stats 仍为 null 表级降级。
-  if (!total) return { position, stats: null };
-  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-  return {
-    position,
-    stats: {
-      appearances: num(total.appearances),
-      goals: num(total.goals),
-      assists: num(total.assists),
-      yellow: num(total.yellow),
-      red: num(total.red),
-      ratingCount: num(total.ratingCount),
-      avgRating:
-        typeof total.avgRating === "number" && Number.isFinite(total.avgRating) ? total.avgRating : null,
-      cleanSheets: num(total.cleanSheets),
-      saves: num(total.saves),
-    },
-  };
+  let result: PlayerSeasonStat;
+  if (!total) {
+    result = { position, stats: null };
+  } else {
+    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+    result = {
+      position,
+      stats: {
+        appearances: num(total.appearances),
+        goals: num(total.goals),
+        assists: num(total.assists),
+        yellow: num(total.yellow),
+        red: num(total.red),
+        ratingCount: num(total.ratingCount),
+        avgRating:
+          typeof total.avgRating === "number" && Number.isFinite(total.avgRating) ? total.avgRating : null,
+        cleanSheets: num(total.cleanSheets),
+        saves: num(total.saves),
+      },
+    };
+  }
+  try {
+    // 成功结果（含 no-data）才写单球员缓存；失败不写，避免把短时故障固化 600s。
+    await env.KV.put(cacheKey, JSON.stringify(result), { expirationTtl: PLAYER_STATS_TTL_SECONDS });
+  } catch {
+    /* 缓存写失败不影响本次响应 */
+  }
+  return result;
 }
 
 app.get("/me/player-stats", async (c) => {
@@ -475,8 +498,9 @@ app.get("/me/player-stats", async (c) => {
     .bind(teamId)
     .all<{ id: number; name: string; number: string | null }>();
   const rows = players.results ?? [];
-  const stats = await mapLimit(rows, 6, async (p) => {
-    const r = await playerSeasonStatOf(c.env, p.id, season);
+  const fetched = await mapLimit(rows, 6, (p) => playerSeasonStatOf(c.env, p.id, season));
+  const stats = rows.map((p, i) => {
+    const r = fetched[i];
     return {
       playerId: p.id,
       name: p.name,
@@ -485,11 +509,14 @@ app.get("/me/player-stats", async (c) => {
       stats: r?.stats ?? null,
     };
   });
-  const degraded = !clubApiBase(c.env) || season == null || stats.some((p) => p.stats === null);
+  const clubReady = clubApiBase(c.env) != null && season != null;
+  // 只有真正的接口失败/基础配置缺失才短缓存；成功但无 total 的降级不算失败。
+  const fetchFailed = !clubReady || fetched.some((r) => r === null);
+  const degraded = !clubReady || stats.some((p) => p.stats === null);
   const resp: CoachPlayerStatsResp = { season, players: stats, degraded };
   try {
     await c.env.KV.put(cacheKey, JSON.stringify(resp), {
-      expirationTtl: degraded ? PLAYER_STATS_DEGRADED_TTL_SECONDS : PLAYER_STATS_TTL_SECONDS,
+      expirationTtl: fetchFailed ? PLAYER_STATS_DEGRADED_TTL_SECONDS : PLAYER_STATS_TTL_SECONDS,
     });
   } catch {
     /* 缓存写失败不影响本次响应 */

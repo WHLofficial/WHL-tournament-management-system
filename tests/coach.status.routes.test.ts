@@ -155,6 +155,25 @@ function recordingDb(db: D1Database) {
 const jsonResponse = (body: unknown) =>
   new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 
+// 记录 KV put 的 key 与 expirationTtl：用于断言整包/单球员缓存 TTL（限流键 rl: 也会写入，按前缀过滤）。
+function recordingKV(seed: Map<string, string>) {
+  const puts: { key: string; value: string; ttl: number | undefined }[] = [];
+  const base = createTestKV(seed);
+  const kv = {
+    async get(key: string, type?: string) {
+      return base.get(key, type);
+    },
+    async put(key: string, value: string, opts?: { expirationTtl?: number }) {
+      puts.push({ key, value, ttl: opts?.expirationTtl });
+      await base.put(key, value);
+    },
+    async delete(key: string) {
+      await base.delete(key);
+    },
+  };
+  return { kv: kv as unknown as KVNamespace, puts };
+}
+
 const getLineup = (env: Record<string, unknown>, mid: number) =>
   app.request(`/api/coach/matches/${mid}/lineup`, { headers: { Cookie: "whl_session=tok-coach" } }, env);
 
@@ -705,6 +724,189 @@ describe("教练端球员赛季数据 BFF", () => {
     const p101 = body.players.find((p) => p.playerId === 101)!;
     expect(p101).toMatchObject({ position: "GK", stats: null });
     expect(body.degraded).toBe(true);
+  });
+
+  const playerStatsEnv = () => {
+    const recorded = recordingKV(new Map([["sess:tok-coach", JSON.stringify({ userId: 1 })]]));
+    const { env } = freshEnv();
+    env.KV = recorded.kv;
+    return { env, recorded };
+  };
+
+  it("成功但无赛季 total 的球员不算接口失败：degraded=true 但整包 TTL=600，且写单球员 600s 缓存", async () => {
+    const { env, recorded } = playerStatsEnv();
+    env.CLUB_API_BASE = "https://club.test";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/seasons/current")) return jsonResponse({ season: { season: 9 } });
+        const pid = Number(/\/api\/players\/(\d+)\/matches$/.exec(url)?.[1] ?? 0);
+        if (pid === 100) {
+          return jsonResponse({
+            player: { position: "ST" },
+            seasons: [{ season: 9, total: { appearances: 5, goals: 3 } }],
+          });
+        }
+        // 成功返回但没有赛季 total：统计降级为 null，但不是接口失败
+        return jsonResponse({ player: { position: "GK" }, seasons: [] });
+      }),
+    );
+
+    const res = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as CoachPlayerStatsResp;
+    expect(body.degraded).toBe(true);
+    expect(body.players.find((p) => p.playerId === 100)?.stats?.goals).toBe(3);
+    expect(body.players.find((p) => p.playerId === 101)).toMatchObject({ position: "GK", stats: null });
+
+    const wholePuts = recorded.puts.filter((p) => p.key === "cache:coach-player-stats:v2:10:9");
+    expect(wholePuts).toHaveLength(1);
+    expect(wholePuts[0]?.ttl).toBe(600);
+
+    const playerPuts = recorded.puts.filter((p) => p.key.startsWith("cache:coach-player-stat:v1:9:"));
+    expect(playerPuts).toHaveLength(11);
+    expect(playerPuts.every((p) => p.ttl === 600)).toBe(true);
+    const p101 = playerPuts.find((p) => p.key === "cache:coach-player-stat:v1:9:101");
+    expect(JSON.parse(p101!.value)).toEqual({ position: "GK", stats: null });
+    const p100 = playerPuts.find((p) => p.key === "cache:coach-player-stat:v1:9:100");
+    expect(JSON.parse(p100!.value)).toMatchObject({ position: "ST", stats: { goals: 3 } });
+  });
+
+  it("某球员 club 接口失败/503：整包 TTL=60、degraded=true，失败球员不写单球员缓存", async () => {
+    const { env, recorded } = playerStatsEnv();
+    env.CLUB_API_BASE = "https://club.test";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/seasons/current")) return jsonResponse({ season: { season: 9 } });
+        const pid = Number(/\/api\/players\/(\d+)\/matches$/.exec(url)?.[1] ?? 0);
+        if (pid === 101) return new Response("down", { status: 503 });
+        return jsonResponse({
+          player: { position: "ST" },
+          seasons: [{ season: 9, total: { appearances: 1 } }],
+        });
+      }),
+    );
+
+    const res = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as CoachPlayerStatsResp;
+    expect(body.degraded).toBe(true);
+    expect(body.players.find((p) => p.playerId === 101)?.stats).toBeNull();
+    expect(body.players.find((p) => p.playerId === 100)?.stats?.appearances).toBe(1);
+
+    const wholePuts = recorded.puts.filter((p) => p.key === "cache:coach-player-stats:v2:10:9");
+    expect(wholePuts).toHaveLength(1);
+    expect(wholePuts[0]?.ttl).toBe(60);
+
+    const playerPuts = recorded.puts.filter((p) => p.key.startsWith("cache:coach-player-stat:v1:9:"));
+    expect(playerPuts).toHaveLength(10); // 11 人里 101 失败，不写缓存
+    expect(playerPuts.every((p) => p.ttl === 600)).toBe(true);
+    expect(playerPuts.map((p) => p.key)).not.toContain("cache:coach-player-stat:v1:9:101");
+    expect(playerPuts.map((p) => p.key)).toContain("cache:coach-player-stat:v1:9:100");
+  });
+
+  it("删除整包缓存后再次请求：成功/无数据球员命中单球员缓存，不再打 club", async () => {
+    const { env, recorded } = playerStatsEnv();
+    env.CLUB_API_BASE = "https://club.test";
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push(url);
+        if (url.endsWith("/api/seasons/current")) return jsonResponse({ season: { season: 9 } });
+        const pid = Number(/\/api\/players\/(\d+)\/matches$/.exec(url)?.[1] ?? 0);
+        if (pid === 100) {
+          return jsonResponse({
+            player: { position: "ST" },
+            seasons: [{ season: 9, total: { appearances: 4, goals: 1 } }],
+          });
+        }
+        return jsonResponse({ player: { position: "GK" }, seasons: [] });
+      }),
+    );
+
+    const first = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(first.status).toBe(200);
+    expect(calls).toHaveLength(12); // 当前赛季 + 11 名球员
+
+    await env.KV.delete("cache:coach-player-stats:v2:10:9");
+    const second = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(second.status).toBe(200);
+    const body = (await second.json()) as CoachPlayerStatsResp;
+    expect(calls).toHaveLength(12); // 单球员缓存全命中，无新增 club 请求
+    expect(body.degraded).toBe(true);
+    expect(body.players.find((p) => p.playerId === 100)?.stats?.goals).toBe(1);
+    expect(body.players.find((p) => p.playerId === 101)).toMatchObject({ position: "GK", stats: null });
+
+    const wholePuts = recorded.puts.filter((p) => p.key === "cache:coach-player-stats:v2:10:9");
+    expect(wholePuts).toHaveLength(2);
+    expect(wholePuts.every((p) => p.ttl === 600)).toBe(true);
+  });
+
+  it("CLUB_API_BASE 缺失时仍 60s 整包缓存、degraded=true，且不写单球员缓存", async () => {
+    const { env, recorded } = playerStatsEnv();
+    const fetchMock = vi.fn(async () => jsonResponse({}));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as CoachPlayerStatsResp;
+    expect(body.season).toBeNull();
+    expect(body.players.every((p) => p.stats === null)).toBe(true);
+    expect(body.degraded).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const wholePuts = recorded.puts.filter((p) => p.key === "cache:coach-player-stats:v2:10:unknown");
+    expect(wholePuts).toHaveLength(1);
+    expect(wholePuts[0]?.ttl).toBe(60);
+    expect(recorded.puts.some((p) => p.key.startsWith("cache:coach-player-stat:v1:"))).toBe(false);
+  });
+
+  it("赛季不可用时仍 60s 整包缓存、degraded=true，且不写单球员缓存", async () => {
+    const { env, recorded } = playerStatsEnv();
+    env.CLUB_API_BASE = "https://club.test";
+    const fetchMock = vi.fn(async () => new Response("down", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as CoachPlayerStatsResp;
+    expect(body.season).toBeNull();
+    expect(body.degraded).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1); // 仅尝试取当前赛季，无赛季不逐个查球员
+
+    const wholePuts = recorded.puts.filter((p) => p.key === "cache:coach-player-stats:v2:10:unknown");
+    expect(wholePuts).toHaveLength(1);
+    expect(wholePuts[0]?.ttl).toBe(60);
+    expect(recorded.puts.some((p) => p.key.startsWith("cache:coach-player-stat:v1:"))).toBe(false);
   });
 });
 
