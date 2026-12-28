@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Navigate, useLocation } from "react-router";
-import { ROLE_LABEL, useAuth } from "../auth";
+import { Link, Navigate, useLocation } from "react-router";
+import { ROLE_LABEL, roleHome, useAuth } from "../auth";
 
 // 页面容器；TopBar 由 App 全局挂载
 export function Page({ children }: { children: ReactNode }) {
@@ -11,11 +11,21 @@ export function RequireRole({ roles, children }: { roles: string[]; children: Re
   const { user, loading } = useAuth();
   const location = useLocation();
   if (loading) return <Page>加载中…</Page>;
-  if (!user) return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+  if (!user) return <Navigate to="/login" state={{ from: location.pathname + location.search }} replace />;
   if (!roles.includes(user.role))
     return (
       <Page>
-        <p className="error-msg">需要 {roles.map((r) => ROLE_LABEL[r as keyof typeof ROLE_LABEL] ?? r).join(" / ")}权限。</p>
+        <h1>没有权限</h1>
+        <p>这个页面需要 {roles.map((r) => ROLE_LABEL[r as keyof typeof ROLE_LABEL] ?? r).join(" / ")} 权限，当前账号是「{user.name}」（{ROLE_LABEL[user.role] ?? user.role}）。</p>
+        <p>
+          <Link to="/">返回首页</Link>
+          {roleHome(user.role) !== "/" ? (
+            <>
+              {" · "}
+              <Link to={roleHome(user.role)}>返回我的工作台</Link>
+            </>
+          ) : null}
+        </p>
       </Page>
     );
   return <>{children}</>;

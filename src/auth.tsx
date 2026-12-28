@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { api } from "./api";
-import type { MeEnvelope, MeResp } from "../shared/types";
+import type { MeEnvelope, MeResp, Role } from "../shared/types";
 
 interface AuthState {
   user: MeResp | null;
@@ -92,3 +92,9 @@ export const ROLE_LABEL: Record<MeResp["role"], string> = {
   admin: "管理员",
   coach: "教练",
 };
+
+export function roleHome(role: Role | string): string {
+  if (role === "coach") return "/my-team";
+  if (role === "admin" || role === "superadmin") return "/admin";
+  return "/";
+}
