@@ -3,6 +3,7 @@ import type { AppEnv } from "../env";
 import { rateLimit } from "../lib/ratelimit";
 import {
   fetchMatchLineup,
+  fetchTeamMatchLineup,
   LineupError,
   normalizeAssign,
   parseAssignJson,
@@ -884,14 +885,12 @@ app.get("/matches/:mid/lineup", async (c) => {
   const mid = Number(c.req.param("mid"));
   let lineup;
   try {
-    lineup = await fetchMatchLineup(c.env.DB, mid, false);
+    lineup = await fetchTeamMatchLineup(c.env.DB, mid, teamId, false);
   } catch (e) {
     if (e instanceof LineupError) return c.json({ message: e.message }, e.status);
     throw e;
   }
-  const mine =
-    lineup.home?.teamId === teamId ? lineup.home : lineup.away?.teamId === teamId ? lineup.away : null;
-  return c.json({ lineup: mine });
+  return c.json({ lineup });
 });
 
 // 提交/覆盖阵容：比赛须属于本队且未开打；球员必须都在本队名单里

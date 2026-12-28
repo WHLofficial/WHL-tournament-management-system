@@ -325,6 +325,38 @@ async function buildTeamLineup(
   };
 }
 
+type MatchLineupMeta = {
+  status: "pending" | "live" | "finished";
+  tournament_status: string;
+  home_tid: number | null;
+  away_tid: number | null;
+};
+
+const MATCH_LINEUP_SQL = `SELECT m.status, t.status AS tournament_status,
+     he.team_id AS home_tid, ae.team_id AS away_tid
+   FROM match m
+   JOIN stage s ON s.id = m.stage_id
+   JOIN tournament t ON t.id = s.tournament_id
+   LEFT JOIN entry he ON he.id = m.home_entry_id
+   LEFT JOIN entry ae ON ae.id = m.away_entry_id
+   WHERE m.id = ?`;
+
+const LINEUP_SUBMISSION_SQL = `SELECT ts.id, ts.team_id, ts.form, ts.slots_json, ts.assign_json, ts.created_at,
+     u.name AS submitted_by, te.name AS team_name, ts.proxy_grant_id
+   FROM tactic_submission ts
+   LEFT JOIN user u ON u.id = ts.created_by
+   LEFT JOIN team te ON te.id = ts.team_id`;
+
+async function readMatchLineupMeta(db: D1Database, matchId: number): Promise<MatchLineupMeta> {
+  const m = await db.prepare(MATCH_LINEUP_SQL).bind(matchId).first<MatchLineupMeta>();
+  if (!m) throw new LineupError(404, "比赛不存在");
+  return m;
+}
+
+function lineupHiddenBeforeStart(m: MatchLineupMeta): boolean {
+  return m.status === "pending" || m.tournament_status === "draft";
+}
+
 // 一场比赛双方提交的阵容。requireStarted=true（公开接口）时比赛未开打或赛事还在草稿，
 // 一律返回双方 null——赛前不亮牌是产品决策；管理员端传 false 备案可见。
 // assignMode 控制「队长与定位球」露出多少：公开端传 "captain"（开赛后只公开队长，
@@ -335,38 +367,13 @@ export async function fetchMatchLineup(
   requireStarted: boolean,
   assignMode: AssignMode = "full",
 ): Promise<MatchLineupDTO> {
-  const m = await db
-    .prepare(
-      `SELECT m.status, t.status AS tournament_status,
-         he.team_id AS home_tid, ae.team_id AS away_tid
-       FROM match m
-       JOIN stage s ON s.id = m.stage_id
-       JOIN tournament t ON t.id = s.tournament_id
-       LEFT JOIN entry he ON he.id = m.home_entry_id
-       LEFT JOIN entry ae ON ae.id = m.away_entry_id
-       WHERE m.id = ?`,
-    )
-    .bind(matchId)
-    .first<{
-      status: "pending" | "live" | "finished";
-      tournament_status: string;
-      home_tid: number | null;
-      away_tid: number | null;
-    }>();
-  if (!m) throw new LineupError(404, "比赛不存在");
-  if (requireStarted && (m.status === "pending" || m.tournament_status === "draft")) {
+  const m = await readMatchLineupMeta(db, matchId);
+  if (requireStarted && lineupHiddenBeforeStart(m)) {
     return { home: null, away: null };
   }
 
   const subs = await db
-    .prepare(
-      `SELECT ts.id, ts.team_id, ts.form, ts.slots_json, ts.assign_json, ts.created_at,
-         u.name AS submitted_by, te.name AS team_name, ts.proxy_grant_id
-       FROM tactic_submission ts
-       LEFT JOIN user u ON u.id = ts.created_by
-       LEFT JOIN team te ON te.id = ts.team_id
-       WHERE ts.match_id = ?`,
-    )
+    .prepare(`${LINEUP_SUBMISSION_SQL} WHERE ts.match_id = ?`)
     .bind(matchId)
     .all<SubRow>();
   const byTeam = new Map<number, SubRow>();
@@ -380,4 +387,25 @@ export async function fetchMatchLineup(
     awayRow ? buildTeamLineup(db, awayRow, assignMode) : Promise.resolve(null),
   ]);
   return { home, away };
+}
+
+// 单队阵容读取：教练端回显只关心本队那份——submission 按 match_id + team_id 收窄、
+// 只构建本队一次，不读取也不构建对手。404 / 未开赛 / 未参赛的口径与 fetchMatchLineup 一致。
+export async function fetchTeamMatchLineup(
+  db: D1Database,
+  matchId: number,
+  teamId: number,
+  requireStarted: boolean,
+  assignMode: AssignMode = "full",
+): Promise<TeamLineupDTO | null> {
+  const m = await readMatchLineupMeta(db, matchId);
+  if (requireStarted && lineupHiddenBeforeStart(m)) return null;
+  if (m.home_tid !== teamId && m.away_tid !== teamId) return null;
+
+  const row = await db
+    .prepare(`${LINEUP_SUBMISSION_SQL} WHERE ts.match_id = ? AND ts.team_id = ?`)
+    .bind(matchId, teamId)
+    .first<SubRow>();
+  if (!row) return null;
+  return buildTeamLineup(db, row, assignMode);
 }
