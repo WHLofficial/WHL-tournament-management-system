@@ -118,6 +118,40 @@ const getTeam = (env: Record<string, unknown>) =>
 const getSeason = (env: Record<string, unknown>, qs = "") =>
   app.request(`/api/coach/me/season${qs}`, { headers: { Cookie: "whl_session=tok-coach" } }, env);
 
+// 记录 env.DB 上实际发出的 SQL 与绑定参数：用于断言 /me/season 不再全赛事扇出积分榜查询。
+function recordingDb(db: D1Database) {
+  const queries: { sql: string; args: unknown[] }[] = [];
+  const wrap = (sql: string, stmt: D1PreparedStatement, args: unknown[]): D1PreparedStatement =>
+    ({
+      bind(...bound: unknown[]) {
+        return wrap(sql, stmt.bind(...bound), bound);
+      },
+      async first<T = unknown>(colName?: string) {
+        queries.push({ sql, args });
+        return stmt.first<T>(colName);
+      },
+      async run() {
+        queries.push({ sql, args });
+        return stmt.run();
+      },
+      async all<T = unknown>() {
+        queries.push({ sql, args });
+        return stmt.all<T>();
+      },
+      async raw<T = unknown[]>(options?: { columnNames?: boolean }) {
+        queries.push({ sql, args });
+        return stmt.raw<T>(options);
+      },
+    }) as unknown as D1PreparedStatement;
+  const wrapped = {
+    prepare(sql: string) {
+      return wrap(sql, db.prepare(sql), []);
+    },
+    batch: (statements: D1PreparedStatement[]) => db.batch(statements),
+  } as unknown as D1Database;
+  return { db: wrapped, queries };
+}
+
 const jsonResponse = (body: unknown) =>
   new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 
@@ -956,6 +990,104 @@ describe("教练端本队赛季（/me/season）", () => {
       opponent: { teamId: 11, name: "蓝队" },
       opponentRecord: { won: 1, drawn: 0, lost: 1 },
     });
+  });
+
+  it("多个非淘汰阶段：只读目标阶段积分榜，standing/对手/近况与旧口径一致", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite.prepare("UPDATE stage SET kind = 'group' WHERE id = 70").run();
+    sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (71, 7, 'group', 2)").run();
+    sqlite.prepare("UPDATE match SET score_home = 2, score_away = 1 WHERE id = 800").run();
+    sqlite.prepare("UPDATE match SET score_home = 0, score_away = 2 WHERE id = 801").run();
+    // 目标阶段（70）与另一个小组阶段（71）都有积分榜；71 是干扰项，任何字段都不该进入响应
+    const ins = sqlite.prepare(
+      "INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    ins.run(70, 500, 2, 2, 0, 0, 7, 4, 1);
+    ins.run(70, 501, 2, 0, 1, 1, 1, 2, 4);
+    ins.run(71, 500, 1, 1, 0, 0, 3, 9, 0);
+    ins.run(71, 501, 1, 0, 0, 1, 0, 0, 9);
+
+    const { db, queries } = recordingDb(env.DB);
+    const season = (await seasonOf({ ...env, DB: db }, "?tournamentId=7"))!;
+    expect(season).toMatchObject({
+      tournamentId: 7,
+      entryId: 500,
+      stageId: 70,
+      stageKind: "group",
+      stageLabel: "小组赛",
+    });
+    expect(season.summary).toMatchObject({
+      played: 2,
+      won: 2,
+      drawn: 0,
+      lost: 0,
+      goalsFor: 4,
+      goalsAgainst: 1,
+      goalDiff: 3,
+      points: 7,
+      rank: 1,
+      rankLabel: "1st",
+      form: ["W", "W"],
+    });
+    expect(season.nextMatch).toMatchObject({
+      id: 802,
+      opponent: { teamId: 11, name: "蓝队" },
+      opponentRecord: { won: 0, drawn: 1, lost: 1 },
+    });
+
+    // 积分榜只按目标阶段读一次；旧实现会遍历赛事全部非淘汰阶段（70 与 71 各查一次）
+    const standingQueries = queries.filter((q) => /FROM\s+standing\b/i.test(q.sql));
+    expect(standingQueries).toHaveLength(1);
+    expect(standingQueries[0].args).toEqual([70]);
+    const stageFinishedQueries = queries.filter((q) =>
+      /FROM\s+match\s+WHERE\s+stage_id\s*=\s*\?/i.test(q.sql),
+    );
+    expect(stageFinishedQueries.map((q) => q.args)).toEqual([[70]]);
+    // 也不再拉全赛事非淘汰阶段清单（config_json 只在同分规则读取时查 tournament，不查 stage）
+    expect(queries.some((q) => /config_json\s+FROM\s+stage/i.test(q.sql))).toBe(false);
+  });
+
+  it("目标阶段是淘汰赛：不读积分榜，summary 仍回落本队完赛聚合", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (13, 1, '季后赛', 'single_elim', 'running', 1, '2026-04-01T00:00:00Z')",
+      )
+      .run();
+    sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (93, 13, 'elim', 1)").run();
+    sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (94, 13, 'group', 2)").run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (620, 13, 10, 1)").run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (621, 13, 11, 2)").run();
+    const m = sqlite.prepare(
+      "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status, score_home, score_away, finished_at) VALUES (?, ?, ?, 1, 620, ?, ?, ?, ?, ?)",
+    );
+    m.run(850, 93, 1, 621, "finished", 3, 1, "2026-04-05T10:00:00Z");
+    m.run(851, 93, 2, null, "pending", null, null, null);
+    // 同赛事还有小组阶段积分榜：目标阶段是淘汰赛，这份榜任何字段都不该被读取
+    sqlite
+      .prepare(
+        "INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga) VALUES (94, NULL, 620, 1, 1, 0, 0, 3, 9, 0)",
+      )
+      .run();
+
+    const { db, queries } = recordingDb(env.DB);
+    const season = (await seasonOf({ ...env, DB: db }, "?tournamentId=13"))!;
+    expect(season).toMatchObject({ stageId: 93, stageKind: "elim", stageLabel: "淘汰赛" });
+    expect(season.nextMatch?.id).toBe(851);
+    expect(season.summary).toMatchObject({
+      played: 1,
+      won: 1,
+      drawn: 0,
+      lost: 0,
+      goalsFor: 3,
+      goalsAgainst: 1,
+      goalDiff: 2,
+      points: null,
+      rank: null,
+      rankLabel: null,
+      form: ["W"],
+    });
+    expect(queries.filter((q) => /FROM\s+standing\b/i.test(q.sql))).toEqual([]);
   });
 
   it("本队没有任何报名：season 为 null（200）", async () => {

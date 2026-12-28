@@ -20,7 +20,7 @@ import { auditStmt } from "../lib/audit";
 import { accountNames, findGrantForGrantee, findGrantForTeam, getGranteeSession, listGranteeSessions } from "../lib/lineupProxy";
 import { loadPlayerMeta, trimPlayerMetaForPool } from "../lib/playerMeta";
 import { mediaUrl } from "../lib/media";
-import { readStageStandings } from "../lib/standings";
+import { getTiebreakers, readStandings, readTournamentForm, type StandRow } from "../lib/standings";
 import { ordinal, positionGroupOf } from "../../shared/roster";
 import { BUILDUPS, FORMS, decodeFut25, decodeFut26 } from "../../shared/tactics";
 import type {
@@ -678,11 +678,10 @@ async function buildMeSeason(
   env: AppEnv["Bindings"],
   entry: SeasonEntryRow,
 ): Promise<NonNullable<CoachMeSeasonResp["season"]>> {
-  const [matchRes, standings, firstStage] = await Promise.all([
+  const [matchRes, firstStage] = await Promise.all([
     env.DB.prepare(COACH_ME_SEASON_MATCHES_SQL)
       .bind(entry.team_id, entry.team_id, entry.team_id, entry.team_id)
       .all<SeasonMatchRow>(),
-    readStageStandings(env.DB, entry.tournament_id),
     env.DB.prepare(COACH_ME_SEASON_FIRST_STAGE_SQL)
       .bind(entry.tournament_id)
       .first<SeasonFirstStageRow>(),
@@ -737,16 +736,21 @@ async function buildMeSeason(
             ? "资格赛"
             : "赛程");
 
-  // 积分榜优先（只覆盖 group/round_robin）；淘汰赛或榜上无本队行 → 本队完赛聚合
-  const standingStage = stageId != null ? standings.find((s) => s.stageId === stageId) : undefined;
-  const standingRow = standingStage?.groups
-    .flatMap((g) => g.rows)
-    .find((row) => row.entryId === entry.entry_id);
+  // 积分榜优先（只覆盖 group/round_robin）；淘汰赛或榜上无本队行 → 本队完赛聚合。
+  // 只读目标阶段：同分规则/近况/榜行都按 stageId 收窄，不再全赛事逐阶段扇出。
+  let standings: StandRow[] = [];
+  if (stageId != null && (stageKind === "group" || stageKind === "round_robin")) {
+    const [chain, formMap] = await Promise.all([
+      getTiebreakers(env.DB, entry.tournament_id),
+      readTournamentForm(env.DB, entry.tournament_id),
+    ]);
+    standings = await readStandings(env.DB, stageId, chain);
+    for (const row of standings) row.form = formMap.get(row.entryId) ?? [];
+  }
+  const standingRow = standings.find((row) => row.entryId === entry.entry_id);
   const opponentRow =
     nextMatch?.opponent != null
-      ? standingStage?.groups
-          .flatMap((g) => g.rows)
-          .find((row) => row.teamId === nextMatch.opponent!.teamId)
+      ? standings.find((row) => row.teamId === nextMatch.opponent!.teamId)
       : undefined;
   if (nextMatch && opponentRow) {
     nextMatch.opponentRecord = {
