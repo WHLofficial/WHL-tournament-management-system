@@ -2,7 +2,7 @@
 // 排名走势图组件（方案 A）：背景线 + 选中队高亮、下拉切换、触屏钉住、键盘读数、隐藏数据表。
 // 仓库未装 @testing-library，沿用 tests/standings.ui.test.tsx 的 react-dom/client + act 手搓范式。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, type ReactNode } from "react";
+import { act, cloneElement, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import RankTrendChart from "../src/components/RankTrendChart";
 import type { TrendTeamInput } from "../src/lib/rankTrend";
@@ -20,6 +20,7 @@ const chartMock = vi.hoisted(() => ({
   lineChartProps: [] as Array<Record<string, unknown>>,
   lines: [] as Array<Record<string, unknown>>,
   yAxes: [] as Array<Record<string, unknown>>,
+  xAxes: [] as Array<Record<string, unknown>>,
   referenceLines: [] as Array<Record<string, unknown>>,
   tooltips: [] as Array<Record<string, unknown>>,
   lastClick: null as ((state: unknown) => void) | null,
@@ -30,6 +31,7 @@ function resetChartMock() {
   chartMock.lineChartProps.length = 0;
   chartMock.lines.length = 0;
   chartMock.yAxes.length = 0;
+  chartMock.xAxes.length = 0;
   chartMock.referenceLines.length = 0;
   chartMock.tooltips.length = 0;
   chartMock.lastClick = null;
@@ -62,7 +64,10 @@ vi.mock("recharts", async () => {
         "data-stroke-opacity": String(props.strokeOpacity ?? ""),
       });
     },
-    XAxis: () => null,
+    XAxis: (props: Props) => {
+      chartMock.xAxes.push({ ...props });
+      return null;
+    },
     YAxis: (props: Props) => {
       chartMock.yAxes.push({ ...props });
       return null;
@@ -227,6 +232,8 @@ describe("RankTrendChart 方案 A", () => {
     expect(yAxis.domain).toEqual([1, 3]);
     expect(yAxis.ticks).toEqual([1, 2, 3]);
     expect(yAxis.allowDecimals).toBe(false);
+    expect(chartMock.lineChartProps.at(-1)!.accessibilityLayer).toBe(false);
+    expect(chartMock.xAxes.at(-1)!.interval).toBe("preserveStartEnd");
 
     const chartData = chartMock.lineChartProps.at(-1)!.data as Array<Record<string, unknown>>;
     expect(chartData).toHaveLength(3);
@@ -409,6 +416,110 @@ describe("RankTrendChart 方案 A", () => {
     const singleCard = host!.querySelector(".rank-trend-card") as HTMLElement;
     expect(singleCard.className).toContain("rank-trend-card--single");
     expect(singleCard.className).toContain("extra-class");
+  });
+
+  it("单队模式纵轴按真实名次展开；多队仍把异常大排名收敛到队数", () => {
+    resetChartMock();
+    const oneTeam: TrendTeamInput[] = [
+      {
+        teamId: 9,
+        teamName: "本队",
+        rankTrend: [
+          point(1, 16, 6, 1, 0, -2),
+          point(2, 17, 7, 2, 0, -4),
+        ],
+      },
+    ];
+    mount(<RankTrendChart rows={oneTeam} mode="single" />);
+    const singleY = chartMock.yAxes.at(-1)!;
+    expect(singleY.reversed).toBe(true);
+    expect(singleY.domain).toEqual([1, 7]);
+    expect(singleY.ticks).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(chartMock.lines).toHaveLength(1);
+    expect(chartMock.lines[0].dataKey).toBe("team_9");
+
+    resetChartMock();
+    const corruptRank: TrendTeamInput[] = [
+      {
+        teamId: 1,
+        teamName: "甲队",
+        rankTrend: [point(1, 16, 99, 1, 3, 1)],
+      },
+      {
+        teamId: 2,
+        teamName: "乙队",
+        rankTrend: [point(1, 16, 1, 1, 0, -1)],
+      },
+      {
+        teamId: 3,
+        teamName: "丙队",
+        rankTrend: [point(1, 16, 2, 1, 0, 0)],
+      },
+    ];
+    mount(<RankTrendChart rows={corruptRank} />);
+    const multiY = chartMock.yAxes.at(-1)!;
+    expect(multiY.domain).toEqual([1, 3]);
+    expect(multiY.ticks).toEqual([1, 2, 3]);
+  });
+
+  it("hover tooltip 内容展示选中队五项数据，钉住时隐藏", () => {
+    mount(<RankTrendChart rows={rows} />);
+    const initialTooltip = chartMock.tooltips.at(-1)!;
+    expect(initialTooltip.trigger).toBe("hover");
+    const initialContent = initialTooltip.content as ReactElement<Record<string, unknown>>;
+    expect(initialContent).toBeTruthy();
+    expect(initialContent.props.hide).toBe(false);
+
+    mount(cloneElement(initialContent, { active: true, label: "第 17 轮" }));
+    expect(host!.querySelector(".rank-trend-tooltip")).toBeTruthy();
+    const hoverText = text();
+    expect(hoverText).toContain("第 17 轮");
+    expect(hoverText).toContain("甲队");
+    expect(hoverText).toContain("第 2 名");
+    expect(hoverText).toContain("4 分");
+    expect(hoverText).toContain("净胜 +1");
+    expect(hoverText).toContain("已赛 2 场");
+
+    // 非激活状态不渲染
+    mount(cloneElement(initialContent, { active: false, label: "第 17 轮" }));
+    expect(host!.querySelector(".rank-trend-tooltip")).toBeNull();
+    expect(text()).toBe("");
+
+    // 钉住/键盘面板出现时，hover 内容隐藏，二者互斥
+    mount(<RankTrendChart rows={rows} />);
+    act(() => chartMock.lastClick!({ activeLabel: "第 17 轮" }));
+    const pinnedTooltip = chartMock.tooltips.at(-1)!;
+    const pinnedContent = pinnedTooltip.content as ReactElement<Record<string, unknown>>;
+    expect(pinnedContent.props.hide).toBe(true);
+    mount(cloneElement(pinnedContent, { active: true, label: "第 17 轮" }));
+    expect(host!.querySelector(".rank-trend-tooltip")).toBeNull();
+    expect(text()).toBe("");
+  });
+
+  it("rows 变化时清除钉住与键盘游标", () => {
+    mount(<RankTrendChart rows={rows} />);
+    const readout = () => host!.querySelector(".rank-trend-readout")!.textContent ?? "";
+    const shiftedRows = (delta: number): TrendTeamInput[] =>
+      rows.map((team) => ({
+        ...team,
+        rankTrend: (team.rankTrend ?? []).map((p) => ({
+          ...p,
+          round: p.round + 10,
+          displayRound: p.displayRound === null ? null : p.displayRound + delta,
+        })),
+      }));
+
+    act(() => chartMock.lastClick!({ activeLabel: "第 17 轮" }));
+    expect(host!.querySelector(".rank-trend-tooltip")).toBeTruthy();
+    rerender(<RankTrendChart rows={shiftedRows(2)} />);
+    expect(host!.querySelector(".rank-trend-tooltip")).toBeNull();
+    expect(readout()).toContain("第 20 轮后：甲队 第 1 名");
+
+    pressKey(host!.querySelector(".rank-trend-plot")!, "ArrowLeft");
+    expect(readout()).toContain("第 19 轮后：甲队 第 2 名");
+    rerender(<RankTrendChart rows={shiftedRows(4)} />);
+    expect(host!.querySelector(".rank-trend-tooltip")).toBeNull();
+    expect(readout()).toContain("第 22 轮后：甲队 第 1 名");
   });
 
   it("触屏点击钉住、再点取消；键盘 ←→ Home End Esc 更新读数", () => {

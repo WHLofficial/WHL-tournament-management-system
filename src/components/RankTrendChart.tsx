@@ -121,6 +121,12 @@ export default function RankTrendChart({
     setSelectedTeamId(pickDefaultTeam(model.teams)?.teamId ?? null);
   }, [mode, model, selectedTeamId]);
 
+  // rows 变化后旧的钉住/键盘轮次已无意义，回到最新一轮。
+  useEffect(() => {
+    setPinnedRound(null);
+    setKeyboardRound(null);
+  }, [model]);
+
   const selectedTeam = useMemo(() => {
     if (model.teams.length === 0) return null;
     if (mode === "single") return model.teams[0] ?? null;
@@ -180,7 +186,9 @@ export default function RankTrendChart({
 
   const tickMax = Math.max(
     2,
-    Math.min(Math.max(2, extent.maxRank), Math.max(2, model.teams.length)),
+    mode === "single"
+      ? extent.maxRank
+      : Math.min(extent.maxRank, model.teams.length),
   );
   const yDomain: [number, number] = [1, tickMax];
   const yTicks = rankTickValues(tickMax);
@@ -286,6 +294,7 @@ export default function RankTrendChart({
           <LineChart
             data={chartData}
             margin={{ top: 8, right: 12, bottom: 4, left: 0 }}
+            accessibilityLayer={false}
             onClick={handleChartClick}
           >
             <CartesianGrid
@@ -293,7 +302,11 @@ export default function RankTrendChart({
               stroke="var(--border)"
               strokeOpacity={0.6}
             />
-            <XAxis dataKey="label" tick={{ fontSize: 12 }} />
+            <XAxis
+              dataKey="label"
+              interval="preserveStartEnd"
+              tick={{ fontSize: 12 }}
+            />
             <YAxis
               reversed
               domain={yDomain}
