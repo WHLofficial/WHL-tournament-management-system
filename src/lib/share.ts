@@ -1,6 +1,7 @@
 import QRCode from "qrcode";
 import whlLogoUrl from "../assets/whl-logo.png";
 import { kickoffShort } from "./kickoff";
+import { readableTextOn } from "./contrast";
 import { teamLogoColorOf } from "./teamLogoColors";
 import type { FormLetter } from "../../shared/types";
 
@@ -1455,7 +1456,7 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
         const pw = dw + 20;
         roundRectPath(ctx, x + w - pw, ry + 1, pw, 25, 12);
         ctx.fill();
-        ctx.fillStyle = "#fff";
+        ctx.fillStyle = readableTextOn(d.color);
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.fillText(d.name, x + w - pw + 10, ry + 14);
