@@ -1,13 +1,15 @@
 // 排名快照存量回填（standings 排名趋势 Task 4）
 //
-//   node scripts/backfill-standing-rank-snapshots.ts                    # dry-run：打印全部 group/round_robin 阶段计划
-//   node scripts/backfill-standing-rank-snapshots.ts --tournament 8     # 只处理赛事 8
-//   node scripts/backfill-standing-rank-snapshots.ts --remote           # 对远程库 dry-run
-//   node scripts/backfill-standing-rank-snapshots.ts --commit --yes [--remote]  # 写库
+// 必须用 vite-node 运行：worker/lib/standings.ts 使用无扩展名相对导入，
+// 直接 `node scripts/backfill-standing-rank-snapshots.ts` 会报 ERR_MODULE_NOT_FOUND（找不到 shared/types）。
+//
+//   npx vite-node scripts/backfill-standing-rank-snapshots.ts                    # dry-run：打印全部 group/round_robin 阶段计划
+//   npx vite-node scripts/backfill-standing-rank-snapshots.ts --tournament 8     # 只处理赛事 8
+//   npx vite-node scripts/backfill-standing-rank-snapshots.ts --remote           # 对远程库 dry-run
+//   npx vite-node scripts/backfill-standing-rank-snapshots.ts --commit --yes [--remote]  # 写库（--commit 必须同时带 --yes）
 //
 // 只写 standing_rank_snapshot：按 tournament 先清旧快照，再按纯计算重插；
 // 不重算/不改写 standing，不重建读模型（回填后需触发 standings 读模型重建）。
-// 本地无 D1 / node 无法直跑时可用 ./node_modules/.bin/vite-node scripts/backfill-standing-rank-snapshots.ts --help。
 
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,11 +31,12 @@ function valueOf(flag: string): string | undefined {
 
 function usage(): void {
   console.log(
-    "用法：node scripts/backfill-standing-rank-snapshots.ts [--tournament <id>] [--remote] [--commit --yes]\n" +
+    "用法：npx vite-node scripts/backfill-standing-rank-snapshots.ts [--tournament <id>] [--remote] [--commit --yes]\n" +
+      "  必须用 vite-node 运行：直接 `node scripts/backfill-standing-rank-snapshots.ts` 会因无扩展名相对导入报 ERR_MODULE_NOT_FOUND。\n" +
       "  默认 dry-run（只读）：读取阶段/场次/源积分榜/扣分，打印每阶段轮次与行数汇总。\n" +
       "  --tournament <id>  只处理指定赛事（缺省处理全部含 group/round_robin 阶段的赛事）。\n" +
       "  --remote           对远程 D1 执行（缺省本地 D1）。\n" +
-      "  --commit --yes     写库：先按赛事清空旧快照，再重插计算行。\n" +
+      "  --commit --yes     写库（--commit 必须同时带 --yes）：先按赛事清空旧快照，再重插计算行。\n" +
       "  只写 standing_rank_snapshot，不触碰 standing；回填后请重建 standings 读模型。"
   );
 }
