@@ -82,7 +82,7 @@ function AppShell() {
   const forced = user?.mustChangePassword === true;
   return (
     <>
-      <a className="skip-link" href="#main-content">跳到主内容</a>
+      {!bare && <a className="skip-link" href="#main-content">跳到主内容</a>}
       {!bare && <TopBar />}
       {forced ? (
         <Suspense fallback={<div className="container"><p className="hint">加载中…</p></div>}>

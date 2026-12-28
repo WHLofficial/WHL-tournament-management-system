@@ -57,4 +57,13 @@ describe("404 与跳转主内容", () => {
     expect(main?.id).toBe("main-content");
     expect(main?.getAttribute("tabindex")).toBe("-1");
   });
+
+  it("无顶栏的 bare 路由不渲染 skip link", () => {
+    mount(
+      <MemoryRouter initialEntries={["/login"]}>
+        <App />
+      </MemoryRouter>,
+    );
+    expect(host!.querySelector("a.skip-link")).toBeNull();
+  });
 });
