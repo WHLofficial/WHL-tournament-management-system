@@ -89,7 +89,9 @@
 
 | 97 | v5.28.0 | 轮次条自动居中 + 全站滚动条统一 + 时间线助攻对齐 + 首页 feed 分段读模型 + 公开赛程读模型：①`round-tabs` 进入/切换默认轮时自动横向滚动居中（公开赛事页与管理端共用 `centerActiveRoundChip`），全站自定义滚动条（透明轨道 + 深绿半透明胶囊滑块，Firefox 专属 fallback，`.tabs`/`.round-tabs` 隐藏纵向溢出）；②事件时间线 `.evt-info` 首行顶部对齐（icon/分钟/球员名同高 18px），移动端助攻不再折行挤压；③新增迁移 `0051_feed_item.sql`（`feed_item`/`feed_meta`）与首页 feed 分段读模型（`feed-control`/`feed-store`）：按赛事/周报分段原子替换、meta 守卫读边界、增量与全量重建入队、各类写路径与伤停重算触发重建、首页读模型 miss 回退与缓存清理；④公开赛程列表读模型：共享 `public-matches` 构建器，`public_read_model kind='matches'` 全量+阶段+轮次原子替换、standings/toplists/stats/all/active 重建自动刷新、未命中 503 + 后台重建、前端 503 退避重试（`withReadModelRetry`），开赛/录事件/改期/球队改名等触发 matches 重建。测试 196 文件（1 跳过）/ **2495 通过（7 跳过）**；typecheck/build 通过；迁移 `0051_feed_item.sql`（发布后需按 `rebuild=feed&force=1` 预热首页 feed，归档赛事 matches 可预热重建）。 | minor：新增首页 feed 分段读模型与公开赛程读模型（向后兼容，新增读模型表/迁移），其余为交互与展示修复 |
 
-**当前版本：v5.28.0**
+| 98 | v5.29.0 | 积分榜分享卡预设与自定义展示列 + 手机端隐藏「下轮」列：①≤640px 窄屏隐藏积分榜「下轮」列（与近 5 场同规则）；②新增 `src/lib/standingsSharePresets.ts` 纯函数库：列定义/权重与锁定列（名次/球队/赛/积分），系统预设 完整（12 列，954px）/标准（8 列，697px）/极简（4 列，697px），`buildStandingsTableCardData` 按选中列生成表卡数据（画布最小宽 697，已完赛完整版仍 890）；③新增 `src/components/StandingsShareButton.tsx`：仿轮次分享的下拉菜单（完整/标准/极简 + 我的预设 + 自定义列…），自定义列弹窗含加载预设、清空可选列、列勾选、保存/删除个人预设（localStorage `whl.standingsSharePresets.v1`，上限 20，名称 1–12 字，保留名不可用，同名覆盖），已完赛阶段下轮列禁用并提示「阶段已结束，下轮暂不显示」；④`ShareDialog` 新增可选 `controls`/`redrawKey` 与防竞态快照（每请求独立 canvas、只发布最新快照、重开清空），旧调用零改动；⑤`StandingsTab` 接入 `StandingsShareButton` 并复用纯函数，`drawTableCard` 未改。测试 198 文件（1 跳过）/ **2545 通过（8 跳过）**；typecheck/build 通过；无迁移。 | minor：新增积分榜分享预设、自定义列与个人预设等用户可见能力，无破坏性 API/表结构变更 |
+
+**当前版本：v5.29.0**
 
 
 ## 落地位置
