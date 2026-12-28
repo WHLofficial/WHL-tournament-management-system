@@ -538,36 +538,60 @@ describe("savePersonalPreset", () => {
     expect(storage.peek()).toBe(JSON.stringify([res.preset]));
   });
 
-  it("同名不同 id 覆盖原条目且条数不增；同 id 改名保留 id", () => {
+  it("无 id 新建可并存多条不同名预设", () => {
     const storage = makeStorage();
-    const first = savePersonalPreset(storage, {
-      name: "甲",
-      columns: ["rank", "team", "played", "pts"],
-    });
-    expect(first.ok).toBe(true);
-    if (!first.ok) return;
+    const a = savePersonalPreset(storage, { name: "甲", columns: ["rank", "team", "played", "pts"] });
+    const b = savePersonalPreset(storage, { name: "乙", columns: ["rank", "team", "played", "won", "pts"] });
+    expect(a.ok && b.ok).toBe(true);
+    if (!a.ok || !b.ok) return;
+    expect(a.preset.id).not.toBe(b.preset.id);
+    expect(loadPersonalPresets(storage).map((p) => p.name)).toEqual(["甲", "乙"]);
+    expect(loadPersonalPresets(storage)).toHaveLength(2);
+  });
 
-    const overwrite = savePersonalPreset(storage, {
-      id: "p-other",
-      name: " 甲 ",
+  it("无 id 新建同名直接报错且不改存储", () => {
+    const storage = makeStorage();
+    const first = savePersonalPreset(storage, { name: "甲", columns: ["rank", "team", "played", "pts"] });
+    expect(first.ok).toBe(true);
+    const before = storage.peek();
+    expect(savePersonalPreset(storage, { name: " 甲 ", columns: ["rank", "team", "played", "won", "pts"] }))
+      .toEqual({ ok: false, error: "已有同名个人预设" });
+    expect(storage.peek()).toBe(before);
+    expect(loadPersonalPresets(storage)).toHaveLength(1);
+  });
+
+  it("按 id 更新保留 id，改列与改名均可；改名撞他条同名报错", () => {
+    const storage = makeStorage();
+    const a = savePersonalPreset(storage, { name: "甲", columns: ["rank", "team", "played", "pts"] });
+    const b = savePersonalPreset(storage, { name: "乙", columns: ["rank", "team", "played", "pts"] });
+    expect(a.ok && b.ok).toBe(true);
+    if (!a.ok || !b.ok) return;
+
+    const updated = savePersonalPreset(storage, {
+      id: a.preset.id,
+      name: "甲改",
       columns: ["rank", "team", "played", "won", "pts"],
     });
-    expect(overwrite.ok).toBe(true);
-    if (!overwrite.ok) return;
-    expect(overwrite.presets).toHaveLength(1);
-    expect(overwrite.preset.id).toBe(first.preset.id);
-    expect(overwrite.preset.columns).toEqual(["rank", "team", "played", "won", "pts"]);
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+    expect(updated.preset.id).toBe(a.preset.id);
+    expect(updated.preset.name).toBe("甲改");
+    expect(updated.preset.columns).toEqual(["rank", "team", "played", "won", "pts"]);
+    expect(updated.presets).toHaveLength(2);
 
-    const renamed = savePersonalPreset(storage, {
-      id: first.preset.id,
-      name: "乙",
-      columns: ["rank", "team", "played", "pts"],
-    });
-    expect(renamed.ok).toBe(true);
-    if (!renamed.ok) return;
-    expect(renamed.presets).toHaveLength(1);
-    expect(renamed.preset.id).toBe(first.preset.id);
-    expect(renamed.preset.name).toBe("乙");
+    const before = storage.peek();
+    expect(savePersonalPreset(storage, { id: b.preset.id, name: "甲改", columns: ["rank"] }))
+      .toEqual({ ok: false, error: "已有同名个人预设" });
+    expect(storage.peek()).toBe(before);
+  });
+
+  it("按不存在的 id 更新报错且不改存储", () => {
+    const storage = makeStorage();
+    savePersonalPreset(storage, { name: "甲", columns: ["rank", "team", "played", "pts"] });
+    const before = storage.peek();
+    expect(savePersonalPreset(storage, { id: "p-missing", name: "乙", columns: ["rank", "team", "played", "pts"] }))
+      .toEqual({ ok: false, error: "预设不存在，请刷新后重试" });
+    expect(storage.peek()).toBe(before);
   });
 
   it("按 id 改名与另一条已有预设同名时返回冲突错误且不改存储", () => {
