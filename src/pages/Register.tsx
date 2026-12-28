@@ -1,13 +1,16 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router";
+import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { AuthForm, Field, SubmitButton, useSubmit } from "../components/ui";
 import type { MeResp } from "../../shared/types";
 
 export function Register() {
-  const { refresh, loading, authMode, authHome } = useAuth();
+  const { refresh, loading, authMode, authHome, user } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  // 被 RequireRole 踢过来时带着原路径，注册完送回去
+  const from = (location.state as { from?: string } | null)?.from ?? "/";
   const { busy, error, run } = useSubmit();
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
@@ -17,10 +20,10 @@ export function Register() {
 
   // OIDC 模式：注册收口到认证中心（邀请码/开放注册语义不变）
   useEffect(() => {
-    if (!loading && authMode === "oidc" && authHome) {
+    if (!loading && !user && authMode === "oidc" && authHome) {
       window.location.href = `${authHome}/register`;
     }
-  }, [loading, authMode, authHome]);
+  }, [loading, user, authMode, authHome]);
 
   // 认证模式没回来前先等一下，避免表单闪一下又被跳走
   if (loading) {
@@ -30,6 +33,8 @@ export function Register() {
       </AuthForm>
     );
   }
+  // 已登录还停在注册页直接送回原路径，OIDC 模式也一样
+  if (user) return <Navigate to={from} replace />;
   if (authMode === "oidc") {
     return (
       <AuthForm title="注册">
@@ -50,7 +55,7 @@ export function Register() {
         body: { name, password, signupCode: signupCode.trim(), email: email.trim() || undefined },
       });
       await refresh();
-      navigate("/");
+      navigate(from);
     });
   }
 
@@ -83,7 +88,7 @@ export function Register() {
         <SubmitButton busy={busy}>注册</SubmitButton>
       </form>
       <p className="hint" style={{ marginTop: 12 }}>
-        已有账号？<a href="/login">去登录</a>
+        已有账号？<Link to="/login" state={location.state}>去登录</Link>
       </p>
     </AuthForm>
   );
