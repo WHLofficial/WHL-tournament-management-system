@@ -1,6 +1,7 @@
 import QRCode from "qrcode";
 import whlLogoUrl from "../assets/whl-logo.png";
 import { kickoffShort } from "./kickoff";
+import { teamLogoColorOf } from "./teamLogoColors";
 import type { FormLetter } from "../../shared/types";
 
 // 分享卡片绘制库：800×N 竖版 canvas，V7 定稿浅色纸面风（样式以 style-v7-full.png A'' 列为准）。
@@ -21,7 +22,6 @@ const BORDER = "#e0dccf";
 const BG = "#faf8f2";
 const ink = (a: number): string => `rgba(34,33,29,${a})`;
 
-const PALETTE = ["#0e7a46", "#e8590c", "#1971c2", "#9c36b5", "#e64980", "#f08c00"];
 // 与站点同一套字体角色：正文 Inter、标题宋体、榜单数字 JetBrains（v5.8.2；比分仍走正文栈，v5.8.3）
 // canvas 只能用「已加载」的字体，画之前必须 ensureShareFonts()，否则首张卡会静默退回系统字体
 const FONT = '"Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif';
@@ -397,12 +397,6 @@ const EV_LINE_H = 63;
 const EV_ASSIST_H = 42;
 const NODE_GAP = 29;
 
-function colorOf(name: string): string {
-  let h = 0;
-  for (const ch of name) h = (h * 31 + (ch.codePointAt(0) ?? 0)) | 0;
-  return PALETTE[Math.abs(h) % PALETTE.length];
-}
-
 function hexToRgba(hex: string, a: number): string {
   let h = hex.replace("#", "");
   if (h.length === 3) h = h.split("").map((c) => c + c).join("");
@@ -519,7 +513,7 @@ async function drawTeamBadge(
     const dh = img.height * s;
     ctx.drawImage(img, x + (size - dw) / 2, y + (size - dh) / 2, dw, dh);
   } else {
-    ctx.fillStyle = colorOf(team.name);
+    ctx.fillStyle = teamLogoColorOf(team.name);
     ctx.fillRect(x, y, size, size);
     ctx.fillStyle = "#fff";
     ctx.textAlign = "center";
