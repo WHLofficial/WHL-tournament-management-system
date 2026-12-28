@@ -37,6 +37,8 @@ export function ShareDialog({
   // 每次打开重置弹窗状态；绘制拆到独立 effect 以便 redrawKey 触发重绘
   useEffect(() => {
     if (!open) return;
+    // 每次打开都作废旧快照：新一轮绘制成功前 save/转发探测保持空操作，避免导出上一次打开的内容
+    snapshotRef.current = null;
     setImgSrc(null);
     setCopied(false);
     setCopyFallback(false);

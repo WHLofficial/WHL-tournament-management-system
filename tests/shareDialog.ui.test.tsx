@@ -594,4 +594,83 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     await flush();
     expect(document.querySelector(".share-dialog")).toBeNull();
   });
+
+  it("关闭后重新打开且新绘制未完成：不可导出上一轮快照，最新绘制成功后才可保存/转发", async () => {
+    const outlets = stubDownload();
+    restorers.push(outlets.restore);
+    const canShare = vi.fn((_data?: ShareData) => true);
+    const share = vi.fn(async (_data: ShareData) => {});
+    const originalCanShare = Object.getOwnPropertyDescriptor(navigator, "canShare");
+    const originalShare = Object.getOwnPropertyDescriptor(navigator, "share");
+    Object.defineProperty(navigator, "canShare", { value: canShare, configurable: true });
+    Object.defineProperty(navigator, "share", { value: share, configurable: true });
+    restorers.push(() => {
+      if (originalCanShare) Object.defineProperty(navigator, "canShare", originalCanShare);
+      else delete (navigator as { canShare?: unknown }).canShare;
+      if (originalShare) Object.defineProperty(navigator, "share", originalShare);
+      else delete (navigator as { share?: unknown }).share;
+    });
+
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const canvases: HTMLCanvasElement[] = [];
+    const draw = vi.fn((canvas: HTMLCanvasElement) => {
+      const index = canvases.length + 1;
+      canvases.push(canvas);
+      canvas.dataset.draw = String(index);
+      return index === 1 ? first.promise : second.promise;
+    });
+
+    const saveBtn = () =>
+      [...host!.querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => b.textContent === "转发 / 保存",
+      )!;
+
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="0" />);
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+    });
+    await flush();
+    expect(
+      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+    ).toBe("data:image/png;base64,1");
+    expect(saveBtn()).not.toBeNull();
+    expect(canShare).toHaveBeenCalledTimes(1);
+
+    // 关闭后重新打开：新绘制仍未完成，预览为空
+    mount(<ShareDialog open={false} {...baseProps} draw={draw} redrawKey="0" />);
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="0" />);
+    expect(draw).toHaveBeenCalledTimes(2);
+    await flush();
+    expect(host!.querySelector("img.share-canvas")).toBeNull();
+    expect(canShare).toHaveBeenCalledTimes(1);
+
+    // 新绘制挂起期间点击保存/转发：快照为空，不得导出上一轮的图
+    await act(async () => {
+      saveBtn().click();
+    });
+    await flush();
+    expect(share).not.toHaveBeenCalled();
+    expect(outlets.blobs).toEqual([]);
+    expect(outlets.downloads).toEqual([]);
+    expect(canShare).toHaveBeenCalledTimes(1);
+
+    // 新绘制成功后才可保存/转发新快照
+    await act(async () => {
+      second.resolve();
+      await second.promise;
+    });
+    await flush();
+    expect(canShare).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      saveBtn().click();
+    });
+    await flush();
+    expect(share).toHaveBeenCalledTimes(1);
+    const shared = share.mock.calls[0][0] as { files: File[] };
+    expect(await shared.files[0].text()).toBe("2");
+    expect(outlets.blobs).toEqual([]);
+    expect(outlets.downloads).toEqual([]);
+  });
 });
