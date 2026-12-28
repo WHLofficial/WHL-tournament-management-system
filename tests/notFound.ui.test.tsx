@@ -254,4 +254,20 @@ describe("A8 管理端路由主内容地标", () => {
     expectMainLandmark(main, "sp-page");
     expect(main.querySelector("h1")?.textContent).toBe("赛季排期");
   });
+
+  it("/admin/seasons 入口加载失败分支渲染 main#main-content", async () => {
+    authUser.current = ADMIN;
+    apiMock.mockImplementation(async (path: string) => {
+      if (path === "/api/admin/seasons/current") throw new Error("赛季列表加载失败");
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+    mount(
+      <MemoryRouter initialEntries={["/admin/seasons"]}>
+        <App />
+      </MemoryRouter>,
+    );
+    const main = await waitForMain((m) => m.textContent?.includes("读取当前赛季失败") ?? false);
+    expectMainLandmark(main, "container");
+    expect(main.textContent).toContain("赛季列表加载失败");
+  });
 });

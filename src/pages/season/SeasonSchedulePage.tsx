@@ -273,9 +273,9 @@ export function SeasonScheduleEntry() {
     };
   }, [navigate]);
   return (
-    <div className="container">
+    <main id="main-content" tabIndex={-1} className="container">
       <p className="muted">{error ? `读取当前赛季失败：${error}` : "正在打开当前赛季…"}</p>
-    </div>
+    </main>
   );
 }
 
