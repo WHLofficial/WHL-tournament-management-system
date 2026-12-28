@@ -2019,6 +2019,135 @@ button.add-stage {
   gap: 10px;
   justify-content: flex-end;
 }
+/* 积分榜分享：列设置控件区（预览图下方、动作按钮上方） */
+.share-dialog--controls {
+  overflow-y: auto;
+}
+.share-dialog--controls .share-canvas {
+  max-height: 46vh;
+}
+.share-menu-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 0;
+}
+.share-menu-title {
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.share-columns {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.share-columns-toggle {
+  align-self: flex-start;
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 13px;
+  cursor: pointer;
+}
+.share-columns-toggle:hover {
+  border-color: var(--pitch);
+  color: var(--pitch-deep);
+}
+.share-columns-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 38vh;
+  overflow-y: auto;
+}
+.share-columns-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.share-columns-preset {
+  min-height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 12px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+.share-columns-preset.active {
+  background: var(--pitch-soft);
+  border-color: var(--pitch);
+  color: var(--pitch);
+  font-weight: 600;
+}
+.share-columns-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+}
+.share-columns-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.share-columns-item input:disabled {
+  cursor: not-allowed;
+}
+.share-columns-note {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--muted);
+  font-style: normal;
+}
+.share-columns-actions,
+.share-columns-save {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.share-columns-actions button,
+.share-columns-save button {
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+.share-columns-actions button:hover,
+.share-columns-save button:hover {
+  border-color: var(--pitch);
+  color: var(--pitch-deep);
+}
+.share-columns-save .input {
+  min-width: 0;
+  flex: 1 1 120px;
+  min-height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--card);
+}
+.share-columns-feedback {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
 
 /* ---------- #13 战术板（公开工具页 /tactics） ---------- */
 .tac-page {
