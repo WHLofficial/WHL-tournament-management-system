@@ -1,6 +1,7 @@
 // 右栏：赛季状态（排名/积分/四格）+ 最近五场/接下来五场 + 完整赛程入口。
 import { useState } from "react";
 import { Link } from "react-router";
+import RankTrendChart from "../../components/RankTrendChart";
 import {
   compactScoreText,
   matchPenText,
@@ -130,6 +131,23 @@ export function SeasonRail({
           </>
         )}
       </section>
+
+      {season && !seasonErr && season.summary.rank != null && (
+        <RankTrendChart
+          className="mt-rank-trend"
+          rows={[
+            {
+              teamId: season.team.id,
+              teamName: season.team.name,
+              teamLogoUrl: season.team.logoUrl,
+              rankTrend: season.summary.rankTrend,
+            },
+          ]}
+          mode="single"
+          title="排名走势"
+          height={176}
+        />
+      )}
 
       <section className="card mt-card mt-form" aria-labelledby="mt-form-title">
         <div className="mt-card-head">
