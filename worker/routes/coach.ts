@@ -770,6 +770,7 @@ async function buildMeSeason(
         rankLabel: ordinal(standingRow.rank),
         stageName,
         form: standingRow.form ?? [],
+        rankTrend: standingRow.rankTrend ?? [],
       }
     : (() => {
         const won = finished.filter((m) => m.result === "W").length;
@@ -796,6 +797,7 @@ async function buildMeSeason(
             .filter((r): r is "W" | "D" | "L" => r !== null)
             .slice(0, 5)
             .reverse(),
+          rankTrend: [],
         };
       })();
 

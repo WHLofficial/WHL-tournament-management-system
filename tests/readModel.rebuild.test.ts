@@ -9,6 +9,7 @@ import { describe, it, expect, vi } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import { readReadModel } from "../worker/lib/read-model";
+import { buildStandingsForStagesStmts } from "../worker/lib/standings";
 import { sqlAll } from "./d1";
 import { computeDo, freshEnv } from "./readModelFixtures";
 
@@ -87,6 +88,69 @@ describe("ComputeDO 读模型重建", () => {
       expect(store.has(key)).toBe(true);
     }
     expect(jobs(sqlite)).toEqual([]);
+  });
+
+  it("rebuild=all 的 standings 读模型包含快照 rankTrend 并保留 nextOpponent overlay", async () => {
+    const { env, sqlite, ctx } = freshEnv();
+    // 阶段 80 两场都完赛（800 已完赛 2:1；801 改为 600 1:0 胜），并补一场 pending 第 2 轮供 overlay。
+    sqlite
+      .prepare(
+        "UPDATE match SET status = 'finished', score_home = 1, score_away = 0, winner_entry_id = 600, finished_at = '2026-02-02T00:00:00Z' WHERE id = 801",
+      )
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO match (id, stage_id, round, slot, leg, home_entry_id, away_entry_id, status, note) VALUES (802, 80, 2, 1, NULL, 600, 601, 'pending', NULL)",
+      )
+      .run();
+    await env.DB.batch(await buildStandingsForStagesStmts(env.DB, 8, [80]));
+
+    const doInstance = computeDo(env, ctx);
+    const res = await doInstance.fetch(
+      new Request("https://compute.internal/rebuild?rebuild=all&tid=8&mid=800"),
+    );
+    expect(res.status).toBe(200);
+
+    type TrendPoint = {
+      round: number;
+      displayRound: number | null;
+      rank: number;
+      played: number;
+      pts: number;
+      goalDiff: number;
+    };
+    type Row = {
+      entryId: number;
+      teamName: string;
+      rankTrend?: TrendPoint[];
+      nextOpponent?: { teamId: number; teamName: string; teamLogoUrl: string | null } | null;
+    };
+    type StandingsBody = { standings: { groups: { rows: Row[] }[] }[] };
+
+    const modelBody = JSON.parse((await readReadModel(env.DB, "standings", 8))!) as StandingsBody;
+    const rows = modelBody.standings.flatMap((stage) =>
+      stage.groups.flatMap((group) => group.rows),
+    );
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(Array.isArray(row.rankTrend)).toBe(true);
+    }
+    // 600 两胜：2:1 + 1:0 → pts 6，gf 3，ga 1，gd +2，round 1 快照排第 1。
+    expect(rows.find((r) => r.entryId === 600)?.rankTrend).toEqual([
+      { round: 1, displayRound: null, rank: 1, played: 2, pts: 6, goalDiff: 2 },
+    ]);
+
+    const pubRes = await app.request("/api/public/tournaments/8/standings", {}, env);
+    expect(pubRes.status).toBe(200);
+    const pubBody = (await pubRes.json()) as StandingsBody;
+    const pubRows = pubBody.standings.flatMap((stage) =>
+      stage.groups.flatMap((group) => group.rows),
+    );
+    const pub600 = pubRows.find((r) => r.entryId === 600)!;
+    expect(pub600.rankTrend).toEqual([
+      { round: 1, displayRound: null, rank: 1, played: 2, pts: 6, goalDiff: 2 },
+    ]);
+    expect(pub600.nextOpponent).toEqual({ teamId: 11, teamName: "乙队", teamLogoUrl: null });
   });
 
   it("rebuild=report 只写单场战报，不碰赛事级三件套", async () => {

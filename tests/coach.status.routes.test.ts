@@ -604,6 +604,7 @@ describe("教练端本队赛季（/me/season）", () => {
       rankLabel: null,
       stageName: null,
       form: ["D"],
+      rankTrend: [],
     });
   });
 
@@ -918,10 +919,11 @@ describe("教练端本队赛季（/me/season）", () => {
       rank: null,
       rankLabel: null,
       form: ["W"],
+      rankTrend: [],
     });
   });
 
-  it("积分榜命中：summary 取榜上行（pts/rank/rankLabel/form）而不是本地聚合", async () => {
+  it("积分榜命中：summary 取榜上行（pts/rank/rankLabel/form/rankTrend）而不是本地聚合", async () => {
     const { env, sqlite } = freshEnv();
     sqlite.prepare("UPDATE match SET score_home = 2, score_away = 1 WHERE id = 800").run();
     sqlite.prepare("UPDATE match SET score_home = 0, score_away = 2 WHERE id = 801").run();
@@ -936,6 +938,11 @@ describe("教练端本队赛季（/me/season）", () => {
         "INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga) VALUES (70, NULL, 501, 2, 1, 0, 1, 3, 2, 2)",
       )
       .run();
+    const snap = sqlite.prepare(
+      "INSERT INTO standing_rank_snapshot (tournament_id, stage_id, group_key, stage_round, entry_id, team_id, rank, played, won, drawn, lost, goals_for, goals_against, pts, points_deducted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    snap.run(7, 70, 0, 1, 500, 10, 2, 1, 1, 0, 0, 2, 1, 3, 0);
+    snap.run(7, 70, 0, 2, 500, 10, 1, 2, 2, 0, 0, 4, 1, 7, 0);
 
     const season = (await seasonOf(env, "?tournamentId=7"))!;
     expect(season.summary).toMatchObject({
@@ -950,12 +957,29 @@ describe("教练端本队赛季（/me/season）", () => {
       rank: 1,
       rankLabel: "1st",
       form: ["W", "W"],
+      rankTrend: [
+        { round: 1, displayRound: null, rank: 2, played: 1, pts: 3, goalDiff: 1 },
+        { round: 2, displayRound: null, rank: 1, played: 2, pts: 7, goalDiff: 3 },
+      ],
     });
     expect(season.nextMatch).toMatchObject({
       id: 802,
       opponent: { teamId: 11, name: "蓝队" },
       opponentRecord: { won: 1, drawn: 0, lost: 1 },
     });
+  });
+
+  it("旧榜行无快照：summary.rankTrend 为 []", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga) VALUES (70, NULL, 500, 2, 2, 0, 0, 7, 4, 1)",
+      )
+      .run();
+
+    const season = (await seasonOf(env, "?tournamentId=7"))!;
+    expect(season.summary).toMatchObject({ points: 7, rank: 1 });
+    expect(season.summary.rankTrend).toEqual([]);
   });
 
   it("本队没有任何报名：season 为 null（200）", async () => {

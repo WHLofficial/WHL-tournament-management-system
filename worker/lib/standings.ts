@@ -4,6 +4,7 @@ import type {
   NextOpponentDTO,
   StageStandingDTO,
   StandingGroupDTO,
+  StandingTrendPointDTO,
   TiebreakerKey,
 } from "../../shared/types";
 import { isKnockoutKind, type StageKind } from "../../shared/types";
@@ -987,6 +988,8 @@ export type StandRow = {
   carriedPts: number;
   /** 近 5 场状态（赛事内全部已完赛场次，按轮次正序）；本函数不填，由 readStageStandings 挂 */
   form?: FormLetter[];
+  /** 逐轮排名趋势（轮次升序）；本函数不填，由 readStageStandings 挂 */
+  rankTrend?: StandingTrendPointDTO[];
   rank: number;
 };
 
@@ -1220,6 +1223,49 @@ export function sortStandRows(
   rows.forEach((r, idx) => (r.rank = idx + 1));
 }
 
+// 某阶段所有报名行的逐轮排名快照（一次批量查询，不按行查）：
+// displayRound 取该阶段轮次映射到的全部窗口 display_round 最大值；无映射保持 null。
+async function readStageRankTrends(
+  db: D1Database,
+  tournamentId: number,
+  stageId: number
+): Promise<Map<number, StandingTrendPointDTO[]>> {
+  const res = await db
+    .prepare(
+      `SELECT srs.entry_id, srs.stage_round AS round, srs.rank, srs.played, srs.pts,
+              (srs.goals_for - srs.goals_against) AS goalDiff,
+              (SELECT MAX(srw.display_round) FROM stage_round_window srw
+                WHERE srw.stage_id = srs.stage_id AND srw.stage_round = srs.stage_round) AS displayRound
+       FROM standing_rank_snapshot srs
+       WHERE srs.tournament_id = ? AND srs.stage_id = ?
+       ORDER BY srs.entry_id, srs.stage_round`
+    )
+    .bind(tournamentId, stageId)
+    .all<{
+      entry_id: number;
+      round: number;
+      rank: number;
+      played: number;
+      pts: number;
+      goalDiff: number;
+      displayRound: number | null;
+    }>();
+  const map = new Map<number, StandingTrendPointDTO[]>();
+  for (const r of res.results ?? []) {
+    const list = map.get(r.entry_id) ?? [];
+    list.push({
+      round: Number(r.round),
+      displayRound: r.displayRound == null ? null : Number(r.displayRound),
+      rank: Number(r.rank),
+      played: Number(r.played),
+      pts: Number(r.pts),
+      goalDiff: Number(r.goalDiff),
+    });
+    map.set(r.entry_id, list);
+  }
+  return map;
+}
+
 // ---------- 积分榜读取（admin 与公开页共用）----------
 // 小组/循环阶段各生成一份；小组按组表 sort_order 分块，循环赛单组。
 export async function readStageStandings(
@@ -1253,10 +1299,16 @@ export async function readStageStandings(
   // 各阶段并行计算：原先逐阶段串行等往返（2 阶段 = 8 连击），大陆高 RTT 下最差读路径
   const computed = await Promise.all(
     stageRows.map(async (st) => {
-      const rows = await readStandings(db, st.id, chain);
+      const [rows, trendByEntry] = await Promise.all([
+        readStandings(db, st.id, chain),
+        readStageRankTrends(db, tournamentId, st.id),
+      ]);
       if (rows.length === 0) return null;
-      // 近 5 场状态只挂在展示行上（小组赛与循环赛都带；淘汰赛没有积分榜所以不涉及）
-      for (const r of rows) r.form = formMap.get(r.entryId) ?? [];
+      // 近 5 场状态与逐轮排名趋势只挂在展示行上（小组赛与循环赛都带；淘汰赛没有积分榜所以不涉及）
+      for (const r of rows) {
+        r.form = formMap.get(r.entryId) ?? [];
+        r.rankTrend = trendByEntry.get(r.entryId) ?? [];
+      }
       // 带入说明只作为榜单脚注下发（计算早已落在 standing.carried_pts 里）
       const resolved = pickCarrySource(
         st.kind,
