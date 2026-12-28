@@ -133,9 +133,8 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
     bumpRedraw();
   };
 
-  const handleSavePreset = () => {
+  const handleCreatePreset = () => {
     const result = savePersonalPreset(browserStorage(), {
-      id: activePersonalId ?? undefined,
       name: nameDraft,
       columns: selectedColumns,
     });
@@ -147,6 +146,50 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
     setActivePersonalId(result.preset.id);
     setNameDraft(result.preset.name);
     setFeedback("已保存预设");
+    setConfirmDelete(false);
+    bumpRedraw();
+  };
+
+  const handleUpdatePreset = () => {
+    if (!activePersonalId) return;
+    const result = savePersonalPreset(browserStorage(), {
+      id: activePersonalId,
+      name: nameDraft,
+      columns: selectedColumns,
+    });
+    if (!result.ok) {
+      setFeedback(result.error);
+      return;
+    }
+    setPresets(result.presets);
+    setNameDraft(result.preset.name);
+    setFeedback("已保存修改");
+    setConfirmDelete(false);
+    bumpRedraw();
+  };
+
+  const handleSaveAsNew = () => {
+    const result = savePersonalPreset(browserStorage(), {
+      name: nameDraft,
+      columns: selectedColumns,
+    });
+    if (!result.ok) {
+      setFeedback(result.error);
+      return;
+    }
+    setPresets(result.presets);
+    setActivePersonalId(result.preset.id);
+    setNameDraft(result.preset.name);
+    setFeedback("已另存为新预设");
+    setConfirmDelete(false);
+    bumpRedraw();
+  };
+
+  const handleStartNew = () => {
+    setActivePersonalId(null);
+    setNameDraft("");
+    setSelectedColumns([...LOCKED_COLUMN_KEYS]);
+    setFeedback(null);
     setConfirmDelete(false);
     bumpRedraw();
   };
@@ -165,6 +208,10 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
     setConfirmDelete(false);
   };
 
+  const editing = activePersonalId !== null;
+  const editingName = activePersonalId
+    ? (presets.find((p) => p.id === activePersonalId)?.name ?? "")
+    : "";
   const currentEffectiveKeys = effectiveColumns(selectedColumns, data.showNext).map((c) => c.key);
   const isPresetActive = (preset: StandingsSharePreset) =>
     sameColumnKeys(
@@ -237,22 +284,40 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
               value={nameDraft}
               onChange={(event) => setNameDraft(event.target.value)}
             />
-            <button type="button" onClick={handleSavePreset}>
-              保存预设
-            </button>
-            {activePersonalId !== null && !confirmDelete && (
-              <button type="button" onClick={() => setConfirmDelete(true)}>
-                删除预设
+            {!editing && (
+              <button type="button" onClick={handleCreatePreset}>
+                保存预设
               </button>
             )}
-            {activePersonalId !== null && confirmDelete && (
+            {editing && (
               <>
-                <button type="button" onClick={handleConfirmDelete}>
-                  确认删除
+                <p className="share-columns-note share-columns-editing">
+                  正在编辑：{editingName || nameDraft}
+                </p>
+                <button type="button" onClick={handleUpdatePreset}>
+                  保存修改
                 </button>
-                <button type="button" onClick={() => setConfirmDelete(false)}>
-                  取消
+                <button type="button" onClick={handleSaveAsNew}>
+                  另存为新预设
                 </button>
+                <button type="button" onClick={handleStartNew}>
+                  新建预设
+                </button>
+                {!confirmDelete && (
+                  <button type="button" onClick={() => setConfirmDelete(true)}>
+                    删除预设
+                  </button>
+                )}
+                {confirmDelete && (
+                  <>
+                    <button type="button" onClick={handleConfirmDelete}>
+                      确认删除
+                    </button>
+                    <button type="button" onClick={() => setConfirmDelete(false)}>
+                      取消
+                    </button>
+                  </>
+                )}
               </>
             )}
           </div>

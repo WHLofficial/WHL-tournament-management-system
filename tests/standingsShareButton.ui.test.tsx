@@ -515,18 +515,19 @@ describe("StandingsShareButton 个人预设保存与删除", () => {
     expect(first[0].columns).toContain("next");
     expect(first[0].columns).toHaveLength(12);
     expect(feedbackText()).toBe("已保存预设");
+    expect(buttonByText("保存修改")).not.toBeNull();
 
     await click(checkbox("胜"));
     expect(checkbox("胜").checked).toBe(false);
     expect(checkbox("下轮").checked).toBe(true);
-    await click(buttonByText("保存预设"));
+    await click(buttonByText("保存修改"));
 
     const second = storedPresets();
     expect(second).toHaveLength(1);
     expect(second[0].name).toBe("我的卡");
     expect(second[0].columns).toContain("next");
     expect(second[0].columns).not.toContain("won");
-    expect(feedbackText()).toBe("已保存预设");
+    expect(feedbackText()).toBe("已保存修改");
   });
 
   it("保存后菜单出现个人预设并能载入回弹窗", async () => {
@@ -577,21 +578,21 @@ describe("StandingsShareButton 个人预设保存与删除", () => {
     const originalId = saved[0].id;
 
     setInputValue(nameInput(), "新名字");
-    await click(buttonByText("保存预设"));
+    await click(buttonByText("保存修改"));
     const renamed = storedPresets();
     expect(renamed).toHaveLength(1);
     expect(renamed[0].name).toBe("新名字");
     expect(renamed[0].id).toBe(originalId);
-    expect(feedbackText()).toBe("已保存预设");
+    expect(feedbackText()).toBe("已保存修改");
 
     const beforeInvalid = localStorage.getItem(PERSONAL_PRESETS_KEY);
     setInputValue(nameInput(), "完整");
-    await click(buttonByText("保存预设"));
+    await click(buttonByText("保存修改"));
     expect(feedbackText()).toBe("「完整」「标准」「极简」是系统预设名，请换一个");
     expect(localStorage.getItem(PERSONAL_PRESETS_KEY)).toBe(beforeInvalid);
 
     setInputValue(nameInput(), "   ");
-    await click(buttonByText("保存预设"));
+    await click(buttonByText("保存修改"));
     expect(feedbackText()).toBe("请输入预设名称");
     expect(localStorage.getItem(PERSONAL_PRESETS_KEY)).toBe(beforeInvalid);
   });
@@ -632,6 +633,137 @@ describe("StandingsShareButton 个人预设保存与删除", () => {
       "极简",
       "自定义列…",
     ]);
+  });
+});
+
+describe("StandingsShareButton 多预设与编辑态", () => {
+  it("首次保存后点新建预设可再存第二条且互不覆盖", async () => {
+    mount(<StandingsShareButton title={TITLE} data={makeData()} />);
+    await openMenu();
+    await click(menuItem("自定义列…"));
+    await click(checkbox("胜"));
+    setInputValue(nameInput(), "甲");
+    await click(buttonByText("保存预设"));
+
+    expect(buttonByText("保存修改")).not.toBeNull();
+    expect(buttonByText("另存为新预设")).not.toBeNull();
+    expect(buttonByText("新建预设")).not.toBeNull();
+    expect(q(".share-columns-editing").textContent).toContain("正在编辑：甲");
+
+    await click(buttonByText("新建预设"));
+    expect(nameInput().value).toBe("");
+    expect(maybe(".share-columns-editing")).toBeNull();
+    expectColumnChecks(
+      ["#", "球队", "赛", "积分"],
+      ["胜", "平", "负", "进", "失", "净", "近 5 场", "下轮"],
+    );
+    for (const label of ["#", "球队", "赛", "积分"]) {
+      expect(checkbox(label).checked, `${label} 应已勾选`).toBe(true);
+      expect(checkbox(label).disabled, `${label} 应锁定`).toBe(true);
+    }
+    expect(buttonByText("保存预设")).not.toBeNull();
+    expect(qa("button").some((b) => b.textContent?.trim() === "保存修改")).toBe(false);
+
+    await click(checkbox("平"));
+    setInputValue(nameInput(), "乙");
+    await click(buttonByText("保存预设"));
+
+    const saved = storedPresets();
+    expect(saved).toHaveLength(2);
+    expect(saved.map((p) => p.name)).toEqual(["甲", "乙"]);
+    expect(saved[0].id).not.toBe(saved[1].id);
+    expect(saved[0].columns).toContain("won");
+    expect(saved[0].columns).not.toContain("drawn");
+    expect(saved[1].columns).toContain("drawn");
+    expect(saved[1].columns).not.toContain("won");
+
+    await click(q(".share-close"));
+    await openMenu();
+    expect(menuItem("甲")).not.toBeNull();
+    expect(menuItem("乙")).not.toBeNull();
+  });
+
+  it("从菜单载入个人预设后可保存修改并重绘", async () => {
+    const data = makeData();
+    mount(<StandingsShareButton title={TITLE} data={data} />);
+    await openMenu();
+    await click(menuItem("自定义列…"));
+    setInputValue(nameInput(), "甲");
+    await click(checkbox("胜"));
+    await click(buttonByText("保存预设"));
+    const original = storedPresets();
+    expect(original).toHaveLength(1);
+    const originalId = original[0].id;
+
+    await click(q(".share-close"));
+    await openMenu();
+    await click(menuItem("甲"));
+    await click(columnsToggle());
+    expect(q(".share-columns-editing").textContent).toContain("正在编辑：甲");
+
+    await click(checkbox("胜"));
+    await click(checkbox("负"));
+    await click(buttonByText("保存修改"));
+    expect(feedbackText()).toBe("已保存修改");
+
+    const updated = storedPresets();
+    expect(updated).toHaveLength(1);
+    expect(updated[0].id).toBe(originalId);
+    expect(updated[0].columns).toContain("lost");
+    expect(updated[0].columns).not.toContain("won");
+    expect(lastDraw()).toEqual(buildStandingsTableCardData(makeData(), updated[0].columns));
+  });
+
+  it("另存为新预设保留原条并切换为新预设编辑", async () => {
+    mount(<StandingsShareButton title={TITLE} data={makeData()} />);
+    await openMenu();
+    await click(menuItem("自定义列…"));
+    setInputValue(nameInput(), "甲");
+    await click(checkbox("胜"));
+    await click(buttonByText("保存预设"));
+    const original = storedPresets()[0];
+
+    setInputValue(nameInput(), "甲副本");
+    await click(checkbox("平"));
+    await click(buttonByText("另存为新预设"));
+    expect(feedbackText()).toBe("已另存为新预设");
+
+    const saved = storedPresets();
+    expect(saved).toHaveLength(2);
+    const originalAfter = saved.find((p) => p.name === "甲");
+    const copy = saved.find((p) => p.name === "甲副本");
+    if (!originalAfter || !copy) throw new Error("missing saved presets");
+    expect(originalAfter.id).toBe(original.id);
+    expect(originalAfter.columns).toContain("won");
+    expect(originalAfter.columns).not.toContain("drawn");
+    expect(copy.columns).toContain("drawn");
+    expect(copy.id).not.toBe(original.id);
+    expect(nameInput().value).toBe("甲副本");
+    expect(q(".share-columns-editing").textContent).toContain("正在编辑：甲副本");
+
+    await click(buttonByText("另存为新预设"));
+    expect(feedbackText()).toBe("已有同名个人预设");
+    expect(storedPresets()).toHaveLength(2);
+  });
+
+  it("新建预设后同名保存被拒绝且不覆盖原预设", async () => {
+    mount(<StandingsShareButton title={TITLE} data={makeData()} />);
+    await openMenu();
+    await click(menuItem("自定义列…"));
+    setInputValue(nameInput(), "甲");
+    await click(buttonByText("保存预设"));
+    const original = storedPresets()[0];
+    expect(original.name).toBe("甲");
+
+    await click(buttonByText("新建预设"));
+    setInputValue(nameInput(), "甲");
+    await click(buttonByText("保存预设"));
+    expect(feedbackText()).toBe("已有同名个人预设");
+
+    const saved = storedPresets();
+    expect(saved).toHaveLength(1);
+    expect(saved[0].name).toBe("甲");
+    expect(saved[0].columns).toEqual(original.columns);
   });
 });
 
@@ -795,5 +927,6 @@ describe("StandingsShareButton 移动端 375×667 可用性约束", () => {
       /\.share-columns-list\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/,
     );
     expect(css).toMatch(/\.share-columns-save\s+\.input\s*\{[^}]*min-width:\s*0/);
+    expect(css).toMatch(/\.share-menu\s*\{[^}]*max-height:\s*min\(60vh,\s*420px\)[^}]*overflow-y:\s*auto/);
   });
 });
