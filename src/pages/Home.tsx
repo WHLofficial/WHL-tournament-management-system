@@ -6,6 +6,7 @@ import { POLL_MS } from "../lib/polling";
 import { useTimeFmt } from "../lib/datetime";
 import { FORMAT_LABEL, STATUS_LABEL } from "../labels";
 import { EventTimeline } from "../components/EventTimeline";
+import { NewsTicker } from "../components/NewsTicker";
 import { TeamLogo } from "../components/TeamLogo";
 import "./portal.css";
 import type { AnnouncementDTO, FeedItemDTO, FeedKind } from "../../shared/news";
@@ -255,29 +256,7 @@ export function Home() {
           </div>
         )}
 
-        {tickerItems.length > 0 && (
-          <div className="whl-ticker" aria-label="快讯">
-            <span className="whl-ticker-tag">快讯</span>
-            <div className="whl-ticker-viewport">
-              <div className="whl-ticker-inner">
-                {[0, 1].map((dup) =>
-                  tickerItems.map((i) => (
-                    <Link
-                      key={`${dup}-${i.id}`}
-                      className="whl-ticker-item"
-                      to={itemHref(i)}
-                      aria-hidden={dup === 1 || undefined}
-                      tabIndex={dup === 1 ? -1 : undefined}
-                    >
-                      <span className="t">{time(i.at)}</span>
-                      {i.title}
-                    </Link>
-                  )),
-                )}
-              </div>
-            </div>
-          </div>
-        )}
+        <NewsTicker items={tickerItems} hrefOf={itemHref} timeOf={time} />
 
         {liveList !== null && liveList.length > 0 && (
           <section className="upcoming">

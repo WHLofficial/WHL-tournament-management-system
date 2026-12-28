@@ -46,6 +46,22 @@
   animation: whl-ticker 60s linear infinite;
 }
 .whl-ticker:hover .whl-ticker-inner { animation-play-state: paused; }
+.whl-ticker.paused .whl-ticker-inner { animation-play-state: paused; }
+.whl-ticker:focus-within .whl-ticker-inner { animation-play-state: paused; }
+.whl-ticker-toggle {
+  flex: none;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: #fff;
+  color: var(--pitch);
+  font-size: 12px;
+  padding: 0 12px;
+  cursor: pointer;
+}
+@media (prefers-reduced-motion: reduce) {
+  .whl-ticker-inner { animation: none; flex-wrap: wrap; white-space: normal; }
+  .whl-ticker-inner [aria-hidden="true"] { display: none; }
+}
 .whl-ticker-item, .whl-ticker-item:visited { font-size: 13px; color: var(--ink); text-decoration: none; }
 .whl-ticker-item .t { color: var(--muted); font-family: var(--mono); font-size: 12px; margin-right: 8px; }
 .whl-ticker-item:hover, .whl-ticker-item:hover .t { color: var(--pitch); text-decoration: underline; }

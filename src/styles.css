@@ -947,6 +947,8 @@ button.btn.ghost:hover:not(:disabled) {
 }
 @media (prefers-reduced-motion: reduce) {
   .m-badge.ms-live::before { animation: none; }
+  .injury-skeleton { animation: none; }
+  .injury-drawer { animation: none; }
 }
 .m-badge.ms-finished { background: #eef1ee; color: var(--muted); }
 .m-badge.ms-advanced { background: #ecfdf3; border-color: #86efac; color: #166534; }
