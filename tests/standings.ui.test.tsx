@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 // 积分榜网页表「下轮」列：未完成阶段在「近 5 场」后渲染对手队徽/「—」，finished 阶段整列隐藏；
-// 多组/分隔线/图例的 colSpan 跟随列数；分享卡参数与网页同口径（加宽 954 + 队徽列）。
+// 多组/分隔线/图例的 colSpan 跟随列数；分享卡改走 StandingsShareButton 预设菜单（完整/标准/极简/自定义列），
+// drawTableCard 收到按所选列裁剪后的 TableCardData。
 // 仓库未装 @testing-library，沿用 tests/public.schedule.ui.test.tsx 的 react-dom/client + act 手搓范式。
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -55,9 +58,25 @@ async function flush() {
   });
 }
 
+async function openSharePreset(container: HTMLElement, name: string) {
+  const shareBtn = container.querySelector("button.share-btn") as HTMLButtonElement;
+  await act(async () => {
+    shareBtn.click();
+  });
+  const item = [...container.querySelectorAll('[role="menuitem"]')].find(
+    (el) => el.textContent?.trim() === name,
+  ) as HTMLButtonElement;
+  expect(item).toBeTruthy();
+  await act(async () => {
+    item.click();
+  });
+  await flush();
+}
+
 afterEach(() => {
   unmountCurrent();
   drawTableCardMock.mockReset();
+  window.localStorage.clear();
 });
 
 function row(over: Partial<StandingRowDTO> = {}): StandingRowDTO {
@@ -319,10 +338,7 @@ describe("StandingsTables 下轮列", () => {
       ],
     });
     mount(<StandingsTables standings={[st]} share={share} />);
-    await act(async () => {
-      (host!.querySelector("button.share-btn") as HTMLButtonElement).click();
-    });
-    await flush();
+    await openSharePreset(host!, "完整");
     expect(drawTableCardMock).toHaveBeenCalledTimes(1);
     const data = drawTableCardMock.mock.calls[0][1] as TableCardData;
     expect(data.width).toBe(954);
@@ -353,16 +369,14 @@ describe("StandingsTables 下轮列", () => {
 
     drawTableCardMock.mockReset();
     mount(<StandingsTables standings={[{ ...st, finished: true }]} share={share} />);
-    await act(async () => {
-      (host!.querySelector("button.share-btn") as HTMLButtonElement).click();
-    });
-    await flush();
+    await openSharePreset(host!, "完整");
     expect(drawTableCardMock).toHaveBeenCalledTimes(1);
     const done = drawTableCardMock.mock.calls[0][1] as TableCardData;
-    expect(done.width).toBeUndefined();
+    expect(done.width).toBe(890);
     expect(done.badgeCol).toBeUndefined();
     expect(done.badges).toBeUndefined();
     expect(done.columns).toHaveLength(11);
+    expect(done.columns).not.toContain("下轮");
     expect(done.colWidths).toHaveLength(11);
     expect(done.rows?.[0]).toHaveLength(11);
   });
@@ -406,10 +420,7 @@ describe("StandingsTables 下轮列", () => {
       ],
     });
     mount(<StandingsTables standings={[st]} share={share} />);
-    await act(async () => {
-      (host!.querySelector("button.share-btn") as HTMLButtonElement).click();
-    });
-    await flush();
+    await openSharePreset(host!, "完整");
     expect(drawTableCardMock).toHaveBeenCalledTimes(1);
     const data = drawTableCardMock.mock.calls[0][1] as TableCardData;
     expect(data.width).toBe(954);
@@ -435,5 +446,213 @@ describe("StandingsTables 下轮列", () => {
       null,
       null,
     ]);
+  });
+
+  it("阶段标题分享按钮：share 存在时渲染「分享」，缺失或为 null 时不渲染", () => {
+    const st = stage({ groups: [{ groupId: 21, name: "A", rows: [row()] }] });
+    mount(<StandingsTables standings={[st]} />);
+    expect(host!.querySelector("button.share-btn")).toBeNull();
+    mount(<StandingsTables standings={[st]} share={null} />);
+    expect(host!.querySelector("button.share-btn")).toBeNull();
+
+    mount(
+      <StandingsTables
+        standings={[st]}
+        share={{ tournamentName: "2026 春季联赛", url: "https://example.com/t/1?tab=standings" }}
+      />,
+    );
+    const btn = host!.querySelector(
+      "h3.stage-head button.share-btn",
+    ) as HTMLButtonElement | null;
+    expect(btn).not.toBeNull();
+    expect(btn!.textContent?.trim()).toBe("分享");
+    expect(btn!.getAttribute("aria-haspopup")).toBe("menu");
+    expect(btn!.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("菜单选「极简」：分享卡按 4 列裁剪为 697px，弹窗标题与关闭按钮保持", async () => {
+    const share = {
+      tournamentName: "2026 春季联赛",
+      url: "https://example.com/t/1?tab=standings",
+    };
+    const st = stage({
+      name: "A组",
+      groups: [
+        {
+          groupId: 21,
+          name: "A",
+          rows: [
+            row({ entryId: 1, rank: 1, teamName: "甲队", played: 3, pts: 7 }),
+            row({ entryId: 2, rank: 2, teamName: "乙队", played: 4, pts: 5 }),
+          ],
+        },
+      ],
+    });
+    mount(<StandingsTables standings={[st]} share={share} />);
+    await act(async () => {
+      (host!.querySelector("button.share-btn") as HTMLButtonElement).click();
+    });
+    expect(
+      [...host!.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent?.trim()),
+    ).toEqual(["完整", "标准", "极简", "自定义列…"]);
+    const minimal = [...host!.querySelectorAll('[role="menuitem"]')].find(
+      (el) => el.textContent?.trim() === "极简",
+    ) as HTMLButtonElement;
+    await act(async () => {
+      minimal.click();
+    });
+    await flush();
+    expect(drawTableCardMock).toHaveBeenCalledTimes(1);
+    const data = drawTableCardMock.mock.calls[0][1] as TableCardData;
+    expect(data.width).toBe(697);
+    expect(data.columns).toEqual(["#", "球队", "赛", "积分"]);
+    expect(data.colWidths).toEqual([40, 230, 54.5, 61]);
+    expect(data.rows).toEqual([
+      ["1", "甲队", "3", "7"],
+      ["2", "乙队", "4", "5"],
+    ]);
+    expect(data.formCol).toBeUndefined();
+    expect(data.badgeCol).toBeUndefined();
+    const dialog = host!.querySelector(".share-dialog")!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.querySelector(".share-dialog-head h3")?.textContent).toBe("分享「A组积分榜」");
+    await act(async () => {
+      (dialog.querySelector("button.share-close") as HTMLButtonElement).click();
+    });
+    expect(host!.querySelector(".share-dialog")).toBeNull();
+  });
+
+  it("finished 阶段选「完整」：分享卡去掉下轮为 11 列 890，列设置「下轮」禁用且保持勾选", async () => {
+    const share = {
+      tournamentName: "2026 春季联赛",
+      url: "https://example.com/t/1?tab=standings",
+    };
+    const st = stage({
+      finished: true,
+      groups: [
+        {
+          groupId: 21,
+          name: "A",
+          rows: [
+            row({
+              entryId: 1,
+              nextOpponent: { teamId: 2, teamName: "乙队", teamLogoUrl: null },
+            }),
+          ],
+        },
+      ],
+    });
+    mount(<StandingsTables standings={[st]} share={share} />);
+    await openSharePreset(host!, "完整");
+    expect(drawTableCardMock).toHaveBeenCalledTimes(1);
+    const data = drawTableCardMock.mock.calls[0][1] as TableCardData;
+    expect(data.width).toBe(890);
+    expect(data.columns).toHaveLength(11);
+    expect(data.columns).not.toContain("下轮");
+    expect(data.badgeCol).toBeUndefined();
+    expect(data.badges).toBeUndefined();
+    expect(data.colWidths).toHaveLength(11);
+
+    const toggle = host!.querySelector(".share-columns-toggle") as HTMLButtonElement;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      toggle.click();
+    });
+    const nextLabel = [...host!.querySelectorAll(".share-columns-item")].find(
+      (el) => el.textContent?.trim() === "下轮",
+    ) as HTMLLabelElement | undefined;
+    expect(nextLabel).toBeTruthy();
+    const nextCheckbox = nextLabel!.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement;
+    expect(nextCheckbox.disabled).toBe(true);
+    expect(nextCheckbox.checked).toBe(true);
+    expect(host!.textContent).toContain("阶段已结束，下轮暂不显示");
+  });
+
+  it("多组阶段选「标准」：groups 各行按 8 列裁剪，zones 行色仍按组/行扁平对齐", async () => {
+    const share = {
+      tournamentName: "2026 春季联赛",
+      url: "https://example.com/t/1?tab=standings",
+    };
+    const st = stage({
+      groups: [
+        {
+          groupId: 21,
+          name: "A",
+          rows: [
+            row({ entryId: 1, teamId: 1, teamName: "甲队", rank: 1 }),
+            row({ entryId: 2, teamId: 2, teamName: "乙队", rank: 2 }),
+          ],
+        },
+        {
+          groupId: 22,
+          name: "B",
+          rows: [
+            row({ entryId: 3, teamId: 3, teamName: "丙队", rank: 1 }),
+            row({ entryId: 4, teamId: 4, teamName: "丁队", rank: 2 }),
+            row({ entryId: 5, teamId: 5, teamName: "戊队", rank: 3 }),
+          ],
+        },
+      ],
+    });
+    const settings: RankZoneSettings = { style: "strip", zones: [zone()] };
+    mount(<StandingsTables standings={[st]} share={share} rankZones={settings} />);
+    await openSharePreset(host!, "标准");
+    expect(drawTableCardMock).toHaveBeenCalledTimes(1);
+    const data = drawTableCardMock.mock.calls[0][1] as TableCardData;
+    expect(data.width).toBe(697);
+    expect(data.columns).toEqual(["#", "球队", "赛", "胜", "平", "负", "净", "积分"]);
+    expect(data.colWidths).toEqual([40, 230, 54.5, 54.5, 54.5, 54.5, 52, 61]);
+    expect(data.rows).toBeUndefined();
+    expect(data.groups).toHaveLength(2);
+    expect(data.groups?.[0]?.label).toBe("A 组");
+    expect(data.groups?.[1]?.label).toBe("B 组");
+    expect(data.groups?.[0]?.rows[0]).toEqual(["1", "甲队", "3", "2", "1", "0", "4", "7"]);
+    for (const block of data.groups ?? []) {
+      for (const r of block.rows) {
+        expect(r).toHaveLength(8);
+      }
+    }
+    expect(data.zones?.style).toBe("strip");
+    expect(data.zones?.rowColors).toHaveLength(5);
+    expect(data.formCol).toBeUndefined();
+    expect(data.badgeCol).toBeUndefined();
+  });
+
+  it("自定义列…：列设置面板默认展开，仅锁定列进入分享卡数据", async () => {
+    const share = {
+      tournamentName: "2026 春季联赛",
+      url: "https://example.com/t/1?tab=standings",
+    };
+    const st = stage({ groups: [{ groupId: 21, name: "A", rows: [row()] }] });
+    mount(<StandingsTables standings={[st]} share={share} />);
+    await openSharePreset(host!, "自定义列…");
+    expect(host!.querySelector(".share-columns-panel")).not.toBeNull();
+    const locked = ["#", "球队", "赛", "积分"];
+    const items = [...host!.querySelectorAll(".share-columns-item")] as HTMLLabelElement[];
+    expect(items).toHaveLength(12);
+    for (const item of items) {
+      const input = item.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      const label = item.textContent?.trim() ?? "";
+      if (locked.includes(label)) {
+        expect(input.checked).toBe(true);
+        expect(input.disabled).toBe(true);
+      } else {
+        expect(input.checked).toBe(false);
+      }
+    }
+    expect(drawTableCardMock).toHaveBeenCalledTimes(1);
+    const data = drawTableCardMock.mock.calls[0][1] as TableCardData;
+    expect(data.width).toBe(697);
+    expect(data.columns).toEqual(locked);
+    expect(data.rows).toEqual([["1", "甲队", "3", "7"]]);
+  });
+
+  it("640px 媒体查询：积分榜下轮列与近 5 场一起隐藏", () => {
+    const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+    expect(css).toMatch(/\.standings-table\s+\.next-col\s*\{[^}]*display:\s*none/);
+    expect(css).toMatch(/\.standings-table\s+\.form-col\s*\{[^}]*display:\s*none/);
+    expect(css).not.toContain("「下轮」列窄屏不隐藏");
   });
 });

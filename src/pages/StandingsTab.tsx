@@ -1,8 +1,8 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { api } from "../api";
 import { TeamLogo } from "../components/TeamLogo";
-import { ShareButton } from "../components/ShareButton";
-import { drawTableCard } from "../lib/share";
+import { StandingsShareButton } from "../components/StandingsShareButton";
+import type { StandingsShareInput } from "../lib/standingsSharePresets";
 import type {
   FormLetter,
   StageStandingDTO,
@@ -65,51 +65,11 @@ export function StandingsTables({
         // 阶段显示名：管理员自定义名优先（编排页改名后积分榜跟随），否则按赛制默认
         const stageName = st.name || stageTitle[st.kind];
         const allRows = st.groups.flatMap((g) => g.rows.map((r) => ({ g, r })));
-        const multi = st.groups.length > 1;
         // 阶段已打完（finished=true）整列不显示「下轮」；缺省视为未打完
         const showNext = st.finished !== true;
-        // 分组榜分享卡每组独立小节（组标+自带表头），不再用「组」列
-        // 末列「近 5 场」在表格里是圆点（FormCell），分享卡里由 drawTableCard 按 formCol 画
-        // 未完成阶段最右追加「下轮」列（只放对手队徽）
-        const columns = showNext
-          ? ["#", "球队", "赛", "胜", "平", "负", "进", "失", "净", "积分", "近 5 场", "下轮"]
-          : ["#", "球队", "赛", "胜", "平", "负", "进", "失", "净", "积分", "近 5 场"];
-        // 权重只作用于分享卡（网页表格列宽走 CSS）：默认卡宽 890（share.ts 的 CARD_W）。
-        // 权重直接按像素写（原 11 列和 = 890 − 96 = 794，归一化后 1 权重 = 1px，便于核对）：
-        // 数字列一律按「24px 字号下 3 位数也放得下」定宽 54.5px —— 数字居中，
-        // 两位数时相邻数字的实际空档 ≈25px（原来 45px 列宽只剩 16px，用户嫌密密麻麻）。
-        // 净列 52px 容「-10」这类 3 个字符的负数，积分列 61px 容 28px 粗体的 3 位数；
-        // 球队列 230px：名称可用宽 ≈165px，够 6 个汉字（156px）满字号；
-        // 近 5 场列 84px 放得下圆点 76px + 右缘留白 8px，表头与圆点同右缘；
-        // 未完成阶段追加「下轮」队徽列权重 64，卡宽随之加宽到 954（share.ts width 参数）。
-        // 见 share.ts 的 padL / NAME_GAP / GAP 与预算协商逻辑。
-        const colWidths = showNext
-          ? [40, 230, 54.5, 54.5, 54.5, 54.5, 54.5, 54.5, 52, 61, 84, 64]
-          : [40, 230, 54.5, 54.5, 54.5, 54.5, 54.5, 54.5, 52, 61, 84];
-        const ptsCol = 9;
-        const formCol = 10;
-        const teamCol = 1;
-        const rowStr = (r: (typeof allRows)[number]["r"]) => [
-          String(r.rank),
-          r.teamName,
-          String(r.played),
-          String(r.won),
-          String(r.drawn),
-          String(r.lost),
-          String(r.goalsFor),
-          String(r.goalsAgainst),
-          String(r.goalsFor - r.goalsAgainst),
-          String(r.pts),
-          "", // 近 5 场：圆点由 share.ts 按 formCol 画，文本占位
-          ...(showNext ? [""] : []), // 下轮：队徽由 share.ts 按 badgeCol 画，文本占位
-        ];
-        const tableRows = allRows.map(({ r }) => rowStr(r));
-        const forms = allRows.map(({ r }) => r.form ?? []);
-        const logos = allRows.map(({ r }) => r.teamLogoUrl);
-        const groupBlocks = st.groups.map((g) => ({
-          label: `${g.name || "-"} 组`,
-          rows: g.rows.map(rowStr),
-        }));
+        // 网页表固定 11 列（末列「近 5 场」是圆点 FormCell），未完成阶段最右追加「下轮」列；
+        // 分享卡的列组合/宽度由 StandingsShareButton 的预设决定，不再在页面里维护一套列定义
+        const colCount = showNext ? 12 : 11;
         // 排名段标记在分享卡里的数据（跟随赛事展示样式设置）
         const stageZoneColors = (rowColors: (string | null)[], leg: { color: string; name: string; range: string }[], dividers: { afterRow: number; color: string; name: string }[]) =>
           share && zones.length > 0 ? { style: zoneStyle, rowColors, legend: leg, dividers } : undefined;
@@ -141,6 +101,19 @@ export function StandingsTables({
             offset += g.rows.length;
           }
         }
+        // 分享数据（阶段标题有分享按钮时）：分组行/排名段标记与网页同源，列裁剪交给分享预设菜单
+        const shareData: StandingsShareInput | null =
+          share && allRows.length > 0
+            ? {
+                tournamentName: share.tournamentName,
+                stageName,
+                coverUrl: share.coverUrl ?? null,
+                url: share.url,
+                showNext,
+                groups: st.groups,
+                zones: stageZoneColors(zoneRowColors, zoneLegendForStage, zoneDividers),
+              }
+            : null;
         return (
         <section key={st.stageId} className="standings-stage">
           <h3 className="stage-head">
@@ -156,45 +129,8 @@ export function StandingsTables({
                 {st.carry.mode === "record" ? "（含战绩）" : ""}
               </span>
             )}
-            {share && tableRows.length > 0 && (
-              <ShareButton
-                title={`分享「${stageName}积分榜」`}
-                url={share.url}
-                draw={(c) =>
-                  drawTableCard(c, {
-                    tournamentName: share.tournamentName,
-                    title: `${stageName}积分榜`,
-                    coverUrl: share.coverUrl ?? null,
-                    // 未完成阶段追加「下轮」列：卡宽 954，最右列居中画 32px 队徽 / 灰色「—」
-                    width: showNext ? 954 : undefined,
-                    columns,
-                    colWidths,
-                    nameCol: teamCol,
-                    // 队名左侧先画队徽（缺徽走队名 hash 色块 + 首字）
-                    logoCol: teamCol,
-                    logos,
-                    // 末列画近 5 场圆点；积分列保持末列级的加粗强调
-                    formCol,
-                    forms,
-                    strongCol: ptsCol,
-                    badgeCol: showNext ? 11 : undefined,
-                    badges: showNext
-                      ? allRows.map(({ r }) =>
-                          r.nextOpponent
-                            ? {
-                                name: r.nextOpponent.teamName,
-                                logoUrl: r.nextOpponent.teamLogoUrl,
-                              }
-                            : null,
-                        )
-                      : undefined,
-                    rows: multi ? undefined : tableRows,
-                    groups: multi ? groupBlocks : undefined,
-                    zones: stageZoneColors(zoneRowColors, zoneLegendForStage, zoneDividers),
-                    url: share.url,
-                  })
-                }
-              />
+            {shareData && (
+              <StandingsShareButton title={`分享「${stageName}积分榜」`} data={shareData} />
             )}
           </h3>
           <div className={st.groups.length > 1 ? "standings-grid" : ""}>
@@ -206,7 +142,7 @@ export function StandingsTables({
                 zoneStyle={zoneStyle}
                 zones={zones}
                 showNext={showNext}
-                colCount={columns.length}
+                colCount={colCount}
               />
             ))}
           </div>
