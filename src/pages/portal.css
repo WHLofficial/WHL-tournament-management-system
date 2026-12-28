@@ -392,7 +392,7 @@
   color: var(--ink);
   background: #fff;
 }
-.field textarea:focus { outline: 2px solid rgba(14, 122, 70, .35); border-color: var(--pitch); }
+.field textarea:focus { outline: 2px solid var(--pitch); border-color: var(--pitch); }
 .ann-list { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px; }
 .ann-item { padding: 10px 0; border-bottom: 1px solid var(--border); }
 .ann-item:last-child { border-bottom: none; }
