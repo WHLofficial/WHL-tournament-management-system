@@ -18,6 +18,14 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!/[\\/]node_modules[\\/](react|react-dom|react-router|scheduler)[\\/]/.test(id)) return;
+          return "vendor-react";
+        },
+      },
+    },
   },
   test: {
     alias: {
