@@ -228,7 +228,7 @@ export function Home() {
           <strong>🧩 战术板</strong>
           <span>FC26 战术码在线排阵 · 无需登录</span>
         </Link>
-        {err && <p className="error-msg">{err}</p>}
+        {err && <p className="error-msg" role="alert">{err}</p>}
         {list === null && !err && <p className="muted">加载中…</p>}
         {list !== null && activeList.length === 0 && (
           <p className="muted card">

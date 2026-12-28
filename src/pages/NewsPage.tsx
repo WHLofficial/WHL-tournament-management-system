@@ -130,7 +130,7 @@ export default function NewsPage() {
         </div>
 
         {items.length === 0 && !loading && !loadErr && <p className="muted">还没有快讯。</p>}
-        {loadErr && <p className="error-msg">加载失败：{loadErr}</p>}
+        {loadErr && <p className="error-msg" role="alert">加载失败：{loadErr}</p>}
         {!done && (
           <div className="pager">
             <button type="button" disabled={loading} onClick={() => void loadMore(false)}>

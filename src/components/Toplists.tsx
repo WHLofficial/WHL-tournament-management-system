@@ -165,7 +165,7 @@ export function Toplists({
     };
   }, [tid, base]);
 
-  if (err) return <p className="error-msg">{err}</p>;
+  if (err) return <p className="error-msg" role="alert">{err}</p>;
   if (!data) return <p className="muted">加载中…</p>;
 
   // 牌徽标用 CSS 画的纯色牌（与时间线一致）；分享卡 plain 文本仍用 emoji
@@ -316,7 +316,7 @@ export function Toplists({
       data.cardsTeams.length ===
     0;
   const watchSection = watchErr ? (
-    <p className="error-msg">伤停动态加载失败：{watchErr}</p>
+    <p className="error-msg" role="alert">伤停动态加载失败：{watchErr}</p>
   ) : (
     <InjuryWatchSection groups={watch ?? []} />
   );

@@ -301,14 +301,14 @@ export function ProxyGrantAdmin({ tournaments }: { tournaments: TournamentDTO[] 
         </button>
       </div>
 
-      {matchErr && <p className="error-msg">比赛列表加载失败：{matchErr}</p>}
-      {sidesErr && <p className="error-msg">该场两队信息加载失败：{sidesErr}，请重新选一次比赛</p>}
-      {acctErr && <p className="error-msg">代打账号候选加载失败：{acctErr}</p>}
-      {grantsErr && <p className="error-msg">授权列表加载失败：{grantsErr}</p>}
+      {matchErr && <p className="error-msg" role="alert">比赛列表加载失败：{matchErr}</p>}
+      {sidesErr && <p className="error-msg" role="alert">该场两队信息加载失败：{sidesErr}，请重新选一次比赛</p>}
+      {acctErr && <p className="error-msg" role="alert">代打账号候选加载失败：{acctErr}</p>}
+      {grantsErr && <p className="error-msg" role="alert">授权列表加载失败：{grantsErr}</p>}
       {matches != null && matches.length === 0 && !matchErr && (
         <p className="muted">该赛事当前没有待开的比赛。</p>
       )}
-      {error && <p className="error-msg">{error}</p>}
+      {error && <p className="error-msg" role="alert">{error}</p>}
       {done && <p className="ok-msg">{done}</p>}
 
       <div className="proxy-grant-filters">

@@ -239,7 +239,7 @@ export function Accounts() {
           </p>
         )}
         {notice && <p className="hint">{notice}</p>}
-        {error && <p className="error-msg">{error}</p>}
+        {error && <p className="error-msg" role="alert">{error}</p>}
 
         <form
           className="inline-form"

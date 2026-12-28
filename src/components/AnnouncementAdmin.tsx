@@ -83,7 +83,7 @@ export function AnnouncementAdmin() {
             placeholder="补充说明（可空行分段，≤2000 字）"
           />
         </label>
-        {error && <p className="error-msg">{error}</p>}
+        {error && <p className="error-msg" role="alert">{error}</p>}
         {msg && <p className="hint">{msg}</p>}
         <div style={{ display: "flex", gap: 8 }}>
           <SubmitButton busy={busy}>{editingId == null ? "发布公告" : "保存修改"}</SubmitButton>
@@ -103,7 +103,7 @@ export function AnnouncementAdmin() {
         </div>
       </form>
 
-      {loadErr && <p className="error-msg">公告列表加载失败：{loadErr}</p>}
+      {loadErr && <p className="error-msg" role="alert">公告列表加载失败：{loadErr}</p>}
 
       {list !== null && list.length > 0 && (
         <div className="ann-list">

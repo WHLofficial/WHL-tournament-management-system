@@ -84,7 +84,7 @@ export function Register() {
           placeholder="8 位注册码"
         />
         <Field label="邮箱（选填）" type="email" value={email} onChange={setEmail} />
-        {error && <p className="error-msg">{error}</p>}
+        {error && <p className="error-msg" role="alert">{error}</p>}
         <SubmitButton busy={busy}>注册</SubmitButton>
       </form>
       <p className="hint" style={{ marginTop: 12 }}>

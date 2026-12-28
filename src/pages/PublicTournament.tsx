@@ -342,7 +342,7 @@ export default function PublicTournament() {
     return (
       <>
         <main id="main-content" tabIndex={-1} className="container">
-        <p className="error-msg">{err}</p>
+        <p className="error-msg" role="alert">{err}</p>
         <Link to="/">← 返回赛事列表</Link>
         </main>
       </>
@@ -809,7 +809,7 @@ function PublicStandings({
     };
   }, [tid]);
 
-  if (err) return <p className="error-msg">{err}</p>;
+  if (err) return <p className="error-msg" role="alert">{err}</p>;
   if (standings === null) return <p className="muted card">加载中…</p>;
   if (standings.length === 0)
     return <p className="muted card">积分榜尚未产生。比赛开打后这里会显示排名。</p>;

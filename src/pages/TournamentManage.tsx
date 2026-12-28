@@ -203,7 +203,7 @@ export function TournamentManage() {
   if (missing)
     return (
       <div className="container">
-        <p className="error-msg">赛事不存在。</p>
+        <p className="error-msg" role="alert">赛事不存在。</p>
         <Link to="/admin">返回赛事列表</Link>
       </div>
     );
@@ -242,7 +242,7 @@ export function TournamentManage() {
           ))}
         </div>
       </div>
-      {actionError && <p className="error-msg">{actionError}</p>}
+      {actionError && <p className="error-msg" role="alert">{actionError}</p>}
 
       {health && !health.healthy && (
         <div className="warn-msg">
@@ -452,7 +452,7 @@ function EntriesTab({ detail, reload }: { detail: TournamentDetailDTO; reload: (
       </div>
 
       {msg && <p className="hint">{msg}</p>}
-      {error && <p className="error-msg">{error}</p>}
+      {error && <p className="error-msg" role="alert">{error}</p>}
 
       {detail.entries.length === 0 ? (
         <p className="muted">还没有球队报名。</p>
@@ -610,7 +610,7 @@ function SettingsTab({
             onChange={(e) => setDescription(e.target.value)}
           />
         </label>
-        {error && <p className="error-msg">{error}</p>}
+        {error && <p className="error-msg" role="alert">{error}</p>}
         <SubmitButton busy={busy}>保存</SubmitButton>
       </form>
       <hr className="divider" />
@@ -643,7 +643,7 @@ function SettingsTab({
         ))}
       </div>
       {(tbForm.error ?? tbError) && (
-        <p className="error-msg">{tbForm.error ?? tbError}</p>
+        <p className="error-msg" role="alert">{tbForm.error ?? tbError}</p>
       )}
       <button
         type="button"
@@ -822,7 +822,7 @@ function SuspensionCard({ tid }: { tid: number }) {
         </label>
       </div>
       {loadErr && (
-        <p className="error-msg">
+        <p className="error-msg" role="alert">
           {loadErr}。下面显示的是默认值，不是线上配置，请先重新加载再保存。
           <button
             type="button"
@@ -833,7 +833,7 @@ function SuspensionCard({ tid }: { tid: number }) {
           </button>
         </p>
       )}
-      {error && <p className="error-msg">{error}</p>}
+      {error && <p className="error-msg" role="alert">{error}</p>}
       <div className="logo-row">
         <button type="button" className="btn" disabled={busy || !!loadErr} onClick={save}>
           保存停赛规则
@@ -1067,7 +1067,7 @@ function RankZoneCard({ detail }: { detail: TournamentDetailDTO }) {
           ))}
         </div>
       )}
-      {error && <p className="error-msg">{error}</p>}
+      {error && <p className="error-msg" role="alert">{error}</p>}
       <div className="logo-row">
         <button type="button" className="btn btn-ghost" onClick={add}>
           添加标记

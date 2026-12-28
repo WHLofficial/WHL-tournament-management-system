@@ -49,7 +49,7 @@ export default function MyTeam() {
       <main id="main-content" tabIndex={-1} className="container mt-page">
         <div className="card">
           <h2 className="mt-error-title">球队信息加载失败</h2>
-          <p className="error-msg">{data.teamErr}</p>
+          <p className="error-msg" role="alert">{data.teamErr}</p>
           <p className="muted">这不代表你没有球队，请重试。</p>
           <button type="button" className="btn" onClick={data.reload}>
             重试
@@ -90,7 +90,7 @@ export default function MyTeam() {
                 绑定
               </button>
             </form>
-            {bindErr && <p className="error-msg">{bindErr}</p>}
+            {bindErr && <p className="error-msg" role="alert">{bindErr}</p>}
           </div>
         )}
       </main>

@@ -66,7 +66,7 @@ export function Login() {
           onChange={setPassword}
           autoComplete="current-password"
         />
-        {error && <p className="error-msg">{error}</p>}
+        {error && <p className="error-msg" role="alert">{error}</p>}
         <SubmitButton busy={busy}>登录</SubmitButton>
       </form>
       <p className="hint" style={{ marginTop: 12 }}>

@@ -97,7 +97,7 @@ export default function ReportPage() {
   if (err) {
     return (
       <main id="main-content" tabIndex={-1} className="container">
-        <p className="error-msg card">{err}</p>
+        <p className="error-msg card" role="alert">{err}</p>
         <p>
           <Link to="/">← 回到首页</Link>
         </p>

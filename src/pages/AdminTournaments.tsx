@@ -207,7 +207,7 @@ export function AdminTournaments() {
           {duplicate && competitionLabel && (
             <p className="warn-msg">本赛季已有{competitionLabel}，确认要继续吗？</p>
           )}
-          {error && <p className="error-msg">{error}</p>}
+          {error && <p className="error-msg" role="alert">{error}</p>}
           <SubmitButton busy={busy}>
             {format ? `以「${FORMAT_LABEL[format]}」创建` : "创建赛事"}
           </SubmitButton>
@@ -239,7 +239,7 @@ export function AdminTournaments() {
 
       {(tournaments?.length ?? 0) > 0 && <ProxyGrantAdmin tournaments={tournaments ?? []} />}
 
-      {loadErr && <p className="error-msg">赛事列表加载失败：{loadErr}</p>}
+      {loadErr && <p className="error-msg" role="alert">赛事列表加载失败：{loadErr}</p>}
       {tournaments === null ? (
         <p className="muted">加载中…</p>
       ) : tournaments.length === 0 ? (

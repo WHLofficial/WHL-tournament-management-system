@@ -94,7 +94,7 @@ function useFetch<T>(
 
 // 拉失败不能渲染成空白：用户点了这个 Tab 却什么都没有，分不清是「本来没数据」还是「请求挂了」
 function PanelFail({ msg }: { msg: string }) {
-  return <p className="error-msg pmt-loading">这部分内容加载失败：{msg}</p>;
+  return <p className="error-msg pmt-loading" role="alert">这部分内容加载失败：{msg}</p>;
 }
 
 export function PreMatchTabs({
@@ -139,7 +139,7 @@ export function PreMatchTabs({
         ))}
       </div>
       {mineFail && (
-        <p className="error-msg pmt-loading">本队已提交阵容加载失败：{mineFail}（标签页因此没出现）</p>
+        <p className="error-msg pmt-loading" role="alert">本队已提交阵容加载失败：{mineFail}（标签页因此没出现）</p>
       )}
       {cur === "mine" && myLineup && <MyLineupPanel l={myLineup} />}
       {cur === "h2h" && <H2HPanel tid={tid} match={match} />}

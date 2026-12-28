@@ -1394,7 +1394,7 @@ function AuditPanel({
         收起记录
       </button>
       {rows === null && <p className="muted">加载中…</p>}
-      {loadErr && <p className="error-msg">改动记录加载失败：{loadErr}</p>}
+      {loadErr && <p className="error-msg" role="alert">改动记录加载失败：{loadErr}</p>}
       {rows !== null && rows.length === 0 && !loadErr && (
         <p className="muted">本场还没有改动记录。</p>
       )}
@@ -1822,7 +1822,7 @@ function LineupPanel({ matchId }: { matchId: number }) {
   return (
     <div className="match-panel">
       {err ? (
-        <p className="error-msg">{err}</p>
+        <p className="error-msg" role="alert">{err}</p>
       ) : !data ? (
         <p className="muted">加载中…</p>
       ) : data.home || data.away ? (

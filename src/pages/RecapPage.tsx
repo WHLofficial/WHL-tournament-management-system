@@ -28,7 +28,7 @@ export default function RecapPage() {
   if (err || !valid) {
     return (
       <main id="main-content" tabIndex={-1} className="container">
-        <p className="error-msg card">{err ?? "参数不合法"}</p>
+        <p className="error-msg card" role="alert">{err ?? "参数不合法"}</p>
         <p>
           <Link to="/">← 回到首页</Link>
         </p>

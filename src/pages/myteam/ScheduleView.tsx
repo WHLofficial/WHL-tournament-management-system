@@ -77,7 +77,7 @@ export function ScheduleView({
       {error ? (
         <section className="card mt-card">
           <h2 className="mt-error-title">赛程暂时不可用</h2>
-          <p className="error-msg">{error}</p>
+          <p className="error-msg" role="alert">{error}</p>
           <button type="button" className="btn btn-ghost" onClick={onBack}>
             返回我的球队
           </button>

@@ -131,7 +131,7 @@ export function TeamDetailPage() {
   if (missing)
     return (
       <Page>
-        <p className="error-msg">球队不存在。</p>
+        <p className="error-msg" role="alert">球队不存在。</p>
         <Link to="/admin/teams">返回球队库</Link>
       </Page>
     );
@@ -192,7 +192,7 @@ export function TeamDetailPage() {
           <input value={name} onChange={(e) => setName(e.target.value)} />
           <SubmitButton busy={editForm.busy}>保存</SubmitButton>
         </form>
-        {editForm.error && <p className="error-msg">{editForm.error}</p>}
+        {editForm.error && <p className="error-msg" role="alert">{editForm.error}</p>}
       </div>
 
       <div className="card">

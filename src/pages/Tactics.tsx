@@ -1374,7 +1374,7 @@ export default function Tactics() {
         {Object.keys(loadErrs).length > 0 && (
           <div role="status">
             {Object.entries(loadErrs).map(([k, v]) => (
-              <p className="error-msg" key={k}>
+              <p className="error-msg" key={k} role="alert">
                 {k}加载失败：{v}
               </p>
             ))}
