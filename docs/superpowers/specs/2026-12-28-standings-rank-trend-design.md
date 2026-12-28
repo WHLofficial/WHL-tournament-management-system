@@ -1,7 +1,7 @@
 # 轮次排名走势图（Tour + Club）— 设计
 
 日期：2026-12-28
-状态：待用户确认定稿（用户已选定方案 3：快照表 + 提交/重建时更新；其余细节由我按本文档决定）
+状态：待用户确认定稿（已确认：方案 3 快照表 + 提交/重建时更新；Tour 视觉方案 A「多队背景线 + 选中队高亮」；图表库采用 Recharts）
 
 ## 意图与原因
 
@@ -12,7 +12,7 @@ Tour（赛事系统）的积分榜目前只显示当前名次；Club（俱乐部
 - 排名走势来自比赛赛果回放；历史数据不假设有现成的逐轮快照。
 - 采用**方案 3**：新增排名快照表，在完赛/改赛果/扣分/手动重建积分榜时更新；页面只读快照；历史数据可回填；Club 复用 Tour 的排名数据，不重算。
 - 赛季末的升班/降班/杯赛正赛资格等标记是后续议题，本图**不做**这些标记。
-- 不引入图表库；两边沿用现有站点手写 SVG 的做法与画风。
+- 图表实现采用 **Recharts**：两边都在各自 `package.json` 新增 `recharts`（^3.11.3，React 19 兼容）并更新 lockfile；不引入其它图表库，不再手写 SVG 折线图。
 
 ## 范围
 
@@ -23,6 +23,7 @@ Tour（赛事系统）的积分榜目前只显示当前名次；Club（俱乐部
 3. Tour 积分榜组件 `StandingsTables`（公开赛事页与管理端积分榜共用）在每个小组积分榜下方展示「轮次排名走势」图。
 4. Club 代理接口 `GET /clubs/:id/standing` 在原有当前名次基础上附带该队的 `trend`；Club 详情「战绩」页签的联赛排名区展示单队排名走势。
 5. 历史赛事回填脚本（dry-run 默认，可 `--remote --commit`），以及回填后读模型重建/上线步骤说明。
+6. Tour 与 Club 各新增 `recharts`（^3.11.3）依赖并更新 lockfile；两端图表组件用 Recharts 的 `LineChart` 实现。
 
 **不做**
 
@@ -30,7 +31,7 @@ Tour（赛事系统）的积分榜目前只显示当前名次；Club（俱乐部
 - 不做升班/降班/杯赛资格等事件标记；不做积分榜以外的走势图（榜单、射手榜、单场）。
 - 不改变任何排名规则（同分链、相互战绩、带入积分、扣分等全部沿用现有实现）。
 - 不改积分榜表格列、分享卡绘制（`StandingsShareButton`/分享预设）与现有当前名次接口字段。
-- 不新增独立走势图 API；不新增图表依赖；不做跨赛季排名（不同赛季/不同阶段之间不拼接）。
+- 不新增独立走势图 API；不引入 Recharts 之外的图表库或图表封装库；不做跨赛季排名（不同赛季/不同阶段之间不拼接）。
 
 ## 已定决策
 
@@ -40,7 +41,8 @@ Tour（赛事系统）的积分榜目前只显示当前名次；Club（俱乐部
 - **读取方式**：快照只被 `readStageStandings` 读一次并挂到行上；公开端读模型和 club 代理都通过现有 standings 响应自然获得。
 - **必要的轮次前缀**：从最小轮次开始按顺序检查，遇到第一轮「有场次不是 `finished`」就停止；只输出此前连续完整轮次的快照，不输出跨过未完成轮次的后续轮次。
 - **历史回填**：用同一套快照纯计算逻辑从 `match` 已完赛记录回放生成；旧赛事没有快照不影响新逻辑，上线后一次性回填。
-- **图表风格**：Tour 每组一张「多队背景线 + 当前选中队高亮」的图，球队可切换；Club 只画本队单线。都要求桌面/390px 手机可用、可键盘操作、无横向溢出。
+- **图表风格（已确认方案 A）**：Tour 每组一张「多队浅色背景参考线 + 当前选中队高亮主线」的图，右侧/下方下拉切换球队（2026-12-28 visual companion 确认）；Club 只画本队单线。都要求桌面/390px 手机可用、可键盘操作、无横向溢出。
+- **图表实现**：两端都用 Recharts 3.x 的 `ResponsiveContainer` + `LineChart` + `Line` + `XAxis`/`YAxis` + `CartesianGrid` + 自定义 `Tooltip` content；不封装额外通用图表框架。Recharts 不提供的钉住/键盘读数由卡片内自有状态和读数区实现，不依赖其内部 DOM。
 
 ## 数据模型
 
@@ -180,36 +182,40 @@ trend?: ClubStandingTrendPoint[];
 
 组件与位置：
 
-- 新增 `src/components/RankTrendChart.tsx`（Tour 前端，手写 SVG，无新依赖）。
+- 依赖：Tour 根 `package.json` 新增 `recharts@^3.11.3`（React 19 peer 兼容，安装后更新 lockfile）。
+- 新增 `src/components/RankTrendChart.tsx`（Tour 前端，用 Recharts 实现）；可把纯数据整形放到 `src/lib/rankTrend.ts` 以便单测（不入库、不含 React）：输入 `rows` 输出 Recharts 用的扁平 data 行 `{ round, label, t_<teamId>: rank|null }` 与 `series` 元数据（按当前名次排序，选中队置末便于画在最上层）、`rounds` 标签表。
 - `src/pages/StandingsTab.tsx` 的 `StandingsTables`：在每个 `RankZoneTable` 下方渲染 `<RankTrendChart rows={group.rows} />`（同一组件同时服务公开赛事页 `PublicTournament.tsx` 与管理端积分榜）。
 - 若该组所有行 `rankTrend` 都为空：显示一行 muted 占位「暂无排名走势（首轮全部结束后生成）」（不加空图）；完成过至少一轮时渲染图。
 - 不改 `StandingsTables` 的入参接口，不增加额外请求；数据随 standings 一起来。
 
-图表设计：
+图表设计（Recharts，视觉方案 A）：
 
 - 卡片头：标题「轮次排名走势」，副标题说明（如「名次越靠上越好 · 浅色线为其他球队」），右侧/下方一个球队下拉 `<select aria-label="查看球队排名走势">`（选项：该组全部球队，按当前名次顺序）；默认选中当前第 1 名，切换后立即高亮对应球队。
-- 坐标系：
-  - X 轴 = 该组有快照的轮次（取并集，按 `round` 升序），标签使用 `displayRound ?? round`，写作「第 N 轮」；轮次数多时自动抽样显示首尾与中间若干标签避免重叠；一个点落在对应轮次位置。
-  - Y 轴 = 名次，**1 在顶部**、该组球队数在底部（`yMax = rows.length`）；横向浅网格线 + 整数名次刻度；球队多时刻度可隔行省略（1 与最后一名必显）。
-  - 绘图容器用 `ResizeObserver` 读取真实像素宽度后按实际像素坐标绘制（高度约 220–260px），**不要**用固定大 viewBox 整体缩放导致 390px 下文字小于 12px；手机上没有横向滚动。
-- 线条：
-  - 该组所有有数据的球队画细浅色参考折线（中性灰/墨色，保证可见但不抢视线，颜色不用来区分球队）；
-  - 当前选中球队画高对比粗主线（品牌绿 `--pitch`）与每个轮次圆点（白描边）；切换球队只换高亮，不重排数据；
-  - 点与线都有 `vector-effect: non-scaling-stroke`（若用 viewBox 方案）或直接像素坐标。
-- 交互与无障碍：
-  - 桌面鼠标移动到绘图区：按最近的轮次吸附竖线 + 显示 HTML tooltip（`第 N 轮`、`第 X 名`、`Y 分`、`净胜 +Z`、`已赛 W 场`）；移出隐藏。
-  - 触屏：点按高亮线上圆点或绘图区吸附并钉住 tooltip，点其他位置取消；tooltip 在卡片内定位不溢出。
-  - 键盘：图表容器 `tabIndex=0`，左右方向键在各轮次间移动、Home/End 到首尾轮、Esc 清除；tab 顺序上球队下拉在前；图表有动态 `aria-label` 摘要（如「球队 X 的排名走势：第 1 轮第 3 名，…，最后第 1 名」），轮次读数变化通过 `aria-live="polite"` 文本播报；另提供视觉隐藏的数据表（轮次 / 名次 / 积分 / 净胜）作为等价替代。
-  - 颜色不是唯一信息：tooltip/读数提供数字，轴标签与图例说明；主/背景对比满足图形 3:1。
-- 空/边界：只有 1 个轮次快照时画单点 + 提示线（不画无意义折线，仍可 tooltip）；球队中途无数据点（理论不会出现，快照为每组全队）跳过缺失点并在图例/摘要显示最后有效轮次；两队同分同名次时按现有 rank 排序列出。
-- 样式使用现有 Tour tokens（`--pitch` / `--ink` / `--muted` / `--border` / `--card` / 字体），类名用 `rank-trend-*` 前缀，放到 `src/styles.css` 积分榜样式附近；390px 布局下按钮/下拉与图不溢出。管理端与公开页共用样式。
+- 数据/坐标：
+  - X 轴：Recharts `XAxis`，`dataKey="round"`（该组所有快照轮次并集，按 `round` 升序），每个点按轮次类别等距排列；`tickFormatter` 把 `round` 显示为 `displayRound ?? round` 的「第 N 轮」，用 `minTickGap`/`interval` 控制轮次多时只显示首尾+中间抽样标签，避免 390px 重叠。
+  - Y 轴：Recharts `YAxis`，`reversed` + `domain={[1, teamCount]}`，`allowDecimals={false}`，整数名次刻度（1 顶部、球队数底部）；球队多时段用 `ticks` 只保留 1、最后一名与中间隔行刻度；`width` 约 28–32px。
+  - `LineChart data={data}` 外包 `<ResponsiveContainer width="100%" height={236}>`，父容器 `min-width: 0; width: 100%`（高度 220–260px 区间）；由 Recharts 按实际像素布局，轴/刻度字号 ≥12px，390px 无横向滚动。
+- 线条与视觉：
+  - 背景队：每队一条 Recharts `<Line type="monotone" dataKey="t_<teamId>" ... />`，`stroke="var(--muted)"`（中性灰/墨色）、`strokeWidth={1.25}`、`strokeOpacity={0.35}`、`dot={false}`、`activeDot={false}`、`connectNulls={false}`；背景线颜色不用来区分球队。
+  - 选中队：同一份数据上追加一条 `Line` 并置于最后，`stroke="var(--pitch)"`、`strokeWidth={2.25}`、`dot={{ r: 3.5, strokeWidth: 2, stroke: "var(--card)", fill: "var(--pitch)" }}`、`activeDot={{ r: 5 }}`；切换球队只换高亮，不重排数据/坐标。
+  - 全部 `Line` 设 `isAnimationActive={false}`（截图/测试结果确定，也避免动效可访问性问题）；`LineChart margin={{ top: 8, right: 12, bottom: 4, left: 0 }}`；`CartesianGrid vertical={false} stroke="var(--border)" strokeOpacity={0.6}`。
+- 交互与 tooltip：
+  - 桌面鼠标悬停：Recharts `Tooltip`（`trigger="hover"`，`cursor={{ stroke: "var(--border)" }}`）+ 自定义 `content`；按 Recharts 吸附的最近轮次只显示**选中队**的一项：`第 N 轮`、`第 X 名`、`Y 分`、`净胜 +Z`、`已赛 W 场`（从该轮 `payload` 中按选中队 `dataKey` 取值）；`wrapperStyle` 限制在卡片内（`maxWidth: "100%"`、不溢出、不遮挡下拉）。
+  - 触屏：点按图表用 `LineChart onClick` 状态里的活动轮次（或点最近点）钉住该轮，再次点同轮/点空白取消；钉住内容用卡片内固定读数区展示（不依赖 Recharts tooltip 的 hover 生命周期），触屏无悬停也可读。
+  - 键盘：图表容器 `role="group"`、`tabIndex=0`（下拉在前，tab 顺序自然）；←/→ 逐轮移动、Home/End 到首尾轮、Esc 清除；当前读数渲染在卡片内 `<div className="rank-trend-readout" role="status" aria-live="polite">`（第 N 轮、第 X 名、Y 分、净胜、已赛），并用受控的 `<ReferenceLine x={当前轮次} stroke="var(--pitch)" strokeOpacity={0.35} />`（Recharts）标记；悬停与钉住/键盘读数二选一优先显示，不叠加。
+  - 动态 `aria-label` 摘要（如「球队 X 的排名走势：第 1 轮第 3 名，…，最后第 1 名」）；另提供视觉隐藏的数据表（轮次 / 名次 / 积分 / 净胜）作为等价替代。
+  - 颜色不是唯一信息：下拉选中队名、tooltip/读数提供数字、轴标签与说明；主/背景线对比满足图形 3:1。selected/background 高亮在灰阶下仍有粗细差异。
+- 空/边界：只有 1 个轮次快照时 Recharts 线不连段，选中队仍显示单个圆点 + 读数区提示（tooltip 可用）；球队缺失点（理论不会出现，快照为每组全队）`connectNulls={false}` 跳过；两队同分同名次时按现有 rank 排序列出；无 `rankTrend` 字段按空数组处理。
+- 样式使用现有 Tour tokens（`--pitch` / `--ink` / `--muted` / `--border` / `--card` / 字体），类名用 `rank-trend-*` 前缀，放到 `src/styles.css` 积分榜样式附近；390px 布局下按钮/下拉、卡片和图不溢出，轴刻度不裁切。管理端与公开页共用样式。
 
 ### Club：战绩页签联赛排名区单队走势
 
-- 位置：`web/src/pages/club/ResultsTab.tsx`「联赛排名」卡内，现有名次 HeroStat / 胜平负 / 进失球摘要下方新增「轮次排名走势」卡片（`ClubRankTrend` 组件，手写 SVG，无新依赖）；没有 `standing` 时保持现状不渲染。
-- 图表：单队折线（俱乐部主色/现有 accent token），Y 轴名次 1 在顶部、范围到 `max(当前名次, trend 各点最高名次)`（至少 2 档以显示斜率），X 轴轮次标签 `displayRound ?? round`；圆点 + 鼠标/触摸/键盘读数 tooltip 与 Tour 同结构（轮次、名次、积分、净胜、已赛）；`aria-label` 摘要 + 视觉隐藏数据表；390px 不溢出、字号 ≥12px。
-- 空态：有 `standing` 但 `trend` 为空/缺省 → 卡片内一行说明「暂无排名走势（首轮全部结束后生成）」，不画空图，不影响现有摘要和战绩列表。
-- 一处旧的「联赛排名」卡片不重做其它部分（hero 字段、扣分说明、近期战绩保持原样）。
+- 依赖：Club 根 `package.json` 新增 `recharts@^3.11.3` 并更新 lockfile。
+- 位置：`web/src/pages/club/ResultsTab.tsx`「联赛排名」卡内，现有名次 HeroStat / 胜平负 / 进失球摘要下方新增「轮次排名走势」卡片；新增 `web/src/pages/club/ClubRankTrend.tsx`（Recharts）：`ResponsiveContainer width="100%" height={200}` + `LineChart` + 单条 `Line` + `XAxis`/`YAxis`/`CartesianGrid`/`Tooltip`。没有 `standing` 时保持现状不渲染。
+- 图表：单队折线（俱乐部主色/现有 accent token，`strokeWidth={2.25}`，圆点 `dot` 白描边，`activeDot` 放大，`isAnimationActive={false}`），Y 轴 `reversed`、`domain={[1, yMax]}`、`yMax = Math.max(2, standing.position ?? 1, ...trend.map(p => p.rank))`（保证至少 2 档显示斜率，且覆盖历史最差名次），`allowDecimals={false}`，整数刻度含 1 与最大；X 轴 `dataKey="round"`、`tickFormatter` 用 `displayRound ?? round` 显示「第 N 轮」；`CartesianGrid vertical={false}`；高度 200px、390px 不溢出、字号 ≥12px。
+- 交互：自定义 `Tooltip content`（宽度限制在卡片内），字段与 Tour 一致（轮次、名次、积分、净胜、已赛）；触屏点按钉住、键盘 ←/→/Home/End/Esc、卡片内 `aria-live` 读数区、`ReferenceLine` 标记当前轮、动态 `aria-label` 摘要与视觉隐藏数据表，均与 Tour 同结构（两端各自实现，不跨仓库共享代码）。
+- 空态：有 `standing` 但 `trend` 为空/缺省 → 卡片内一行说明「暂无排名走势（首轮全部结束后生成）」，不画空图，不影响现有摘要和战绩列表；历史旧数据无快照时回填前即落此空态。
+- 旧的「联赛排名」卡片不重做其它部分（hero 字段、扣分说明、近期战绩保持原样）。
 
 ## 测试与验收
 
@@ -229,19 +235,21 @@ trend?: ClubStandingTrendPoint[];
 
 **Tour UI**
 
-- `StandingsTables` renders：每组有趋势时出现「轮次排名走势」，球队下拉可切换高亮（断言 polyline/aria-label/tooltip 数据变化）；无数据占位；多个组各一张图；公开页与管理端都能渲染。
-- 交互：键盘左右/Home/End 切换读数、触屏/鼠标 tooltip（可在 jsdom 模拟事件）；空/单轮/多队边界；显示轮次映射标签（次级 15–20 显示第 15 轮等）。
-- 视觉验收（必须）：真实浏览器 + 真实/本地 API 截图桌面 1440 与手机 390，检查公开赛事积分榜 + 管理端积分榜：图中文字 ≥12px、无横向滚动、tooltip 不溢出、主/背景线可区分、长队名/多队刻度不重叠；截图附汇报。
+- `src/lib/rankTrend.ts` 纯函数单测：轮次并集/排序、`displayRound` 标签、扁平 dataKey、选中队 series 置尾、缺失值 null、单轮数据。
+- `StandingsTables` renders：每组有趋势时出现「轮次排名走势」，球队下拉可切换高亮（断言下拉值、动态 `aria-label`/隐藏数据表/读数随选中队变化，而不是依赖 Recharts 内部 SVG path 结构）；无数据占位；多个组各一张图；公开页与管理端都能渲染。
+- Recharts 在 jsdom 下依赖 `ResizeObserver` 和真实尺寸：测试 setup 需补 `ResizeObserver` mock（或 stub 容器宽高）使 `ResponsiveContainer` 渲染出图表，否则只断言头部/下拉/空态；不把 Recharts 内部实现细节当契约。
+- 交互：键盘左右/Home/End 切换读数、触屏/鼠标 tooltip（组件测试可驱动读数状态；真实 hover/tap 在 Playwright 验收）；空/单轮/多队边界；显示轮次映射标签（次级 15–20 显示第 15 轮等）。
+- 视觉验收（必须）：真实浏览器 + 真实/本地 API 截图桌面 1440 与手机 390，检查公开赛事积分榜 + 管理端积分榜：Recharts 图正常渲染、图中文字 ≥12px、无横向滚动、tooltip/读数不溢出、主/背景线可区分、长队名/多队刻度不重叠、选中队线条在背景线之上（方案 A）；截图附汇报。
 
 **Club**
 
 - worker 单测/routes：`pickStanding` 返回 `trend`（有 rankTrend、无则 []）、当前 `standing` 字段与旧行为一致；缓存响应含 trend；旧 tour 响应缺字段仍可用（trend 空）。
-- web：`ResultsTab` 有趋势时渲染走势图（单线 + 读数），缺趋势/空数组空态；现有「战绩页签」断言不回归；390px 无溢出。测试补充 fixture（`ClubDetail.test.tsx` 的 `stubApi` standing 加 trend）。
-- 视觉验收：Club 详情「战绩」桌面 1440 与手机 390 真实截图检查（字号、tooltip、无溢出）。
+- web：`ResultsTab` 有趋势时渲染走势图（单线 + 读数），缺趋势/空数组空态；现有「战绩页签」断言不回归；390px 无溢出。测试补充 fixture（`ClubDetail.test.tsx` 的 `stubApi` standing 加 trend）；jsdom 同样补 `ResizeObserver` mock/stub 尺寸，图表断言以下拉/读数/隐藏数据表/`aria-label` 为主。
+- 视觉验收：Club 详情「战绩」桌面 1440 与手机 390 真实截图检查（Recharts 渲染、字号、tooltip/读数、无溢出、空态）。
 
 **回归**
 
-- `npm run typecheck`、相关 vitest、全量 vitest、`npm run build`（Tour）；Club 按项目脚本 `tsc`/`vitest`/`build`。提交前 review；push/部署等明确指令。
+- `npm run typecheck`、相关 vitest、全量 vitest、`npm run build`（Tour）；Club 按项目脚本 `tsc`/`vitest`/`build`。确认 Recharts 安装后两端 lockfile 更新、构建成功并记录主包体积变化（若 Vite chunk 警告显著增大需在汇报中说明）。提交前 review；push/部署等明确指令。
 
 ## 上线与回滚
 
