@@ -228,6 +228,63 @@ describe("积分榜重算：同批写入与清理排名快照", () => {
     sqlite.prepare("UPDATE stage SET kind = 'qualifier' WHERE id = 80").run();
     await db.batch(await buildStandingsForStagesStmts(db, 8, []));
     expect(snapshotCount(sqlite)).toBe(0);
+
+    // 纯淘汰赛赛事：没有任何积分阶段可算，仍返回 1 条赛事级清理语句并删掉旧快照
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (?, 1, ?, ?, 'running', 1, ?)"
+      )
+      .run(9, "纯淘汰赛", "single_elim", ISO);
+    const knockoutStage = sqlite.prepare(
+      "INSERT INTO stage (id, tournament_id, kind, sort_order, name) VALUES (?, 9, ?, ?, ?)"
+    );
+    knockoutStage.run(90, "elim", 1, "半决赛");
+    knockoutStage.run(91, "qualifier", 2, "资格赛");
+    sqlite
+      .prepare("INSERT INTO entry (id, tournament_id, team_id, seed, group_id) VALUES (?, 9, ?, ?, NULL)")
+      .run(700, 10, 1);
+    const knockoutSnapshot = sqlite.prepare(
+      `INSERT INTO standing_rank_snapshot
+         (tournament_id, stage_id, group_key, stage_round, entry_id, team_id,
+          rank, played, won, drawn, lost, goals_for, goals_against, pts, points_deducted)
+       VALUES (?, ?, 0, 1, 700, 10, 1, 0, 0, 0, 0, 0, 0, 0, 0)`
+    );
+    knockoutSnapshot.run(9, 90);
+    knockoutSnapshot.run(9, 91);
+    const allKnockoutStmts = await buildStandingsForStagesStmts(db, 9, []);
+    expect(allKnockoutStmts).toHaveLength(1);
+    await db.batch(allKnockoutStmts);
+    expect(snapshotCount(sqlite, 90)).toBe(0);
+    expect(snapshotCount(sqlite, 91)).toBe(0);
+  });
+
+  it("阶段级快照清理按唯一索引前导列带 tournament_id 谓词", async () => {
+    const { sqlite, db } = makeDb(2);
+    addMatch(sqlite, 80, finished(1, 600, 601, 1, 0));
+    const deleteSqls: string[] = [];
+    const trackedDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            if (/DELETE\s+FROM\s+standing_rank_snapshot/i.test(sql)) deleteSqls.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const stageDelete = /WHERE\s+tournament_id\s*=\s*\?\s+AND\s+stage_id\s*=\s*\?/i;
+
+    await trackedDb.batch(await buildStandingsForOneStageStmts(trackedDb, 80));
+    expect(deleteSqls).toHaveLength(1);
+    expect(deleteSqls[0]).toMatch(stageDelete);
+
+    sqlite.prepare("UPDATE stage SET kind = 'elim' WHERE id = 80").run();
+    deleteSqls.length = 0;
+    await trackedDb.batch(await buildStandingsForOneStageStmts(trackedDb, 80));
+    expect(deleteSqls).toHaveLength(1);
+    expect(deleteSqls[0]).toMatch(stageDelete);
   });
 
   it("buildStandingsForStagesStmts 级联重算同时写快照，且与单阶段结果一致", async () => {
@@ -361,5 +418,139 @@ describe("积分榜重算：同批写入与清理排名快照", () => {
     expect(all.filter((r) => r.stage_round === 2)).toHaveLength(12);
     // 每句 6 行 × 15 列 = 90 参数 ≤ 100，24 行需要 4 条 INSERT
     expect(insertSqls).toHaveLength(4);
+  });
+
+  it("最后完整轮次快照与 standing 一致：record 带入 + 扣分 + 小组分桶", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    applyMigrations(sqlite);
+    sqlite
+      .prepare(
+        "INSERT INTO user (id, name, email, password_hash, role, locked, must_change_pw) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      )
+      .run(1, "超管", "", "x", "superadmin", 0, 0);
+    for (let i = 0; i < 4; i++) {
+      sqlite
+        .prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (?, 1, ?, ?)")
+        .run(10 + i, `队${10 + i}`, ISO);
+    }
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (?, 1, ?, ?, 'running', 1, ?)"
+      )
+      .run(20, "带入杯", "group_knockout", ISO);
+    const stageStmt = sqlite.prepare(
+      "INSERT INTO stage (id, tournament_id, kind, sort_order, name, config_json) VALUES (?, 20, ?, ?, ?, ?)"
+    );
+    stageStmt.run(70, "round_robin", 1, "预赛", "{}");
+    stageStmt.run(
+      71,
+      "round_robin",
+      2,
+      "复赛",
+      JSON.stringify({ carry: { mode: "record", multiplier: 0.5 } })
+    );
+    stageStmt.run(72, "group", 3, "小组赛", "{}");
+    const groupStmt = sqlite.prepare('INSERT INTO "group" (id, stage_id, name, sort_order) VALUES (?, 72, ?, ?)');
+    groupStmt.run(900, "A 组", 1);
+    groupStmt.run(901, "B 组", 2);
+    const entryStmt = sqlite.prepare(
+      "INSERT INTO entry (id, tournament_id, team_id, seed, group_id) VALUES (?, 20, ?, ?, ?)"
+    );
+    [600, 601, 602, 603].forEach((entryId, i) => {
+      entryStmt.run(entryId, 10 + i, i + 1, i < 2 ? 900 : 901);
+    });
+
+    // 预赛（阶段 70）：600 2-0 601；602 3-0 603 → 带入基数 600/602 各 3 分，×0.5 四舍五入为 2 分
+    addMatch(sqlite, 70, finished(1, 600, 601, 2, 0));
+    addMatch(sqlite, 70, finished(1, 602, 603, 3, 0));
+    // 复赛（阶段 71）：2 轮完整；record 带入（×0.5）+ 阶段级扣 600 1 分
+    addMatch(sqlite, 71, finished(1, 601, 603, 2, 1));
+    addMatch(sqlite, 71, finished(1, 600, 602, 1, 1));
+    addMatch(sqlite, 71, finished(2, 602, 601, 1, 0));
+    addMatch(sqlite, 71, finished(2, 600, 603, 2, 0));
+    sqlite
+      .prepare("INSERT INTO points_deduction (entry_id, stage_id, points) VALUES (?, ?, ?)")
+      .run(600, 71, 1);
+    // 小组赛（阶段 72）：A/B 组各一场完赛，名次按组重置、group_key 取组 id
+    addMatch(sqlite, 72, finished(1, 600, 601, 1, 0));
+    addMatch(sqlite, 72, finished(1, 603, 602, 1, 0));
+
+    const db = createTestD1(sqlite);
+    await db.batch(await buildStandingsForStagesStmts(db, 20, [null]));
+
+    type BoardShape = {
+      entryId: number;
+      teamId: number;
+      groupKey: number;
+      rank: number;
+      played: number;
+      won: number;
+      drawn: number;
+      lost: number;
+      goalsFor: number;
+      goalsAgainst: number;
+      pts: number;
+      pointsDeducted: number;
+    };
+    const compareLastRound = async (stageId: number, kind: "group" | "round_robin") => {
+      const lastRound = sqlGet<{ r: number }>(
+        sqlite,
+        "SELECT MAX(stage_round) AS r FROM standing_rank_snapshot WHERE stage_id = ?",
+        stageId
+      )!.r;
+      const snaps: BoardShape[] = snapshotRows(sqlite, stageId)
+        .filter((r) => r.stage_round === lastRound)
+        .map((r) => ({
+          entryId: r.entry_id,
+          teamId: r.team_id,
+          groupKey: r.group_key,
+          rank: r.rank,
+          played: r.played,
+          won: r.won,
+          drawn: r.drawn,
+          lost: r.lost,
+          goalsFor: r.goals_for,
+          goalsAgainst: r.goals_against,
+          pts: r.pts,
+          pointsDeducted: r.points_deducted,
+        }));
+      const board: BoardShape[] = (await readStandings(db, stageId)).map((r) => ({
+        entryId: r.entryId,
+        teamId: r.teamId,
+        groupKey: kind === "group" ? (r.groupId ?? 0) : 0,
+        rank: r.rank,
+        played: r.played,
+        won: r.won,
+        drawn: r.drawn,
+        lost: r.lost,
+        goalsFor: r.goalsFor,
+        goalsAgainst: r.goalsAgainst,
+        pts: r.pts,
+        pointsDeducted: r.pointsDeducted,
+      }));
+      const order = (a: BoardShape, b: BoardShape) =>
+        a.groupKey - b.groupKey || a.rank - b.rank || a.entryId - b.entryId;
+      return { lastRound, snaps: snaps.sort(order), board: board.sort(order) };
+    };
+
+    const rr = await compareLastRound(71, "round_robin");
+    expect(rr.lastRound).toBe(2);
+    expect(rr.snaps).toEqual([
+      { entryId: 602, teamId: 12, groupKey: 0, rank: 1, played: 3, won: 2, drawn: 1, lost: 0, goalsFor: 5, goalsAgainst: 1, pts: 6, pointsDeducted: 0 },
+      { entryId: 600, teamId: 10, groupKey: 0, rank: 2, played: 3, won: 2, drawn: 1, lost: 0, goalsFor: 5, goalsAgainst: 1, pts: 5, pointsDeducted: 1 },
+      { entryId: 601, teamId: 11, groupKey: 0, rank: 3, played: 3, won: 1, drawn: 0, lost: 2, goalsFor: 2, goalsAgainst: 4, pts: 3, pointsDeducted: 0 },
+      { entryId: 603, teamId: 13, groupKey: 0, rank: 4, played: 3, won: 0, drawn: 0, lost: 3, goalsFor: 1, goalsAgainst: 7, pts: 0, pointsDeducted: 0 },
+    ]);
+    expect(rr.board).toEqual(rr.snaps);
+
+    const grp = await compareLastRound(72, "group");
+    expect(grp.lastRound).toBe(1);
+    expect(grp.snaps).toEqual([
+      { entryId: 600, teamId: 10, groupKey: 900, rank: 1, played: 1, won: 1, drawn: 0, lost: 0, goalsFor: 1, goalsAgainst: 0, pts: 3, pointsDeducted: 0 },
+      { entryId: 601, teamId: 11, groupKey: 900, rank: 2, played: 1, won: 0, drawn: 0, lost: 1, goalsFor: 0, goalsAgainst: 1, pts: 0, pointsDeducted: 0 },
+      { entryId: 603, teamId: 13, groupKey: 901, rank: 1, played: 1, won: 1, drawn: 0, lost: 0, goalsFor: 1, goalsAgainst: 0, pts: 3, pointsDeducted: 0 },
+      { entryId: 602, teamId: 12, groupKey: 901, rank: 2, played: 1, won: 0, drawn: 0, lost: 1, goalsFor: 0, goalsAgainst: 1, pts: 0, pointsDeducted: 0 },
+    ]);
+    expect(grp.board).toEqual(grp.snaps);
   });
 });

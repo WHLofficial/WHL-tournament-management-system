@@ -327,7 +327,18 @@ export function buildRankSnapshotRows(input: {
 }): RankSnapshotRow[] {
   const { stageId, kind, entries, matches, carry, deducts, chain } = input;
   if (entries.length === 0) return [];
-  const realMatches = matches.filter(isRealMatch);
+  const entryIds = entries.map((e) => e.id);
+  const entryIdSet = new Set(entryIds);
+  // 只认参赛集内的真实场次：参赛集外（如 source 收敛后残留）的场次不影响本榜轮次完整性，
+  // 与 scoreStandingMatches 忽略集外场次的口径一致。
+  const realMatches = matches.filter(
+    (m) =>
+      isRealMatch(m) &&
+      m.home_entry_id != null &&
+      m.away_entry_id != null &&
+      entryIdSet.has(m.home_entry_id) &&
+      entryIdSet.has(m.away_entry_id)
+  );
 
   // 轮次完整性：从最小轮次起逐轮检查，遇到第一轮含未 finished 的真实场次即停止
   const rounds = [...new Set(realMatches.map((m) => m.round))].sort((a, b) => a - b);
@@ -338,7 +349,6 @@ export function buildRankSnapshotRows(input: {
   }
   if (completeRounds.length === 0) return [];
 
-  const entryIds = entries.map((e) => e.id);
   const out: RankSnapshotRow[] = [];
 
   for (const r of completeRounds) {
@@ -567,7 +577,11 @@ async function computeStageStandings(
     deducts,
     chain: await getTiebreakers(db, stage.tournament_id),
   });
-  stmts.push(db.prepare("DELETE FROM standing_rank_snapshot WHERE stage_id = ?").bind(stageId));
+  stmts.push(
+    db
+      .prepare("DELETE FROM standing_rank_snapshot WHERE tournament_id = ? AND stage_id = ?")
+      .bind(stage.tournament_id, stageId)
+  );
   const SNAPSHOT_INSERT_CHUNK = 6;
   for (let i = 0; i < snapshotRows.length; i += SNAPSHOT_INSERT_CHUNK) {
     const chunk = snapshotRows.slice(i, i + SNAPSHOT_INSERT_CHUNK);
@@ -678,7 +692,7 @@ export async function buildStandingsForOneStageStmts(
 ): Promise<D1PreparedStatement[]> {
   const stage = await db
     .prepare(
-      `SELECT s.kind,
+      `SELECT s.kind, s.tournament_id,
               (SELECT COUNT(*) FROM standing x WHERE x.stage_id = s.id) AS has_rows,
               CASE s.kind
                 WHEN 'group' THEN (SELECT COUNT(*) FROM entry e
@@ -690,10 +704,14 @@ export async function buildStandingsForOneStageStmts(
        FROM stage s WHERE s.id = ?`
     )
     .bind(stageId)
-    .first<{ kind: StageKind; has_rows: number; entry_count: number }>();
+    .first<{ kind: StageKind; tournament_id: number; has_rows: number; entry_count: number }>();
   if (!stage) return [];
   if (isKnockoutKind(stage.kind)) {
-    return [db.prepare("DELETE FROM standing_rank_snapshot WHERE stage_id = ?").bind(stageId)];
+    return [
+      db
+        .prepare("DELETE FROM standing_rank_snapshot WHERE tournament_id = ? AND stage_id = ?")
+        .bind(stage.tournament_id, stageId),
+    ];
   }
   if (stage.has_rows === 0 && stage.entry_count === 0) return [];
   const done = await computeStageStandings(db, stageId);

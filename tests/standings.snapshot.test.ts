@@ -233,6 +233,49 @@ describe("排名快照：migration 与轮次前缀", () => {
     expect(rows).toHaveLength(12);
     expect(rows.every((r) => r.stageRound <= 3)).toBe(true);
   });
+
+  it("参赛集外场次不参与轮次完整性判断（不会阻塞快照，与 standing 计分口径一致）", () => {
+    const entries = [entry(600, 10, 1), entry(601, 11, 2), entry(602, 12, 3)];
+    const matches: SnapshotMatchRow[] = [
+      played(1, 600, 601, 2, 0),
+      played(1, 601, 602, 1, 0),
+      // 双方都不在参赛集：即使 pending 也不阻塞第 1 轮
+      match(1, 700, 701, { status: "pending" }),
+      played(2, 600, 602, 0, 1),
+      // 只有一方在参赛集：同样不计入真实场次完整性
+      match(2, 600, 700, { status: "pending" }),
+      match(3, 700, 701, { status: "pending" }),
+    ];
+    const rows = buildRankSnapshotRows({
+      stageId: 80,
+      kind: "round_robin",
+      entries,
+      matches,
+      carry: null,
+      deducts: new Map(),
+      chain: ["gd", "gf", "h2h"],
+    });
+    expect(rows).toHaveLength(6);
+    expect([...new Set(rows.map((r) => r.stageRound))].sort((a, b) => a - b)).toEqual([1, 2]);
+    expect(
+      rows
+        .filter((r) => r.stageRound === 1)
+        .map((r) => [r.entryId, r.rank])
+    ).toEqual([
+      [600, 1],
+      [601, 2],
+      [602, 3],
+    ]);
+    expect(
+      rows
+        .filter((r) => r.stageRound === 2)
+        .map((r) => [r.entryId, r.rank])
+    ).toEqual([
+      [600, 1],
+      [602, 2],
+      [601, 3],
+    ]);
+  });
 });
 
 describe("排名快照：计分、带入、扣分、同分链与分组", () => {
