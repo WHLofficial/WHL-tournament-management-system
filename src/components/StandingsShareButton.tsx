@@ -133,7 +133,7 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
     bumpRedraw();
   };
 
-  const handleCreatePreset = () => {
+  const commitNewPreset = (message: string) => {
     const result = savePersonalPreset(browserStorage(), {
       name: nameDraft,
       columns: selectedColumns,
@@ -145,10 +145,12 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
     setPresets(result.presets);
     setActivePersonalId(result.preset.id);
     setNameDraft(result.preset.name);
-    setFeedback("已保存预设");
+    setFeedback(message);
     setConfirmDelete(false);
     bumpRedraw();
   };
+
+  const handleCreatePreset = () => commitNewPreset("已保存预设");
 
   const handleUpdatePreset = () => {
     if (!activePersonalId) return;
@@ -168,22 +170,7 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
     bumpRedraw();
   };
 
-  const handleSaveAsNew = () => {
-    const result = savePersonalPreset(browserStorage(), {
-      name: nameDraft,
-      columns: selectedColumns,
-    });
-    if (!result.ok) {
-      setFeedback(result.error);
-      return;
-    }
-    setPresets(result.presets);
-    setActivePersonalId(result.preset.id);
-    setNameDraft(result.preset.name);
-    setFeedback("已另存为新预设");
-    setConfirmDelete(false);
-    bumpRedraw();
-  };
+  const handleSaveAsNew = () => commitNewPreset("已另存为新预设");
 
   const handleStartNew = () => {
     setActivePersonalId(null);
