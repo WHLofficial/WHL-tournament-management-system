@@ -947,8 +947,6 @@ button.btn.ghost:hover:not(:disabled) {
 }
 @media (prefers-reduced-motion: reduce) {
   .m-badge.ms-live::before { animation: none; }
-  .injury-skeleton span { animation: none; }
-  .injury-drawer { animation: none; }
 }
 .m-badge.ms-finished { background: #eef1ee; color: var(--muted); }
 .m-badge.ms-advanced { background: #ecfdf3; border-color: #86efac; color: #166534; }
@@ -8038,6 +8036,12 @@ button.injury-kpi-action:hover {
 @keyframes injury-slide-in {
   from { transform: translateX(24px); opacity: 0; }
   to { transform: translateX(0); opacity: 1; }
+}
+
+/* 同权重覆盖须排在基础动画之后（源码顺序优先于媒体查询位置） */
+@media (prefers-reduced-motion: reduce) {
+  .injury-skeleton span { animation: none; }
+  .injury-drawer { animation: none; }
 }
 
 .injury-drawer-head {

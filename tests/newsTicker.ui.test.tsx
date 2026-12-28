@@ -65,5 +65,12 @@ describe("首页快讯跑马灯", () => {
     expect(portal).toMatch(/\.whl-ticker-inner \[aria-hidden="true"\]\s*\{[^}]*display:\s*none/);
     expect(css).toMatch(/\.injury-skeleton span\s*\{[^}]*animation:\s*none/);
     expect(css).toMatch(/\.injury-drawer\s*\{[^}]*animation:\s*none/);
+    // 同权重覆盖必须声明在基础动画之后，否则被源码顺序反超
+    expect(css.indexOf(".injury-skeleton span { animation: none; }")).toBeGreaterThan(
+      css.indexOf("animation: injury-pulse"),
+    );
+    expect(css.indexOf(".injury-drawer { animation: none; }")).toBeGreaterThan(
+      css.indexOf("animation: injury-slide-in"),
+    );
   });
 });
