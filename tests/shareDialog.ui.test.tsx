@@ -11,12 +11,13 @@ import { ShareDialog } from "../src/components/ShareDialog";
 let dataUrlSeq = 0;
 
 beforeAll(() => {
-  // 分享弹窗会把 canvas 转 dataURL（jsdom 未实现）与探测 canShare；stub 掉避免噪音
+  // 分享弹窗会把 canvas 转 dataURL（jsdom 未实现）与探测 canShare；stub 掉避免噪音。
+  // toBlob 输出携带 canvas.dataset.draw：测试借此确认保存/导出实际使用的是哪张快照画布。
   HTMLCanvasElement.prototype.toDataURL = vi.fn(
     () => `data:image/png;base64,${++dataUrlSeq}`,
   );
   HTMLCanvasElement.prototype.toBlob = function (cb) {
-    cb(new Blob(["x"], { type: "image/png" }));
+    cb(new Blob([this.dataset.draw ?? "x"], { type: "image/png" }));
   };
 });
 
@@ -62,8 +63,62 @@ function deferred<T = void>() {
   return { promise, resolve, reject };
 }
 
+const restorers: Array<() => void> = [];
+
+/** 拦截下载链路（URL.createObjectURL + <a>.click），返回实际导出的 blob 与文件名 */
+function stubDownload() {
+  const blobs: Blob[] = [];
+  const downloads: string[] = [];
+  const origCreate = URL.createObjectURL;
+  const origRevoke = URL.revokeObjectURL;
+  Object.defineProperty(URL, "createObjectURL", {
+    configurable: true,
+    writable: true,
+    value: vi.fn((blob: Blob) => {
+      blobs.push(blob);
+      return "blob:mock";
+    }),
+  });
+  Object.defineProperty(URL, "revokeObjectURL", {
+    configurable: true,
+    writable: true,
+    value: vi.fn(),
+  });
+  const clickSpy = vi
+    .spyOn(HTMLAnchorElement.prototype, "click")
+    .mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.download);
+    });
+  return {
+    blobs,
+    downloads,
+    restore() {
+      clickSpy.mockRestore();
+      if (origCreate) {
+        Object.defineProperty(URL, "createObjectURL", {
+          configurable: true,
+          writable: true,
+          value: origCreate,
+        });
+      } else {
+        delete (URL as { createObjectURL?: unknown }).createObjectURL;
+      }
+      if (origRevoke) {
+        Object.defineProperty(URL, "revokeObjectURL", {
+          configurable: true,
+          writable: true,
+          value: origRevoke,
+        });
+      } else {
+        delete (URL as { revokeObjectURL?: unknown }).revokeObjectURL;
+      }
+    },
+  };
+}
+
 afterEach(() => {
   unmountCurrent();
+  for (const restore of restorers.splice(0).reverse()) restore();
 });
 
 const baseProps = {
@@ -104,9 +159,27 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     const draw = vi.fn(() => {});
     let ctrlClicks = 0;
     const writeText = vi.fn(async () => {});
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
       configurable: true,
+    });
+    restorers.push(() => {
+      if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+      else delete (navigator as { clipboard?: unknown }).clipboard;
+    });
+    const copyTimers: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    const timerSpy = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((fn: () => void, ms?: number, ...args: unknown[]) => {
+        const id = realSetTimeout.call(globalThis, fn, ms, ...args);
+        if (ms === 2000) copyTimers.push(id);
+        return id;
+      }) as typeof setTimeout);
+    restorers.push(() => {
+      for (const id of copyTimers) clearTimeout(id);
+      timerSpy.mockRestore();
     });
 
     mount(
@@ -224,7 +297,9 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await second.promise.catch(() => {});
     });
     await flush();
-    expect(host!.querySelector(".error-msg")?.textContent).toBe("生成分享图失败");
+    const errEl = host!.querySelector(".error-msg");
+    expect(errEl?.textContent).toBe("生成分享图失败");
+    expect(errEl?.getAttribute("role")).toBe("alert");
     expect(host!.querySelector("img.share-canvas")).toBeNull();
 
     // redrawKey 再变且成功：清除错误并显示新图
@@ -288,5 +363,235 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     img = host!.querySelector<HTMLImageElement>("img.share-canvas");
     expect(img!.getAttribute("src")).toBe("data:image/png;base64,2");
     expect(HTMLCanvasElement.prototype.toDataURL).toHaveBeenCalledTimes(2);
+  });
+
+  it("旧请求在最新请求仍挂起时成功或失败：不显示旧图或错误，最新请求完成后正常出图", async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const third = deferred<void>();
+    const draw = vi
+      .fn<() => Promise<void>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(third.promise);
+
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="0" />);
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="1" />);
+    expect(draw).toHaveBeenCalledTimes(2);
+
+    // 旧请求 1 在更新的请求 2 仍挂起时完成：不能提前展示旧图
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+    });
+    await flush();
+    expect(host!.querySelector("img.share-canvas")).toBeNull();
+    expect(host!.querySelector(".error-msg")).toBeNull();
+    expect(HTMLCanvasElement.prototype.toDataURL).not.toHaveBeenCalled();
+
+    // 再发起最新请求 3；请求 2 在 3 仍挂起时失败：不能显示错误
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="2" />);
+    await act(async () => {
+      second.reject(new Error("stale failure"));
+      await second.promise.catch(() => {});
+    });
+    await flush();
+    expect(host!.querySelector("img.share-canvas")).toBeNull();
+    expect(host!.querySelector(".error-msg")).toBeNull();
+
+    // 最新请求 3 成功后才正常出图
+    await act(async () => {
+      third.resolve();
+      await third.promise;
+    });
+    await flush();
+    const img = host!.querySelector<HTMLImageElement>("img.share-canvas");
+    expect(img).not.toBeNull();
+    expect(img!.getAttribute("src")).toBe("data:image/png;base64,1");
+    expect(host!.querySelector(".error-msg")).toBeNull();
+    expect(HTMLCanvasElement.prototype.toDataURL).toHaveBeenCalledTimes(1);
+  });
+
+  it("旧请求晚完成不能污染导出：保存使用最新成功快照", async () => {
+    const outlets = stubDownload();
+    restorers.push(outlets.restore);
+    const gates = [deferred<void>(), deferred<void>()];
+    const canvases: HTMLCanvasElement[] = [];
+    const draw = vi.fn((canvas: HTMLCanvasElement) => {
+      const index = canvases.length + 1;
+      canvases.push(canvas);
+      canvas.dataset.draw = String(index);
+      return gates[index - 1].promise.then(() => {
+        // 模拟真实 draw 在 await 字体/图片之后才落笔：旧请求晚完成会重绘它自己的画布
+        canvas.dataset.draw = String(index);
+      });
+    });
+
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="0" />);
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="1" />);
+    expect(canvases).toHaveLength(2);
+    expect(canvases[0]).not.toBe(canvases[1]);
+
+    // 新请求先完成并发布
+    await act(async () => {
+      gates[1].resolve();
+      await gates[1].promise;
+    });
+    await flush();
+    expect(
+      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+    ).toBe("data:image/png;base64,1");
+
+    // 旧请求后完成（重绘了它自己的旧画布）：不影响预览，也不能影响导出
+    await act(async () => {
+      gates[0].resolve();
+      await gates[0].promise;
+    });
+    await flush();
+    expect(host!.querySelector(".error-msg")).toBeNull();
+
+    const saveBtn = [...host!.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent === "保存图片",
+    )!;
+    await act(async () => {
+      saveBtn.click();
+    });
+    await flush();
+
+    expect(outlets.blobs).toHaveLength(1);
+    expect(await outlets.blobs[0].text()).toBe("2");
+    expect(outlets.downloads).toEqual(["积分榜.png"]);
+  });
+
+  it("重绘进行中点击保存：导出上一张成功快照而不是绘制中的新画布", async () => {
+    const outlets = stubDownload();
+    restorers.push(outlets.restore);
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const canvases: HTMLCanvasElement[] = [];
+    const draw = vi.fn((canvas: HTMLCanvasElement) => {
+      const index = canvases.length + 1;
+      canvases.push(canvas);
+      canvas.dataset.draw = String(index);
+      return index === 1 ? first.promise : second.promise;
+    });
+
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="0" />);
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+    });
+    await flush();
+    expect(
+      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+    ).toBe("data:image/png;base64,1");
+
+    // 开始重绘但尚未完成：新画布已标记为 2，预览仍是 1
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="1" />);
+    await flush();
+    expect(
+      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+    ).toBe("data:image/png;base64,1");
+
+    const saveBtn = [...host!.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent === "保存图片",
+    )!;
+    await act(async () => {
+      saveBtn.click();
+    });
+    await flush();
+
+    expect(outlets.blobs).toHaveLength(1);
+    expect(await outlets.blobs[0].text()).toBe("1");
+    expect(outlets.downloads).toEqual(["积分榜.png"]);
+
+    // 之后再完成重绘，预览才切到新快照
+    await act(async () => {
+      second.resolve();
+      await second.promise;
+    });
+    await flush();
+    expect(
+      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+    ).toBe("data:image/png;base64,2");
+  });
+
+  it("toDataURL 抛错时显示生成失败且不崩溃，后续重绘成功恢复", async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const draw = vi
+      .fn<() => Promise<void>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="0" />);
+    vi.mocked(HTMLCanvasElement.prototype.toDataURL).mockImplementationOnce(() => {
+      throw new Error("tainted canvas");
+    });
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+    });
+    await flush();
+    const errEl = host!.querySelector(".error-msg");
+    expect(errEl?.textContent).toBe("生成分享图失败");
+    expect(errEl?.getAttribute("role")).toBe("alert");
+    expect(host!.querySelector("img.share-canvas")).toBeNull();
+
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="1" />);
+    await act(async () => {
+      second.resolve();
+      await second.promise;
+    });
+    await flush();
+    expect(host!.querySelector(".error-msg")).toBeNull();
+    expect(
+      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+    ).toBe("data:image/png;base64,1");
+  });
+
+  it("关闭或卸载时在途绘制失效：完成后不产生错误，重新打开正常绘制", async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const draw = vi
+      .fn<() => Promise<void> | void>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="0" />);
+    expect(draw).toHaveBeenCalledTimes(1);
+
+    // 关窗后在途绘制才完成：不产生错误或残留状态
+    mount(<ShareDialog open={false} {...baseProps} draw={draw} redrawKey="0" />);
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+    });
+    await flush();
+    expect(host!.querySelector(".share-dialog")).toBeNull();
+
+    // 重新打开：重新绘制并正常出图
+    mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="1" />);
+    expect(draw).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      second.resolve();
+      await second.promise;
+    });
+    await flush();
+    expect(
+      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+    ).toBe("data:image/png;base64,1");
+
+    // 卸载时在途绘制同样失效
+    const pending = deferred<void>();
+    const draw2 = vi.fn<() => Promise<void> | void>().mockReturnValueOnce(pending.promise);
+    mount(<ShareDialog open {...baseProps} draw={draw2} redrawKey="0" />);
+    unmountCurrent();
+    await act(async () => {
+      pending.resolve();
+      await pending.promise;
+    });
+    await flush();
+    expect(document.querySelector(".share-dialog")).toBeNull();
   });
 });

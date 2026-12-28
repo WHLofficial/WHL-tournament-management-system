@@ -3,7 +3,7 @@ import { downloadCanvas } from "../lib/share";
 
 // 分享预览弹窗：绘制分享卡 + 保存/转发 + 复制链接
 // 微信内置浏览器不支持 <a download>，预览必须用 <img>（长按可保存/转发/识别二维码）；
-// canvas 保留为隐藏的绘制源，转换成 dataURL 后展示 img
+// 每次绘制使用独立的离屏 canvas 生成快照，只有最新成功快照会更新预览、转发探测与保存导出的来源
 export function ShareDialog({
   open,
   onClose,
@@ -21,11 +21,11 @@ export function ShareDialog({
   controls?: ReactNode;
   redrawKey?: string;
 }) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // 绘制请求序号：redrawKey 变化/关窗时让在途请求失效，防止旧结果覆盖最新结果
+  const drawSeq = useRef(0);
+  const snapshotRef = useRef<HTMLCanvasElement | null>(null);
   const drawRef = useRef(draw);
   drawRef.current = draw;
-  // 绘制请求序号：redrawKey 变化/关窗时让在途请求失效，防止旧图覆盖新图
-  const drawSeq = useRef(0);
   const [imgSrc, setImgSrc] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyFallback, setCopyFallback] = useState(false);
@@ -43,17 +43,19 @@ export function ShareDialog({
     setErr(null);
   }, [open]);
 
-  // 绘制分享卡：依赖 open/redrawKey；旧请求完成时序号不匹配则丢弃，重绘期间保留旧图
+  // 绘制分享卡：依赖 open/redrawKey；每个请求独占一张离屏 canvas，
+  // 旧请求无论何时完成都只影响自己的画布；重绘期间保留上一张成功快照与旧预览
   useEffect(() => {
     if (!open) return;
     const seq = ++drawSeq.current;
-    const c = canvasRef.current;
-    if (!c) return;
-    Promise.resolve(drawRef.current(c))
+    const canvas = document.createElement("canvas");
+    Promise.resolve(drawRef.current(canvas))
       .then(() => {
         if (drawSeq.current !== seq) return;
-        setImgSrc(c.toDataURL("image/png"));
-        setErr("");
+        const src = canvas.toDataURL("image/png");
+        snapshotRef.current = canvas;
+        setImgSrc(src);
+        setErr(null);
       })
       .catch(() => {
         if (drawSeq.current !== seq) return;
@@ -65,18 +67,18 @@ export function ShareDialog({
     };
   }, [open, redrawKey]);
 
-  // 系统分享面板（带图片文件）的可用性探测一次即可
+  // 系统分享面板（带图片文件）的可用性探测：只针对已发布的最新快照
   useEffect(() => {
     if (!open || !imgSrc) return;
+    const snap = snapshotRef.current;
+    if (!snap) return;
     let dead = false;
     void (async () => {
       try {
-        const blob = await new Promise<Blob | null>((res) =>
-          canvasRef.current?.toBlob(res, "image/png"),
-        );
-        if (dead || !blob) return;
-        const file = new File([blob], `${title}.png`, { type: "image/png" });
-        if (!dead) setCanShareFiles(!!navigator.canShare?.({ files: [file] }));
+        const blob = await new Promise<Blob | null>((res) => snap.toBlob(res, "image/png"));
+        if (dead) return;
+        const file = blob ? new File([blob], `${title}.png`, { type: "image/png" }) : null;
+        setCanShareFiles(!!file && !!navigator.canShare?.({ files: [file] }));
       } catch {
         /* 探测失败按不可用处理 */
       }
@@ -109,7 +111,8 @@ export function ShareDialog({
   };
 
   const save = async () => {
-    const c = canvasRef.current;
+    // 始终导出最新一张成功发布的快照；重绘进行中导出的仍是旧预览而不是半成品
+    const c = snapshotRef.current;
     if (!c) return;
     try {
       const blob = await new Promise<Blob | null>((res) => c.toBlob(res, "image/png"));
@@ -139,9 +142,12 @@ export function ShareDialog({
             ✕
           </button>
         </div>
-        <canvas ref={canvasRef} className="share-canvas" hidden={!!imgSrc} />
         {imgSrc && <img className="share-canvas" src={imgSrc} alt={title} />}
-        {err && <p className="error-msg">{err}</p>}
+        {err && (
+          <p className="error-msg" role="alert">
+            {err}
+          </p>
+        )}
         {isWeChat && <p className="hint share-wx-hint">长按上方图片即可保存或转发给朋友</p>}
         {copyFallback && (
           <input
