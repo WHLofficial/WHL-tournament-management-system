@@ -14,7 +14,7 @@ import { BYE_NOTE } from "../../shared/matchNotes";
 // 两个构建器都只读 + 返回 D1PreparedStatement[]，由调用方与报分写入合并进
 // 同一个 db.batch 原子提交（D1 batch = 隐式事务）。
 
-type FinishedMatchRow = {
+export type FinishedMatchRow = {
   home_entry_id: number | null;
   away_entry_id: number | null;
   score_home: number | null;
@@ -101,7 +101,7 @@ type CarrySourceRow = {
 
 // 一个阶段算完后的每队「带入基数 + 战绩」：raw 就是榜上那个实际积分（净值，扣分已经在里面）——
 // 下游按它折算，所以罚分会顺着带入链传导到后面的阶段。
-type StageTotals = {
+export type StageTotals = {
   raw: number;
   played: number;
   won: number;
@@ -111,7 +111,7 @@ type StageTotals = {
   ga: number;
 };
 
-type CarriedEntry = {
+export type CarriedEntry = {
   pts: number;
   // record 模式叠加的战绩列（点球计次不叠：它只在同分/计分语义内部用，叠了会让口径含糊）
   played: number;
@@ -148,24 +148,16 @@ async function readStageTotals(db: D1Database, stageId: number): Promise<Map<num
 }
 
 // 按倍数折算带入分（倍数浮点，1 = 源分照搬；四舍五入到整数分）
-function applyCarry(
-  totals: Map<number, StageTotals>,
-  multiplier: number
-): Map<number, CarriedEntry> {
-  return new Map(
-    [...totals.entries()].map(([entryId, t]) => [
-      entryId,
-      {
-        pts: Math.round(t.raw * multiplier),
-        played: t.played,
-        won: t.won,
-        drawn: t.drawn,
-        lost: t.lost,
-        gf: t.gf,
-        ga: t.ga,
-      },
-    ])
-  );
+export function applyCarryTotals(src: StageTotals, multiplier: number): CarriedEntry {
+  return {
+    pts: Math.round(src.raw * multiplier),
+    played: src.played,
+    won: src.won,
+    drawn: src.drawn,
+    lost: src.lost,
+    gf: src.gf,
+    ga: src.ga,
+  };
 }
 
 // 本阶段命中的扣分合计：阶段级（stage_id = 本阶段）+ 全赛事（stage_id IS NULL）。
@@ -184,6 +176,238 @@ async function readStageDeducts(db: D1Database, stageId: number): Promise<Map<nu
 }
 
 const ZERO_RECORD = { played: 0, won: 0, drawn: 0, lost: 0, gf: 0, ga: 0 };
+
+// ---------- 纯计分：从已结束场次算每队战绩 ----------
+// 胜 3 平 1 负 0；平分且录了点球 → 点胜 2 分 / 点负 1 分（penWon/penLost 计次）；
+// 双弃权双方各记一负、0 分、不计进失球。只统计 entryIds 里出现的两队都在场的场次。
+export type StandingScoring = {
+  played: number;
+  won: number;
+  drawn: number;
+  lost: number;
+  gf: number;
+  ga: number;
+  pts: number;
+  penWon: number;
+  penLost: number;
+};
+
+export function scoreStandingMatches(
+  entryIds: Iterable<number>,
+  matches: FinishedMatchRow[]
+): Map<number, StandingScoring> {
+  const rows = new Map<number, StandingScoring>();
+  for (const id of entryIds) {
+    rows.set(id, {
+      played: 0,
+      won: 0,
+      drawn: 0,
+      lost: 0,
+      gf: 0,
+      ga: 0,
+      pts: 0,
+      penWon: 0,
+      penLost: 0,
+    });
+  }
+  for (const m of matches) {
+    if (m.home_entry_id == null || m.away_entry_id == null) continue;
+    const home = rows.get(m.home_entry_id);
+    const away = rows.get(m.away_entry_id);
+    if (!home || !away) continue;
+    const sh = m.score_home ?? 0;
+    const sa = m.score_away ?? 0;
+    home.played++;
+    away.played++;
+    // 双弃权：双方各记一场负、0 分，进失球不计（不给第三方刷净胜球空间）
+    if (m.walkover_side === "both") {
+      home.lost++;
+      away.lost++;
+      continue;
+    }
+    home.gf += sh;
+    home.ga += sa;
+    away.gf += sa;
+    away.ga += sh;
+    if (sh > sa) {
+      home.won++;
+      home.pts += 3;
+      away.lost++;
+    } else if (sh < sa) {
+      away.won++;
+      away.pts += 3;
+      home.lost++;
+    } else if (m.pen_home != null && m.pen_away != null && m.pen_home !== m.pen_away) {
+      // 平分点球决胜：仍是平局（胜平负记平），点胜 2 分、点负 1 分
+      home.drawn++;
+      away.drawn++;
+      if (m.pen_home > m.pen_away) {
+        home.penWon++;
+        home.pts += 2;
+        away.penLost++;
+        away.pts += 1;
+      } else {
+        away.penWon++;
+        away.pts += 2;
+        home.penLost++;
+        home.pts += 1;
+      }
+    } else {
+      home.drawn++;
+      home.pts += 1;
+      away.drawn++;
+      away.pts += 1;
+    }
+  }
+  return rows;
+}
+
+// ---------- 逐轮排名快照：纯计算 ----------
+// 只取从最小轮次起连续完整的轮次前缀：某轮含未 finished 的真实场次就停在那之前；
+// 轮空场（BYE_NOTE 或无对手）不算真实场次，不阻塞轮次，只有轮空场的轮次也不生成。
+// 每轮按截至该轮的全部已结束真实场次重算战绩与排名（含带入/扣分/同分链/分组），写入快照行。
+export type SnapshotEntryRow = {
+  id: number;
+  team_id: number;
+  group_id: number | null;
+  seed: number;
+};
+
+export type SnapshotMatchRow = {
+  round: number;
+  status: string;
+  note: string | null;
+  home_entry_id: number | null;
+  away_entry_id: number | null;
+  score_home: number | null;
+  score_away: number | null;
+  pen_home: number | null;
+  pen_away: number | null;
+  walkover_side: string | null;
+};
+
+export type RankSnapshotRow = {
+  stageId: number;
+  groupKey: number;
+  stageRound: number;
+  entryId: number;
+  teamId: number;
+  rank: number;
+  played: number;
+  won: number;
+  drawn: number;
+  lost: number;
+  goalsFor: number;
+  goalsAgainst: number;
+  pts: number;
+  pointsDeducted: number;
+};
+
+const isRealMatch = (m: SnapshotMatchRow): boolean =>
+  (m.note ?? "") !== BYE_NOTE && m.home_entry_id != null && m.away_entry_id != null;
+
+const toFinishedMatchRow = (m: SnapshotMatchRow): FinishedMatchRow => ({
+  home_entry_id: m.home_entry_id,
+  away_entry_id: m.away_entry_id,
+  score_home: m.score_home,
+  score_away: m.score_away,
+  pen_home: m.pen_home,
+  pen_away: m.pen_away,
+  walkover_side: m.walkover_side,
+});
+
+export function buildRankSnapshotRows(input: {
+  stageId: number;
+  kind: "group" | "round_robin";
+  entries: SnapshotEntryRow[];
+  matches: SnapshotMatchRow[];
+  carry: { mode: CarryMode; carriedByEntry: Map<number, CarriedEntry> } | null;
+  deducts: Map<number, number>;
+  chain: TiebreakerKey[];
+}): RankSnapshotRow[] {
+  const { stageId, kind, entries, matches, carry, deducts, chain } = input;
+  if (entries.length === 0) return [];
+  const realMatches = matches.filter(isRealMatch);
+
+  // 轮次完整性：从最小轮次起逐轮检查，遇到第一轮含未 finished 的真实场次即停止
+  const rounds = [...new Set(realMatches.map((m) => m.round))].sort((a, b) => a - b);
+  const completeRounds: number[] = [];
+  for (const r of rounds) {
+    if (realMatches.some((m) => m.round === r && m.status !== "finished")) break;
+    completeRounds.push(r);
+  }
+  if (completeRounds.length === 0) return [];
+
+  const entryIds = entries.map((e) => e.id);
+  const out: RankSnapshotRow[] = [];
+
+  for (const r of completeRounds) {
+    const upTo = realMatches.filter((m) => m.status === "finished" && m.round <= r);
+    const scored = scoreStandingMatches(entryIds, upTo.map(toFinishedMatchRow));
+    const h2hRows = upTo.map(toFinishedMatchRow);
+
+    const standRows: StandRow[] = entries.map((e) => {
+      const s = scored.get(e.id)!;
+      const carried = carry?.carriedByEntry.get(e.id);
+      const carriedPts = carried?.pts ?? 0;
+      const rec = carry?.mode === "record" && carried ? carried : ZERO_RECORD;
+      const deducted = deducts.get(e.id) ?? 0;
+      return {
+        entryId: e.id,
+        teamId: e.team_id,
+        teamName: "",
+        teamLogoUrl: null,
+        groupId: e.group_id,
+        seed: e.seed,
+        played: s.played + rec.played,
+        won: s.won + rec.won,
+        drawn: s.drawn + rec.drawn,
+        lost: s.lost + rec.lost,
+        goalsFor: s.gf + rec.gf,
+        goalsAgainst: s.ga + rec.ga,
+        penWon: s.penWon,
+        penLost: s.penLost,
+        pts: s.pts + carriedPts - deducted,
+        pointsDeducted: deducted,
+        carriedPts,
+        rank: 0,
+      };
+    });
+
+    const buckets = new Map<number, StandRow[]>();
+    for (const row of standRows) {
+      const key = kind === "group" ? (row.groupId ?? 0) : 0;
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = [];
+        buckets.set(key, bucket);
+      }
+      bucket.push(row);
+    }
+    for (const [groupKey, bucket] of buckets) {
+      sortStandRows(bucket, chain, h2hRows);
+      for (const row of bucket) {
+        out.push({
+          stageId,
+          groupKey,
+          stageRound: r,
+          entryId: row.entryId,
+          teamId: row.teamId,
+          rank: row.rank,
+          played: row.played,
+          won: row.won,
+          drawn: row.drawn,
+          lost: row.lost,
+          goalsFor: row.goalsFor,
+          goalsAgainst: row.goalsAgainst,
+          pts: row.pts,
+          pointsDeducted: row.pointsDeducted,
+        });
+      }
+    }
+  }
+  return out;
+}
 
 // ---------- 积分：算出某 stage 的 standing 重建语句 ----------
 // 胜 3 平 1 负 0；平分且录了点球 → 点胜 2 分 / 点负 1 分（pen_won/pen_lost 计次）。
@@ -250,12 +474,17 @@ async function computeStageStandings(
   const carry = pickCarrySource(stage.kind, stage.sort_order, stageCfg.carry, allStages.results ?? []);
   // 源阶段的带入基数：同一轮级联重建里，源阶段可能刚被算过但还没提交（语句在 batch 之后才生效），
   // 所以优先用本轮内存里的结果，读库只作为兜底 —— 否则下游会带上改分前的旧值。
-  const carriedByEntry = carry
-    ? applyCarry(
-        computedTotals?.get(carry.fromStageId) ?? (await readStageTotals(db, carry.fromStageId)),
-        carry.multiplier
-      )
-    : new Map<number, CarriedEntry>();
+  let carriedByEntry = new Map<number, CarriedEntry>();
+  if (carry) {
+    const carrySource =
+      computedTotals?.get(carry.fromStageId) ?? (await readStageTotals(db, carry.fromStageId));
+    carriedByEntry = new Map(
+      [...carrySource.entries()].map(([entryId, t]) => [
+        entryId,
+        applyCarryTotals(t, carry.multiplier),
+      ])
+    );
+  }
   const deducts = await readStageDeducts(db, stageId);
 
   const finished = await db
@@ -266,88 +495,18 @@ async function computeStageStandings(
     .bind(stageId)
     .all<FinishedMatchRow>();
 
-  type Row = {
-    group_id: number | null;
-    played: number;
-    won: number;
-    drawn: number;
-    lost: number;
-    pts: number;
-    gf: number;
-    ga: number;
-    pen_won: number;
-    pen_lost: number;
-  };
-  const rows = new Map<number, Row>();
-  for (const e of entryRows.results ?? []) {
-    rows.set(e.id, {
-      group_id: e.group_id,
-      played: 0,
-      won: 0,
-      drawn: 0,
-      lost: 0,
-      pts: 0,
-      gf: 0,
-      ga: 0,
-      pen_won: 0,
-      pen_lost: 0,
-    });
-  }
-
-  for (const m of finished.results ?? []) {
-    if (m.home_entry_id == null || m.away_entry_id == null) continue;
-    const home = rows.get(m.home_entry_id);
-    const away = rows.get(m.away_entry_id);
-    if (!home || !away) continue;
-    const sh = m.score_home ?? 0;
-    const sa = m.score_away ?? 0;
-    home.played++;
-    away.played++;
-    // 双弃权：双方各记一场负、0 分，进失球不计（不给第三方刷净胜球空间）
-    if (m.walkover_side === "both") {
-      home.lost++;
-      away.lost++;
-      continue;
-    }
-    home.gf += sh;
-    home.ga += sa;
-    away.gf += sa;
-    away.ga += sh;
-    if (sh > sa) {
-      home.won++;
-      home.pts += 3;
-      away.lost++;
-    } else if (sh < sa) {
-      away.won++;
-      away.pts += 3;
-      home.lost++;
-    } else if (m.pen_home != null && m.pen_away != null && m.pen_home !== m.pen_away) {
-      // 平分点球决胜：仍是平局（胜平负记平），点胜 2 分、点负 1 分
-      home.drawn++;
-      away.drawn++;
-      if (m.pen_home > m.pen_away) {
-        home.pen_won++;
-        home.pts += 2;
-        away.pen_lost++;
-        away.pts += 1;
-      } else {
-        away.pen_won++;
-        away.pts += 2;
-        home.pen_lost++;
-        home.pts += 1;
-      }
-    } else {
-      home.drawn++;
-      home.pts += 1;
-      away.drawn++;
-      away.pts += 1;
-    }
-  }
+  const entryList = entryRows.results ?? [];
+  const scored = scoreStandingMatches(
+    entryList.map((e) => e.id),
+    finished.results ?? []
+  );
 
   const totals = new Map<number, StageTotals>();
   const stmts: D1PreparedStatement[] = [
     db.prepare("DELETE FROM standing WHERE stage_id = ?").bind(stageId),
-    ...[...rows.entries()].map(([entryId, r]) => {
+    ...entryList.map((e) => {
+      const entryId = e.id;
+      const r = scored.get(entryId)!;
       const carried = carriedByEntry.get(entryId);
       const carriedPts = carried?.pts ?? 0;
       // record 模式：场次列叠加源阶段战绩（总战绩口径）；points 模式只看本阶段
@@ -373,7 +532,7 @@ async function computeStageStandings(
         )
         .bind(
           stageId,
-          r.group_id,
+          e.group_id,
           entryId,
           r.played + rec.played,
           r.won + rec.won,
@@ -382,8 +541,8 @@ async function computeStageStandings(
           pts,
           r.gf + rec.gf,
           r.ga + rec.ga,
-          r.pen_won,
-          r.pen_lost,
+          r.penWon,
+          r.penLost,
           carriedPts,
           deduct,
           // carried_played（v5.8.0 对账用）：played 里来自带入的基数 = 本行叠加的源阶段场次。
