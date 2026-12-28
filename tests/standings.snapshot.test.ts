@@ -331,7 +331,7 @@ describe("排名快照：计分、带入、扣分、同分链与分组", () => {
   });
 
   it("h2h 排名按截至该轮的交锋计算", () => {
-    const entries = [entry(600, 10, 1), entry(601, 11, 2)];
+    const entries = [entry(600, 10, 1), entry(601, 11, 2), entry(602, 12, 3)];
     const build = (matches: SnapshotMatchRow[], chain: ("gd" | "gf" | "h2h")[]) =>
       buildRankSnapshotRows({
         stageId: 80,
@@ -342,57 +342,43 @@ describe("排名快照：计分、带入、扣分、同分链与分组", () => {
         deducts: new Map(),
         chain,
       });
+    const round = (rows: ReturnType<typeof build>, r: number) =>
+      rows.filter((row) => row.stageRound === r).map((row) => [row.entryId, row.rank]);
 
-    const twoRounds = [played(1, 600, 601, 1, 0), played(2, 601, 600, 1, 0)];
-    const rows = build(twoRounds, ["h2h"]);
-    expect(
-      rows
-        .filter((r) => r.stageRound === 1)
-        .map((r) => [r.entryId, r.rank])
-    ).toEqual([
-      [600, 1],
-      [601, 2],
-    ]);
-    // 截至第 2 轮：双方各 3 分、同净胜同进球；h2h 小循环各胜一场（3 分、净胜 0）咬平 → 按 seed，600 在前
-    expect(
-      rows
-        .filter((r) => r.stageRound === 2)
-        .map((r) => [r.entryId, r.rank])
-    ).toEqual([
-      [600, 1],
-      [601, 2],
-    ]);
+    const matches: SnapshotMatchRow[] = [
+      played(1, 601, 600, 1, 0),
+      match(1, 602, null, { note: BYE_NOTE, status: "pending" }),
+      played(2, 600, 602, 1, 0),
+      match(2, 601, null, { note: BYE_NOTE, status: "pending" }),
+      played(3, 600, 601, 1, 0),
+    ];
 
-    // 第 3 轮 601 再胜：第 2 轮快照仍按「截至第 2 轮」的交锋（咬平 → seed），
-    // 不能拿全阶段交锋（601 两胜）提前改写
-    const withRound3 = [...twoRounds, played(3, 601, 600, 1, 0)];
-    const rows3 = build(withRound3, ["h2h"]);
-    expect(
-      rows3
-        .filter((r) => r.stageRound === 2)
-        .map((r) => [r.entryId, r.rank])
-    ).toEqual([
-      [600, 1],
-      [601, 2],
-    ]);
-    expect(
-      rows3
-        .filter((r) => r.stageRound === 3)
-        .map((r) => [r.entryId, r.rank])
-    ).toEqual([
+    const rows = build(matches, ["h2h"]);
+    expect(round(rows, 1)).toEqual([
       [601, 1],
       [600, 2],
+      [602, 3],
+    ]);
+    // 截至第 2 轮 601/600 同积 3 分：h2h 小循环 601 胜 600 → 601 排前。
+    // 若漏掉 h2h（或传空 h2hRows）会按 seed 变 600 在前；
+    // 若误用全阶段交锋（R3 600 1-0 601），h2h 变 1-1 咬平，也会掉回 seed 600 在前。
+    expect(round(rows, 2)).toEqual([
+      [601, 1],
+      [600, 2],
+      [602, 3],
+    ]);
+    expect(round(rows, 3)).toEqual([
+      [600, 1],
+      [601, 2],
+      [602, 3],
     ]);
 
     // chain=[]（["none"] 已归一）时第 2 轮按 seed：600 rank1、601 rank2
-    const noChain = build(twoRounds, []);
-    expect(
-      noChain
-        .filter((r) => r.stageRound === 2)
-        .map((r) => [r.entryId, r.rank])
-    ).toEqual([
+    const noChain = build(matches, []);
+    expect(round(noChain, 2)).toEqual([
       [600, 1],
       [601, 2],
+      [602, 3],
     ]);
   });
 
