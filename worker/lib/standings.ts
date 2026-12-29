@@ -1266,6 +1266,225 @@ export async function readStageRankTrends(
   return map;
 }
 
+// ---------- 跨阶段走势合成（carry 链 → 总名次映射）----------
+// 只有带有效 carry（multiplier>0）且取人来源与 carry 源一致、名次区间可推导的阶段才拼接上游：
+// 目标阶段总名次 = 本阶段组内名次 + 链上各段 (from - 1) 累加的 offset；链根阶段队数作为纵轴域。
+export type TrendStageRow = {
+  id: number;
+  kind: string;
+  name: string | null;
+  sort_order: number;
+  config_json: string | null;
+};
+
+export type TrendStageChainLink = { stageId: number; offset: number };
+
+export type StageTrendLineage = {
+  pointsByEntry: Map<number, StandingTrendPointDTO[]>;
+  rankDomainMax?: number;
+  rankTrendOverall: boolean;
+};
+
+const hasOwnProp = (obj: object, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(obj, key);
+
+/** 纯函数：解析目标阶段的合法 carry 链（root→target）；不满足拼接条件返回 null（保持阶段内走势）。 */
+export function resolveStageTrendChain(
+  stages: TrendStageRow[],
+  targetStageId: number
+): TrendStageChainLink[] | null {
+  const stageById = new Map(stages.map((s) => [s.id, s]));
+
+  const resolveLink = (
+    stageId: number,
+    visiting: Set<number>
+  ): { chain: TrendStageChainLink[]; offset: number } | null => {
+    if (visiting.has(stageId)) return null;
+    const stage = stageById.get(stageId);
+    if (!stage || stage.kind !== "round_robin") return null;
+    const cfg = parseStageConfigJson(stage.config_json);
+    const rawCarry = normalizeCarry(cfg.carry);
+    // 根阶段判定看原始 carry 规范化：无 carry 或 multiplier=0 视为不带入
+    if (!rawCarry || rawCarry.multiplier <= 0) {
+      return { chain: [{ stageId, offset: 0 }], offset: 0 };
+    }
+    const carry = pickCarrySource(stage.kind, stage.sort_order, cfg.carry, stages);
+    // 配置了有效 carry 但源非法（fromStage 不存在/不早于当前/非 round_robin）不能当根，向上传播回退
+    if (!carry) return null;
+    const carryStage = stageById.get(carry.fromStageId);
+    if (
+      !carryStage ||
+      carryStage.kind !== "round_robin" ||
+      carryStage.sort_order >= stage.sort_order
+    ) {
+      return null;
+    }
+
+    const rawSource = cfg.source;
+    let sourceObj: Record<string, unknown> | null = null;
+    if (rawSource != null) {
+      if (typeof rawSource !== "object" || Array.isArray(rawSource)) return null;
+      sourceObj = rawSource as Record<string, unknown>;
+      // 字段存在即不可映射（entries/cross 即使为空数组/空对象也算）
+      if (hasOwnProp(sourceObj, "entries") || hasOwnProp(sourceObj, "cross")) return null;
+    }
+
+    // 有效取人来源 S：显式 fromStage 优先，否则取排序紧邻的前一阶段（与 resolveSourceStage 同口径，含非 round_robin）
+    let sourceStage: TrendStageRow | undefined;
+    const rawFromStage = sourceObj ? sourceObj.fromStage : undefined;
+    if (rawFromStage != null) {
+      const fromStageId = Number(rawFromStage);
+      if (!Number.isFinite(fromStageId)) return null;
+      const cand = stageById.get(fromStageId);
+      if (!cand || cand.sort_order >= stage.sort_order) return null;
+      sourceStage = cand;
+    } else {
+      sourceStage = stages
+        .filter((s) => s.sort_order < stage.sort_order)
+        .sort((a, b) => b.sort_order - a.sort_order || b.id - a.id)[0];
+    }
+    if (!sourceStage || sourceStage.id !== carry.fromStageId) return null;
+
+    // 名次起点 from：有 from/to（两者都需合法）或旧 take（等价 from=1）；无选择字段则继承全部 from=1
+    let from = 1;
+    if (sourceObj && (hasOwnProp(sourceObj, "from") || hasOwnProp(sourceObj, "to"))) {
+      const fromRaw = Number(sourceObj.from);
+      const toRaw = Number(sourceObj.to);
+      if (!Number.isInteger(fromRaw) || !Number.isInteger(toRaw)) return null;
+      if (fromRaw < 1 || toRaw < fromRaw) return null;
+      from = Math.floor(fromRaw);
+    } else if (sourceObj && hasOwnProp(sourceObj, "take")) {
+      const takeRaw = Number(sourceObj.take);
+      if (!Number.isInteger(takeRaw) || takeRaw < 1) return null;
+      from = 1;
+    }
+
+    visiting.add(stageId);
+    const parent = resolveLink(carryStage.id, visiting);
+    visiting.delete(stageId);
+    // 上游存在非法 carry 链/环 → 整条目标链回退，不偷用上游根继续拼
+    if (!parent) return null;
+    const offset = parent.offset + from - 1;
+    return { chain: [...parent.chain, { stageId, offset }], offset };
+  };
+
+  const link = resolveLink(targetStageId, new Set());
+  // 单个 link 是根/无有效 carry 的阶段：公开入口只返回长度 >= 2 的链（否则保持阶段内走势）
+  if (!link || link.chain.length < 2) return null;
+  return link.chain;
+}
+
+export async function readStageTrendWithLineage(
+  db: D1Database,
+  tournamentId: number,
+  stageId: number,
+  opts?: {
+    stages?: TrendStageRow[];
+    trends?: Map<number, Promise<Map<number, StandingTrendPointDTO[]>>>;
+    counts?: Map<number, Promise<number>>;
+  }
+): Promise<StageTrendLineage> {
+  const stages =
+    opts?.stages ??
+    (
+      await db
+        .prepare(
+          `SELECT id, kind, name, sort_order, config_json FROM stage
+           WHERE tournament_id = ? ORDER BY sort_order, id`
+        )
+        .bind(tournamentId)
+        .all<TrendStageRow>()
+    ).results ??
+    [];
+  const trends =
+    opts?.trends ?? new Map<number, Promise<Map<number, StandingTrendPointDTO[]>>>();
+  const counts = opts?.counts ?? new Map<number, Promise<number>>();
+
+  // 存 in-flight Promise：同一请求里多阶段并发/重复读取只查一次
+  const readRaw = (id: number) => {
+    let p = trends.get(id);
+    if (!p) {
+      p = readStageRankTrends(db, tournamentId, id);
+      trends.set(id, p);
+    }
+    return p;
+  };
+  const countStage = (id: number) => {
+    let p = counts.get(id);
+    if (!p) {
+      p = db
+        .prepare("SELECT COUNT(*) AS n FROM standing WHERE stage_id = ?")
+        .bind(id)
+        .first<{ n: number }>()
+        .then((r) => Number(r?.n ?? 0));
+      counts.set(id, p);
+    }
+    return p;
+  };
+  const fallback = (
+    rawTarget: Map<number, StandingTrendPointDTO[]>,
+    ownCount: number
+  ): StageTrendLineage => ({
+    pointsByEntry: rawTarget,
+    rankDomainMax: ownCount > 0 ? ownCount : undefined,
+    rankTrendOverall: false,
+  });
+
+  const chain = resolveStageTrendChain(stages, stageId);
+  if (!chain) {
+    const raw = await readRaw(stageId);
+    return fallback(raw, await countStage(stageId));
+  }
+
+  const [rawMaps, rootCount, targetCount] = await Promise.all([
+    Promise.all(chain.map((l) => readRaw(l.stageId))),
+    countStage(chain[0].stageId),
+    countStage(stageId),
+  ]);
+
+  // 并集覆盖所有链上阶段（上游独有 entry 也要保留；目标阶段无快照不能提前回退为空）
+  const entryIds = new Set<number>();
+  for (const map of rawMaps) {
+    for (const entryId of map.keys()) entryIds.add(entryId);
+  }
+
+  const pointsByEntry = new Map<number, StandingTrendPointDTO[]>();
+  for (const entryId of entryIds) {
+    const composed: StandingTrendPointDTO[] = [];
+    const seenDisplayRounds = new Set<number>();
+    let valid = true;
+    for (let i = 0; i < chain.length; i++) {
+      const pts = rawMaps[i].get(entryId);
+      if (!pts) continue;
+      const offset = chain[i].offset;
+      for (const p of pts) {
+        const dr = p.displayRound;
+        if (dr == null || !Number.isInteger(dr) || seenDisplayRounds.has(dr)) {
+          valid = false;
+          break;
+        }
+        seenDisplayRounds.add(dr);
+        // 合成新对象，绝不改缓存/原始点
+        composed.push({ ...p, rank: p.rank + offset });
+      }
+      if (!valid) break;
+    }
+    if (!valid) {
+      // 任一 entry 缺 displayRound 或轮次冲突 → 整个目标阶段回退阶段内走势
+      return fallback(await readRaw(stageId), targetCount);
+    }
+    composed.sort((a, b) => Number(a.displayRound) - Number(b.displayRound));
+    pointsByEntry.set(entryId, composed);
+  }
+
+  const targetOffset = chain[chain.length - 1].offset;
+  return {
+    pointsByEntry,
+    rankDomainMax: Math.max(rootCount, targetCount + targetOffset) || undefined,
+    rankTrendOverall: true,
+  };
+}
+
 // ---------- 积分榜读取（admin 与公开页共用）----------
 // 小组/循环阶段各生成一份；小组按组表 sort_order 分块，循环赛单组。
 export async function readStageStandings(

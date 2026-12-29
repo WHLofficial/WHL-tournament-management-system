@@ -1502,6 +1502,10 @@ export interface CoachMeSeasonResp {
       stageName: string | null;
       form: ("W" | "D" | "L")[];
       rankTrend: StandingTrendPointDTO[];
+      /** 走势图纵轴排名域上限（联赛/组队数或 carry 链根阶段规模）；计算不到时省略 */
+      rankDomainMax?: number;
+      /** 该走势是否使用了跨阶段总名次映射 */
+      rankTrendOverall?: boolean;
     };
     /** 默认赛事场次；赛季状态/摘要按此口径 */
     matches: CoachMeSeasonMatchDTO[];
@@ -1665,6 +1669,10 @@ export interface StandingGroupDTO {
   groupId: number | null;
   name: string;
   rows: StandingRowDTO[];
+  /** 走势图纵轴排名域上限（组内队数）；计算不到时省略 */
+  rankDomainMax?: number;
+  /** 该走势是否使用了跨阶段总名次映射 */
+  rankTrendOverall?: boolean;
 }
 
 export interface StageStandingDTO {
