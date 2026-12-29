@@ -1496,37 +1496,44 @@ export async function readStageStandings(
     db
       .prepare(
         `SELECT id, kind, name, sort_order, config_json FROM stage
-         WHERE tournament_id = ? AND kind NOT IN ('elim', 'qualifier') ORDER BY sort_order`
+         WHERE tournament_id = ? ORDER BY sort_order`
       )
       .bind(tournamentId)
-      .all<{
-        id: number;
-        kind: "group" | "round_robin";
-        name: string | null;
-        sort_order: number;
-        config_json: string | null;
-      }>(),
+      .all<TrendStageRow>(),
     getTiebreakers(db, tournamentId),
     readTournamentForm(db, tournamentId),
   ]);
 
+  // 全量阶段参与走势链解析（紧邻前一阶段口径含淘汰/资格赛），只有展示阶段出榜
   const stageRows = stages.results ?? [];
+  const displayStages = stageRows.filter(
+    (s): s is TrendStageRow & { kind: "group" | "round_robin" } =>
+      s.kind === "group" || s.kind === "round_robin"
+  );
   const stageById = new Map<number, StageLite>(
     stageRows.map((s): [number, StageLite] => [s.id, s])
   );
 
+  // 同一请求内多阶段共享 in-flight Promise 缓存：carry 链上游只查一次
+  const trendCache = new Map<number, Promise<Map<number, StandingTrendPointDTO[]>>>();
+  const countCache = new Map<number, Promise<number>>();
+
   // 各阶段并行计算：原先逐阶段串行等往返（2 阶段 = 8 连击），大陆高 RTT 下最差读路径
   const computed = await Promise.all(
-    stageRows.map(async (st) => {
-      const [rows, trendByEntry] = await Promise.all([
+    displayStages.map(async (st) => {
+      const [rows, lineage] = await Promise.all([
         readStandings(db, st.id, chain),
-        readStageRankTrends(db, tournamentId, st.id),
+        readStageTrendWithLineage(db, tournamentId, st.id, {
+          stages: stageRows,
+          trends: trendCache,
+          counts: countCache,
+        }),
       ]);
       if (rows.length === 0) return null;
       // 近 5 场状态与逐轮排名趋势只挂在展示行上（小组赛与循环赛都带；淘汰赛没有积分榜所以不涉及）
       for (const r of rows) {
         r.form = formMap.get(r.entryId) ?? [];
-        r.rankTrend = trendByEntry.get(r.entryId) ?? [];
+        r.rankTrend = lineage.pointsByEntry.get(r.entryId) ?? [];
       }
       // 带入说明只作为榜单脚注下发（计算早已落在 standing.carried_pts 里）
       const resolved = pickCarrySource(
@@ -1567,6 +1574,12 @@ export async function readStageStandings(
         );
       } else {
         groups = [{ groupId: null, name: "", rows }];
+      }
+      // 纵轴域：小组按本组行数；循环赛取 helper 的链根域（无链时阶段行数）
+      for (const g of groups) {
+        const domain = st.kind === "group" ? g.rows.length : (lineage.rankDomainMax ?? rows.length);
+        if (domain > 0) g.rankDomainMax = domain;
+        g.rankTrendOverall = st.kind === "group" ? false : lineage.rankTrendOverall;
       }
       return { stageId: st.id, kind: st.kind, name: st.name, sortOrder: st.sort_order, groups, carry } satisfies StageStandingDTO;
     })

@@ -5,6 +5,7 @@ import { describe, it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import {
   readStageRankTrends,
+  readStageStandings,
   readStageTrendWithLineage,
   resolveStageTrendChain,
   type TrendStageRow,
@@ -770,5 +771,66 @@ describe("readStageTrendWithLineage", () => {
     expect(lineage.pointsByEntry.size).toBe(0);
     expect(lineage.rankDomainMax).toBeUndefined();
     expect(lineage.rankTrendOverall).toBe(false);
+  });
+});
+
+describe("readStageStandings 跨阶段走势接线", () => {
+  it("stage21/stage22 榜行走势接入 stage20 历史，rankDomainMax=8、rankTrendOverall=true；stage20 保持阶段内", async () => {
+    const { db } = freshEnv();
+    const boards = await readStageStandings(db, TID);
+    const board = (id: number) => {
+      const found = boards.find((b) => b.stageId === id);
+      if (!found) throw new Error(`stage ${id} 不在积分榜中`);
+      return found;
+    };
+    const row = (stageId: number, entryId: number) => {
+      const found = board(stageId).groups[0].rows.find((r) => r.entryId === entryId);
+      if (!found) throw new Error(`entry ${entryId} 不在 stage ${stageId} 榜中`);
+      return found;
+    };
+
+    // stage20：无 carry → 阶段内走势，domain=阶段行数 8，overall=false
+    expect(board(20).groups[0].rankDomainMax).toBe(8);
+    expect(board(20).groups[0].rankTrendOverall).toBe(false);
+    expect(row(20, 201).rankTrend).toEqual([trendPoint(1, 1, 1), trendPoint(2, 2, 2)]);
+
+    // stage21：stage20 历史 + 本阶段点，domain=根阶段规模 8，overall=true
+    expect(board(21).groups[0].rankDomainMax).toBe(8);
+    expect(board(21).groups[0].rankTrendOverall).toBe(true);
+    expect(row(21, 201).rankTrend).toEqual([
+      trendPoint(1, 1, 1),
+      trendPoint(2, 2, 2),
+      trendPoint(1, 15, 1),
+    ]);
+    expect(row(21, 204).rankTrend).toEqual([
+      trendPoint(1, 1, 4),
+      trendPoint(2, 2, 5),
+      trendPoint(1, 15, 4),
+    ]);
+  });
+
+  it("stage22 无本阶段快照仍出 stage20 历史（名次 5..8）；有快照时本阶段名次按 +4 映射", async () => {
+    const { sqlite, db } = freshEnv();
+    insertSnapshot(sqlite, 22, point(205, 1, 16, 1)); // 组内第 1 → 总名次 5
+    const boards = await readStageStandings(db, TID);
+    const stage22 = boards.find((b) => b.stageId === 22);
+    if (!stage22) throw new Error("stage 22 不在积分榜中");
+    expect(stage22.groups[0].rankDomainMax).toBe(8);
+    expect(stage22.groups[0].rankTrendOverall).toBe(true);
+    const row = (entryId: number) => {
+      const found = stage22.groups[0].rows.find((r) => r.entryId === entryId);
+      if (!found) throw new Error(`entry ${entryId} 不在 stage 22 榜中`);
+      return found;
+    };
+
+    // 无本阶段快照：只有 stage20 历史（entry206 名次 6、7）
+    expect(row(206).rankTrend).toEqual([trendPoint(1, 1, 6), trendPoint(2, 2, 7)]);
+    // 有本阶段快照：stage20 历史 + 偏移 4 后的本阶段点
+    expect(row(205).rankTrend).toEqual([
+      trendPoint(1, 1, 5),
+      trendPoint(2, 2, 6),
+      trendPoint(1, 16, 5, 1),
+    ]);
+    expect(row(208).rankTrend).toEqual([trendPoint(1, 1, 8), trendPoint(2, 2, 1)]);
   });
 });
