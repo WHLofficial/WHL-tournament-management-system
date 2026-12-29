@@ -225,7 +225,7 @@ export type SavePresetResult =
   | { ok: true; preset: StandingsSharePreset; presets: StandingsSharePreset[] }
   | { ok: false; error: string };
 
-/** 保存个人预设：同 id 改名保留 id；同名不同 id 覆盖原条目；新建生成 id。 */
+/** 保存个人预设：带 id 时必须命中已有条目并更新（保留 id），无 id 时按名称新建。 */
 export function savePersonalPreset(
   storage: PersonalPresetWriteStorage,
   input: { id?: string; name: string; columns: readonly string[] },
@@ -240,15 +240,21 @@ export function savePersonalPreset(
 
   const presets = loadPersonalPresets(storage);
   const inputId = typeof input.id === "string" ? input.id.trim() : "";
-  let targetIndex = inputId ? presets.findIndex((p) => p.id === inputId) : -1;
-  const matchedById = targetIndex >= 0;
-  if (!matchedById) targetIndex = presets.findIndex((p) => p.name === name);
 
-  if (matchedById && presets.some((p, i) => i !== targetIndex && p.name === name)) {
-    return { ok: false, error: "已有同名个人预设" };
-  }
-  if (targetIndex < 0 && presets.length >= MAX_PERSONAL_PRESETS) {
-    return { ok: false, error: "最多保存 20 个个人预设，请先删除不用的预设" };
+  let targetIndex = -1;
+  if (inputId) {
+    targetIndex = presets.findIndex((p) => p.id === inputId);
+    if (targetIndex < 0) return { ok: false, error: "预设不存在，请刷新后重试" };
+    if (presets.some((p, i) => i !== targetIndex && p.name === name)) {
+      return { ok: false, error: "已有同名个人预设" };
+    }
+  } else {
+    if (presets.some((p) => p.name === name)) {
+      return { ok: false, error: "已有同名个人预设" };
+    }
+    if (presets.length >= MAX_PERSONAL_PRESETS) {
+      return { ok: false, error: "最多保存 20 个个人预设，请先删除不用的预设" };
+    }
   }
 
   const preset: StandingsSharePreset = {

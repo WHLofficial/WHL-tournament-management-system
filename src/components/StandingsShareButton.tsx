@@ -34,6 +34,18 @@ function sameColumnKeys(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((key, index) => key === b[index]);
 }
 
+export function computeMenuLayout(
+  rect: { top: number; bottom: number },
+  viewportHeight: number,
+): { up: boolean; maxHeight: number } {
+  const GAP = 12;
+  const below = Math.max(0, viewportHeight - rect.bottom - GAP);
+  const above = Math.max(0, rect.top - GAP);
+  const up = below < 220 && above > below;
+  const maxHeight = Math.max(120, Math.min(420, up ? above : below));
+  return { up, maxHeight };
+}
+
 export function StandingsShareButton({ title, data }: StandingsShareButtonProps) {
   const [selectedColumns, setSelectedColumns] = useState<ColumnKey[]>(() => [
     ...LOCKED_COLUMN_KEYS,
@@ -41,6 +53,7 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
   const [activePersonalId, setActivePersonalId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuLayout, setMenuLayout] = useState<{ up: boolean; maxHeight: number } | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const [presets, setPresets] = useState<StandingsSharePreset[]>(() =>
@@ -92,6 +105,12 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
       setMenuOpen(false);
       return;
     }
+    const rect = wrapRef.current?.getBoundingClientRect();
+    if (rect) {
+      setMenuLayout(computeMenuLayout(rect, window.innerHeight));
+    } else {
+      setMenuLayout(null);
+    }
     setPresets(loadPersonalPresets(browserStorage()));
     setMenuOpen(true);
   };
@@ -133,9 +152,8 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
     bumpRedraw();
   };
 
-  const handleSavePreset = () => {
+  const commitNewPreset = (message: string) => {
     const result = savePersonalPreset(browserStorage(), {
-      id: activePersonalId ?? undefined,
       name: nameDraft,
       columns: selectedColumns,
     });
@@ -146,7 +164,38 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
     setPresets(result.presets);
     setActivePersonalId(result.preset.id);
     setNameDraft(result.preset.name);
-    setFeedback("已保存预设");
+    setFeedback(message);
+    setConfirmDelete(false);
+    bumpRedraw();
+  };
+
+  const handleCreatePreset = () => commitNewPreset("已保存预设");
+
+  const handleUpdatePreset = () => {
+    if (!activePersonalId) return;
+    const result = savePersonalPreset(browserStorage(), {
+      id: activePersonalId,
+      name: nameDraft,
+      columns: selectedColumns,
+    });
+    if (!result.ok) {
+      setFeedback(result.error);
+      return;
+    }
+    setPresets(result.presets);
+    setNameDraft(result.preset.name);
+    setFeedback("已保存修改");
+    setConfirmDelete(false);
+    bumpRedraw();
+  };
+
+  const handleSaveAsNew = () => commitNewPreset("已另存为新预设");
+
+  const handleStartNew = () => {
+    setActivePersonalId(null);
+    setNameDraft("");
+    setSelectedColumns([...LOCKED_COLUMN_KEYS]);
+    setFeedback(null);
     setConfirmDelete(false);
     bumpRedraw();
   };
@@ -165,6 +214,10 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
     setConfirmDelete(false);
   };
 
+  const editing = activePersonalId !== null;
+  const editingName = activePersonalId
+    ? (presets.find((p) => p.id === activePersonalId)?.name ?? "")
+    : "";
   const currentEffectiveKeys = effectiveColumns(selectedColumns, data.showNext).map((c) => c.key);
   const isPresetActive = (preset: StandingsSharePreset) =>
     sameColumnKeys(
@@ -237,22 +290,40 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
               value={nameDraft}
               onChange={(event) => setNameDraft(event.target.value)}
             />
-            <button type="button" onClick={handleSavePreset}>
-              保存预设
-            </button>
-            {activePersonalId !== null && !confirmDelete && (
-              <button type="button" onClick={() => setConfirmDelete(true)}>
-                删除预设
+            {!editing && (
+              <button type="button" onClick={handleCreatePreset}>
+                保存预设
               </button>
             )}
-            {activePersonalId !== null && confirmDelete && (
+            {editing && (
               <>
-                <button type="button" onClick={handleConfirmDelete}>
-                  确认删除
+                <p className="share-columns-note share-columns-editing">
+                  正在编辑：{editingName || nameDraft}
+                </p>
+                <button type="button" onClick={handleUpdatePreset}>
+                  保存修改
                 </button>
-                <button type="button" onClick={() => setConfirmDelete(false)}>
-                  取消
+                <button type="button" onClick={handleSaveAsNew}>
+                  另存为新预设
                 </button>
+                <button type="button" onClick={handleStartNew}>
+                  新建预设
+                </button>
+                {!confirmDelete && (
+                  <button type="button" onClick={() => setConfirmDelete(true)}>
+                    删除预设
+                  </button>
+                )}
+                {confirmDelete && (
+                  <>
+                    <button type="button" onClick={handleConfirmDelete}>
+                      确认删除
+                    </button>
+                    <button type="button" onClick={() => setConfirmDelete(false)}>
+                      取消
+                    </button>
+                  </>
+                )}
               </>
             )}
           </div>
@@ -276,7 +347,11 @@ export function StandingsShareButton({ title, data }: StandingsShareButtonProps)
         分享
       </button>
       {menuOpen && (
-        <div className="share-menu" role="menu">
+        <div
+          className={`share-menu${menuLayout?.up ? " share-menu--up" : ""}`}
+          role="menu"
+          style={menuLayout ? { maxHeight: `${menuLayout.maxHeight}px` } : undefined}
+        >
           {SYSTEM_PRESETS.map((preset) => (
             <button
               key={preset.id}
