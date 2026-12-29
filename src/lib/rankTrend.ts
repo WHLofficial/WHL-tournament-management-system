@@ -104,11 +104,17 @@ export function trendExtent(teams: TrendTeam[]): { minRank: number; maxRank: num
   return { minRank, maxRank };
 }
 
-/** 连续整数名次刻度 1..maxRank；非正数（或无效值）回退 [1]。 */
+/** 整数名次刻度；大联赛按步长抽样（最多约 13 个中间区间），始终保留 1 与最大名次。非正数（或无效值）回退 [1]。 */
 export function rankTickValues(maxRank: number): number[] {
   if (!Number.isFinite(maxRank) || maxRank < 1) return [1];
   const max = Math.floor(maxRank);
-  return Array.from({ length: max }, (_, i) => i + 1);
+  if (max < 2) return [1];
+  const step = Math.ceil((max - 1) / 13);
+  const ticks: number[] = [1];
+  // 末档至少与最大值隔一个步长：避免 20 队时 19 与 20 只有半档间距、标签互相压住。
+  for (let tick = 1 + step; tick <= max - step; tick += step) ticks.push(tick);
+  if (ticks[ticks.length - 1] !== max) ticks.push(max);
+  return [...new Set(ticks)].sort((a, b) => a - b);
 }
 
 // 12 个确定性向量色（前 8 个互不相同）；选中队的高亮样式由组件层单独强调。

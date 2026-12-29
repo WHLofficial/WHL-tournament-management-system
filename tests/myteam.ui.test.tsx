@@ -83,6 +83,26 @@ function text(): string {
   return host?.textContent ?? "";
 }
 
+async function flush() {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+// 右栏走势图经 React.lazy 动态加载：轮询 flush 直到断言通过。
+async function waitFor(assertion: () => void, timeoutMs = 3000) {
+  const start = Date.now();
+  for (;;) {
+    try {
+      assertion();
+      return;
+    } catch (err) {
+      if (Date.now() - start > timeoutMs) throw err;
+      await flush();
+    }
+  }
+}
+
 function match(partial: Partial<CoachMeSeasonMatchDTO> & { id: number }): CoachMeSeasonMatchDTO {
   return {
     tournamentId: 1,
@@ -814,7 +834,7 @@ describe("SeasonRail", () => {
     expect(text()).toContain("vs 红队 · 联赛 · 小组赛 · 第 1 轮");
   });
 
-  it("右栏排名走势：单队模式无下拉，隐藏表含本队与各轮名次", () => {
+  it("右栏排名走势：单队模式无下拉，隐藏表含本队与各轮名次", async () => {
     const rankTrend = [
       { round: 1, displayRound: 16, rank: 2, played: 1, pts: 3, goalDiff: 1 },
       { round: 2, displayRound: 17, rank: 1, played: 2, pts: 4, goalDiff: 2 },
@@ -825,6 +845,9 @@ describe("SeasonRail", () => {
         seasonErr={null}
         onSchedule={() => {}}
       />,
+    );
+    await waitFor(() =>
+      expect(host!.querySelector(".rank-trend-table tbody tr")).toBeTruthy(),
     );
     expect(text()).toContain("排名走势");
     expect(host!.querySelector(".rank-trend-card--single")).toBeTruthy();
@@ -840,7 +863,7 @@ describe("SeasonRail", () => {
     ]);
   });
 
-  it("rankTrend 为空或缺失仍显示走势卡空态；淘汰赛/赛季失败不显示走势卡", () => {
+  it("rankTrend 为空或缺失仍显示走势卡空态；淘汰赛/赛季失败不显示走势卡", async () => {
     mountWithRouter(
       <SeasonRail
         season={season({ summary: { ...season().summary, rankTrend: [] } })}
@@ -848,8 +871,11 @@ describe("SeasonRail", () => {
         onSchedule={() => {}}
       />,
     );
+    await waitFor(() => {
+      expect(text()).toContain("暂无排名走势（首轮全部结束后生成）");
+      expect(host!.querySelector(".rank-trend-lazy")).toBeNull();
+    });
     expect(text()).toContain("排名走势");
-    expect(text()).toContain("暂无排名走势（首轮全部结束后生成）");
     expect(host!.querySelector(".rank-trend-plot")).toBeNull();
     expect(host!.querySelector(".rank-trend-table")).toBeNull();
     expect(host!.querySelector('select[aria-label="查看球队排名走势"]')).toBeNull();
@@ -863,7 +889,9 @@ describe("SeasonRail", () => {
         onSchedule={() => {}}
       />,
     );
-    expect(text()).toContain("暂无排名走势（首轮全部结束后生成）");
+    await waitFor(() => {
+      expect(text()).toContain("暂无排名走势（首轮全部结束后生成）");
+    });
     expect(host!.querySelector(".rank-trend-plot")).toBeNull();
 
     const rankTrend = [

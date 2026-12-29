@@ -1,8 +1,24 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { withReadModelRetry } from "../lib/retry";
-import RankTrendChart from "./RankTrendChart";
 import type { StageStandingDTO, StandingRowDTO } from "../../shared/types";
+
+// Recharts 体积大，按需拆包：只有渲染排名走势区块时才加载图表 chunk。
+const RankTrendChart = lazy(() => import("./RankTrendChart"));
+
+// 懒加载占位：结构与真实多队卡片一致，绘图区 236px 与 RankTrendChart 默认高度相同，替换时不跳动。
+function RankTrendFallback() {
+  return (
+    <div className="rank-trend-card rank-trend-lazy" aria-busy="true">
+      <div className="rank-trend-head">
+        <h4 className="rank-trend-title">排名走势</h4>
+      </div>
+      <p className="rank-trend-sub">名次越靠上越好 · 浅色线为其他球队</p>
+      <div className="rank-trend-lazy-plot" style={{ height: 236 }} />
+      <div className="rank-trend-readout">加载中…</div>
+    </div>
+  );
+}
 
 interface MatchHighlight {
   matchId: number;
@@ -178,7 +194,11 @@ export function StatsDashboard({ tid, base }: { tid: number; base: string }) {
               ))}
             </select>
           )}
-          {selectedGroup && <RankTrendChart rows={selectedGroup.rows} />}
+          {selectedGroup && (
+            <Suspense fallback={<RankTrendFallback />}>
+              <RankTrendChart rows={selectedGroup.rows} />
+            </Suspense>
+          )}
         </>
       )}
     </section>

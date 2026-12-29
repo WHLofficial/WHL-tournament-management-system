@@ -1,7 +1,6 @@
 // 右栏：赛季状态（排名/积分/四格）+ 最近五场/接下来五场 + 完整赛程入口。
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { Link } from "react-router";
-import RankTrendChart from "../../components/RankTrendChart";
 import {
   compactScoreText,
   matchPenText,
@@ -11,6 +10,25 @@ import {
   type Season,
   type SeasonMatch,
 } from "./pure";
+
+// Recharts 体积大，按需拆包：只有渲染单队排名走势卡时才加载图表 chunk。
+const RankTrendChart = lazy(() => import("../../components/RankTrendChart"));
+
+// 懒加载占位：结构与真实单队卡片一致，绘图区 176px 与传给图表的 height 一致，替换时不跳动。
+function SeasonRankTrendFallback() {
+  return (
+    <div
+      className="rank-trend-card rank-trend-card--single mt-rank-trend rank-trend-lazy"
+      aria-busy="true"
+    >
+      <div className="rank-trend-head">
+        <h4 className="rank-trend-title">排名走势</h4>
+      </div>
+      <div className="rank-trend-lazy-plot" style={{ height: 176 }} />
+      <div className="rank-trend-readout">加载中…</div>
+    </div>
+  );
+}
 
 type Tab = "recent" | "next";
 
@@ -148,13 +166,15 @@ export function SeasonRail({
       </section>
 
       {season && !seasonErr && season.summary.rank != null && (
-        <RankTrendChart
-          className="mt-rank-trend"
-          rows={rankTrendRows}
-          mode="single"
-          title="排名走势"
-          height={176}
-        />
+        <Suspense fallback={<SeasonRankTrendFallback />}>
+          <RankTrendChart
+            className="mt-rank-trend"
+            rows={rankTrendRows}
+            mode="single"
+            title="排名走势"
+            height={176}
+          />
+        </Suspense>
       )}
 
       <section className="card mt-card mt-form" aria-labelledby="mt-form-title">

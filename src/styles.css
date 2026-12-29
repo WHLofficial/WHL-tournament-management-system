@@ -1542,6 +1542,32 @@ button.add-stage {
   color: var(--muted);
   font-size: 12px;
 }
+/* 图表 chunk 懒加载占位：高度由内联 style 预留（多队 236 / 单队 176），这里只负责观感 */
+.rank-trend-lazy-plot {
+  width: 100%;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    rgba(10, 61, 36, 0.06),
+    rgba(10, 61, 36, 0.12),
+    rgba(10, 61, 36, 0.06)
+  );
+  background-size: 200% 100%;
+  animation: rank-trend-lazy-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes rank-trend-lazy-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rank-trend-lazy-plot {
+    animation: none;
+  }
+}
 .rank-trend-tooltip {
   max-width: min(260px, calc(100vw - 32px));
   padding: 8px 10px;

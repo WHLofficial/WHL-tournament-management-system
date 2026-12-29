@@ -69,6 +69,20 @@ async function flush() {
   });
 }
 
+// 图表经 React.lazy 动态加载：轮询 flush 直到断言通过（避免依赖 import 与定时器的先后）。
+async function waitFor(assertion: () => void, timeoutMs = 3000) {
+  const start = Date.now();
+  for (;;) {
+    try {
+      assertion();
+      return;
+    } catch (err) {
+      if (Date.now() - start > timeoutMs) throw err;
+      await flush();
+    }
+  }
+}
+
 function text(): string {
   return host?.textContent ?? "";
 }
@@ -215,6 +229,9 @@ describe("StatsDashboard 排名走势", () => {
     mockApi();
     mount(<StatsDashboard tid={1} base="/api/public" />);
     await flush();
+    await waitFor(() =>
+      expect(host!.querySelector('select[aria-label="查看球队排名走势"]')).toBeTruthy(),
+    );
 
     expect(text()).toContain("排名走势");
     const groupSelect = host!.querySelector(
@@ -276,9 +293,11 @@ describe("StatsDashboard 排名走势", () => {
     mockApi({ standings: single });
     mount(<StatsDashboard tid={1} base="/api/public" />);
     await flush();
+    await waitFor(() => {
+      expect(host!.querySelector(".rank-trend-plot")).toBeTruthy();
+      expect(host!.querySelector(".rank-trend-table")?.textContent).toContain("戊队");
+    });
     expect(host!.querySelector('select[aria-label="选择阶段或小组"]')).toBeNull();
-    expect(host!.querySelector(".rank-trend-plot")).toBeTruthy();
-    expect(host!.querySelector(".rank-trend-table")?.textContent).toContain("戊队");
     expect(text()).toContain("排名走势");
 
     // standings 全空
@@ -328,11 +347,13 @@ describe("StatsDashboard 排名走势", () => {
     mockApi({ statsError: new Error("stats down") });
     mount(<StatsDashboard tid={1} base="/api/public" />);
     await flush();
+    await waitFor(() => {
+      expect(host!.querySelector(".rank-trend-plot")).toBeTruthy();
+      expect(host!.querySelector(".rank-trend-table")?.textContent).toContain("丙队");
+    });
     expect(host!.querySelector(".error-msg")?.textContent).toBe("stats down");
     expect(text()).toContain("排名走势");
     expect(text()).not.toContain("排名走势暂不可用");
-    expect(host!.querySelector(".rank-trend-plot")).toBeTruthy();
-    expect(host!.querySelector(".rank-trend-table")?.textContent).toContain("丙队");
   });
 
   it("公开/管理端 base URL 分别请求各自的 stats 与 standings", async () => {

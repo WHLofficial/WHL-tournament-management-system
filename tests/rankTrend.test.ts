@@ -143,6 +143,52 @@ describe("rankTrend 纯函数", () => {
     expect(rankTickValues(noTrend.rounds.length)).toEqual([1]);
   });
 
+  it("rankTickValues：大联赛按步长抽样，始终保留首尾且不重叠", () => {
+    // 20 队：step = ceil((20-1)/13) = 2；19 与 20 只差半档会重叠，末档让步保留 17→20
+    const ticks = rankTickValues(20);
+    expect(ticks).toEqual([1, 3, 5, 7, 9, 11, 13, 15, 17, 20]);
+    expect(ticks[0]).toBe(1);
+    expect(ticks.at(-1)).toBe(20);
+    expect(ticks.length).toBeLessThanOrEqual(14);
+    expect(ticks.length).toBeLessThan(20);
+    expect(new Set(ticks).size).toBe(ticks.length);
+    expect(ticks).toEqual([...ticks].sort((a, b) => a - b));
+    for (const t of ticks) {
+      expect(t).toBeGreaterThanOrEqual(1);
+      expect(t).toBeLessThanOrEqual(20);
+    }
+  });
+
+  it("rankTickValues：小联赛（≤14）保持逐名次连续刻度，非法输入安全回退", () => {
+    expect(rankTickValues(2)).toEqual([1, 2]);
+    expect(rankTickValues(7)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(rankTickValues(14)).toEqual(Array.from({ length: 14 }, (_, i) => i + 1));
+    // 小数向下取整、非有限值回退 [1]
+    expect(rankTickValues(7.9)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(rankTickValues(Number.POSITIVE_INFINITY)).toEqual([1]);
+    expect(rankTickValues(Number.NaN)).toEqual([1]);
+  });
+
+  it("rankTickValues：任意队数都去重升序、包含 1 与最大值、刻度数量有界", () => {
+    for (const max of [15, 16, 18, 20, 24, 30, 32, 40, 64, 99]) {
+      const ticks = rankTickValues(max);
+      expect(ticks[0]).toBe(1);
+      expect(ticks.at(-1)).toBe(max);
+      expect(ticks.length).toBeLessThanOrEqual(14);
+      expect(new Set(ticks).size).toBe(ticks.length);
+      expect(ticks).toEqual([...ticks].sort((a, b) => a - b));
+      for (const t of ticks) {
+        expect(t).toBeGreaterThanOrEqual(1);
+        expect(t).toBeLessThanOrEqual(max);
+      }
+      // 末档与最大值的间距不得小于抽样步长（否则视觉上会与倒数第二个刻度重叠）
+      const step = Math.ceil((max - 1) / 13);
+      expect(ticks.at(-1)! - ticks.at(-2)!).toBeGreaterThanOrEqual(step);
+    }
+    // 16 队：step=ceil(15/13)=2；15 与 16 只差半档，末档让步保留 13→16
+    expect(rankTickValues(16)).toEqual([1, 3, 5, 7, 9, 11, 13, 16]);
+  });
+
   it("teamTrendColor：确定性且前 8 个索引颜色互不相同", () => {
     const colors = Array.from({ length: 8 }, (_, i) => teamTrendColor(i));
     for (let i = 0; i < colors.length; i += 1) {

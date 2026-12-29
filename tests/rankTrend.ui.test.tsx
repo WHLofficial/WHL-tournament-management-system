@@ -463,6 +463,41 @@ describe("RankTrendChart 方案 A", () => {
     expect(multiY.ticks).toEqual([1, 2, 3]);
   });
 
+  it("大联赛（20 队）纵轴抽样刻度：含 1 与 20、稀疏且保持 reversed/interval=0/allowDecimals=false", () => {
+    const bigRows: TrendTeamInput[] = Array.from({ length: 20 }, (_, i) => ({
+      teamId: i + 1,
+      teamName: `队${i + 1}`,
+      rankTrend: [
+        point(1, 16, i + 1, 1, 20 - i, 0),
+        point(2, 17, 20 - i, 2, 20 - i, 0),
+      ],
+    }));
+
+    resetChartMock();
+    mount(<RankTrendChart rows={bigRows} />);
+    const multiY = chartMock.yAxes.at(-1)!;
+    expect(multiY.domain).toEqual([1, 20]);
+    const multiTicks = multiY.ticks as number[];
+    expect(multiTicks[0]).toBe(1);
+    expect(multiTicks.at(-1)).toBe(20);
+    expect(multiTicks.length).toBeLessThan(20);
+    expect(multiTicks.length).toBeLessThanOrEqual(14);
+    expect(new Set(multiTicks).size).toBe(multiTicks.length);
+    expect(multiTicks).toEqual([...multiTicks].sort((a, b) => a - b));
+    expect(multiY.interval).toBe(0);
+    expect(multiY.reversed).toBe(true);
+    expect(multiY.allowDecimals).toBe(false);
+
+    resetChartMock();
+    mount(<RankTrendChart rows={[bigRows[19]]} mode="single" />);
+    const singleY = chartMock.yAxes.at(-1)!;
+    expect(singleY.domain).toEqual([1, 20]);
+    expect(singleY.ticks).toEqual(multiTicks);
+    expect(singleY.interval).toBe(0);
+    expect(singleY.reversed).toBe(true);
+    expect(singleY.allowDecimals).toBe(false);
+  });
+
   it("hover tooltip 内容展示选中队五项数据，钉住时隐藏", () => {
     mount(<RankTrendChart rows={rows} />);
     const initialTooltip = chartMock.tooltips.at(-1)!;
