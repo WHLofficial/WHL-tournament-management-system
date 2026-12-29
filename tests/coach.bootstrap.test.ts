@@ -26,7 +26,7 @@ function authDb(bindTourTeamId: number | null): D1Database {
   return createTestD1(sqlite);
 }
 
-function freshEnv(bind: number | null) {
+function freshEnv(bind: number | null, opts: { grant?: boolean } = {}) {
   const sqlite = new DatabaseSync(":memory:");
   applyMigrations(sqlite);
   sqlite
@@ -65,9 +65,11 @@ function freshEnv(bind: number | null) {
   sqlite
     .prepare("INSERT INTO tactic (id, team_id, created_by, code, form, buildup, line_height, note, created_at) VALUES (1, 10, 1, '12345678901', '433', 'balanced', 50, '首轮', ?)")
     .run("2026-01-05T00:00:00Z");
-  sqlite
-    .prepare("INSERT INTO lineup_proxy_grant (id, match_id, team_id, grantee_user_id, granted_by, created_at) VALUES (1, 801, 10, 1, 1, ?)")
-    .run(iso);
+  if (opts.grant !== false) {
+    sqlite
+      .prepare("INSERT INTO lineup_proxy_grant (id, match_id, team_id, grantee_user_id, granted_by, created_at) VALUES (1, 801, 10, 1, 1, ?)")
+      .run(iso);
+  }
 
   const env: Record<string, unknown> = {
     DB: createTestD1(sqlite),
@@ -81,6 +83,58 @@ function freshEnv(bind: number | null) {
 
 const get = (env: Record<string, unknown>, path: string) =>
   app.request(path, { headers: { Cookie: "whl_session=tok-coach" } }, env);
+
+type QueryLog = {
+  queries: { sql: string; args: unknown[] }[];
+  inflight: number;
+  maxInflight: number;
+};
+
+const newLog = (): QueryLog => ({ queries: [], inflight: 0, maxInflight: 0 });
+
+// boundAccounts 的全账号列表查询（SELECT ... FROM account a LEFT JOIN ...）
+const BOUND_ACCOUNTS_SQL = /FROM account a\b/;
+
+// 记录 D1 上实际发出的 SQL 与绑定参数，并给每条查询加一小段延迟后统计同时在飞（inflight）的
+// 最大查询数：用来断言 buildMeTeam 首波四条查询真的并发，以及 /bootstrap 没多发全账号列表查询。
+function recordingD1(db: D1Database, log: QueryLog, delayMs = 2): D1Database {
+  const tracked = async <T>(sql: string, args: unknown[], run: () => Promise<T>): Promise<T> => {
+    log.queries.push({ sql, args });
+    log.inflight++;
+    log.maxInflight = Math.max(log.maxInflight, log.inflight);
+    try {
+      await new Promise((r) => setTimeout(r, delayMs));
+      return await run();
+    } finally {
+      log.inflight--;
+    }
+  };
+  const wrap = (sql: string, stmt: D1PreparedStatement, args: unknown[]): D1PreparedStatement =>
+    ({
+      bind(...bound: unknown[]) {
+        return wrap(sql, stmt.bind(...bound), bound);
+      },
+      async first<T = unknown>(colName?: string) {
+        return tracked(sql, args, () => stmt.first<T>(colName));
+      },
+      async run() {
+        return tracked(sql, args, () => stmt.run());
+      },
+      async all<T = unknown>() {
+        return tracked(sql, args, () => stmt.all<T>());
+      },
+      async raw<T = unknown[]>(options?: { columnNames?: boolean }) {
+        return tracked(sql, args, () => stmt.raw<T>(options));
+      },
+    }) as unknown as D1PreparedStatement;
+  const wrapped = {
+    prepare(sql: string) {
+      return wrap(sql, db.prepare(sql), []);
+    },
+    batch: (statements: D1PreparedStatement[]) => db.batch(statements),
+  } as unknown as D1Database;
+  return wrapped;
+}
 
 describe("教练首屏聚合 /api/coach/bootstrap", () => {
   it("四段与拆开的四个端点逐字一致", async () => {
@@ -183,5 +237,119 @@ describe("教练首屏聚合 /api/coach/bootstrap", () => {
     // 李四没有 player_meta 行：DTO 里连字段都不出现（前端据此按「无数据」渲染）
     expect(li.id).toBe(101);
     expect("meta" in li).toBe(false);
+  });
+
+  it("无代打 session 时不查全账号列表（boundAccounts），四段照常返回", async () => {
+    const { env } = freshEnv(10, { grant: false });
+    const log = newLog();
+    env.DB = recordingD1(env.DB as D1Database, log);
+    env.AUTH_DB = recordingD1(env.AUTH_DB as D1Database, log);
+
+    const res = await get(env, "/api/coach/bootstrap");
+    expect(res.status).toBe(200);
+    const boot = (await res.json()) as {
+      team: { id: number; name: string; players: { name: string }[] } | null;
+      tactics: { code: string; form: string }[];
+      matches: { id: number; side: string; opponentName: string | null }[];
+      sessions: unknown[];
+    };
+
+    // 绑定查询与代打行查询照常跑，但没有 session 就不该把全生态账号拉一遍
+    expect(log.queries.some((q) => q.sql.includes("FROM team_binding b JOIN team t"))).toBe(true);
+    expect(log.queries.some((q) => q.sql.includes("FROM lineup_proxy_grant g"))).toBe(true);
+    expect(log.queries.some((q) => BOUND_ACCOUNTS_SQL.test(q.sql))).toBe(false);
+
+    expect(boot.sessions).toEqual([]);
+    expect(boot.team).toMatchObject({ id: 10, name: "红队" });
+    expect(boot.team?.players.map((p) => p.name)).toEqual(["张三", "李四"]);
+    expect(boot.tactics).toHaveLength(1);
+    expect(boot.tactics[0]).toMatchObject({ code: "12345678901", form: "433" });
+    expect(boot.matches).toHaveLength(1);
+    expect(boot.matches[0]).toMatchObject({ id: 801, side: "away", opponentName: "蓝队" });
+  });
+
+  it("有代打 session 时仍返回与 /proxy/sessions 一致的姓名映射", async () => {
+    const { env } = freshEnv(10);
+    const log = newLog();
+    env.DB = recordingD1(env.DB as D1Database, log);
+    env.AUTH_DB = recordingD1(env.AUTH_DB as D1Database, log);
+
+    const res = await get(env, "/api/coach/bootstrap");
+    expect(res.status).toBe(200);
+    const boot = (await res.json()) as { sessions: Record<string, unknown>[] };
+
+    // 有 session 时需要账号姓名（授权人/提交人），全账号列表查询仍要发生
+    expect(log.queries.some((q) => BOUND_ACCOUNTS_SQL.test(q.sql))).toBe(true);
+    expect(boot.sessions).toHaveLength(1);
+    expect(boot.sessions[0]).toMatchObject({ matchId: 801, teamName: "红队", grantedByName: "教练甲" });
+
+    const solo = (await (await get(env, "/api/coach/proxy/sessions")).json()) as { sessions: unknown[] };
+    expect(boot.sessions).toEqual(solo.sessions);
+  });
+
+  it("未绑队且无代打 session 时不查全账号列表，四段退化成 null / 空数组", async () => {
+    const { env } = freshEnv(null, { grant: false });
+    const log = newLog();
+    env.DB = recordingD1(env.DB as D1Database, log);
+    env.AUTH_DB = recordingD1(env.AUTH_DB as D1Database, log);
+
+    const res = await get(env, "/api/coach/bootstrap");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ team: null, tactics: [], matches: [], sessions: [] });
+    expect(log.queries.some((q) => BOUND_ACCOUNTS_SQL.test(q.sql))).toBe(false);
+  });
+
+  it("buildMeTeam 首波并行 team / players / teamMembers / entries，随后才查 player_meta", async () => {
+    const { env } = freshEnv(10);
+    const log = newLog();
+    env.DB = recordingD1(env.DB as D1Database, log);
+    env.AUTH_DB = recordingD1(env.AUTH_DB as D1Database, log);
+
+    const res = await get(env, "/api/coach/me/team");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      team: { id: number; name: string; players: { name: string }[] };
+    };
+    expect(body.team).toMatchObject({ id: 10, name: "红队" });
+    expect(body.team.players.map((p) => p.name)).toEqual(["张三", "李四"]);
+
+    // 旧实现先 await team 再并行另外三条：同时在飞最多 3；首波四条并发应达到 4。
+    expect(log.maxInflight).toBe(4);
+    // 首波四条 + 下一跳 player_meta 各发一次（不含鉴权中间件的会话查询）
+    for (const pattern of [
+      "FROM team WHERE id = ?",
+      "FROM player_team_history h",
+      "JOIN account a ON a.id = b.account_id",
+      "FROM entry e",
+      "FROM player_meta",
+    ]) {
+      expect(log.queries.filter((q) => q.sql.includes(pattern))).toHaveLength(1);
+    }
+    // player_meta 依赖球员 id，必须在首波四条之后才发出（它是最后一条查询）
+    expect(log.queries.findIndex((q) => q.sql.includes("FROM player_meta"))).toBe(log.queries.length - 1);
+  });
+
+  it("teamMembers 查询失败时仍与原实现一样返回 500（不返回残缺 team）", async () => {
+    const { env } = freshEnv(10);
+    const base = env.AUTH_DB as D1Database;
+    env.AUTH_DB = {
+      prepare(sql: string) {
+        if (sql.includes("JOIN account a ON a.id = b.account_id")) {
+          return {
+            bind() {
+              return this;
+            },
+            async all() {
+              throw new Error("auth db down");
+            },
+          } as unknown as D1PreparedStatement;
+        }
+        return base.prepare(sql);
+      },
+    } as unknown as D1Database;
+
+    const res = await get(env, "/api/coach/bootstrap");
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "internal", message: "服务异常，请稍后重试" });
   });
 });

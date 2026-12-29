@@ -118,8 +118,61 @@ const getTeam = (env: Record<string, unknown>) =>
 const getSeason = (env: Record<string, unknown>, qs = "") =>
   app.request(`/api/coach/me/season${qs}`, { headers: { Cookie: "whl_session=tok-coach" } }, env);
 
+// 记录 env.DB 上实际发出的 SQL 与绑定参数：用于断言 /me/season 不再全赛事扇出积分榜查询。
+function recordingDb(db: D1Database) {
+  const queries: { sql: string; args: unknown[] }[] = [];
+  const wrap = (sql: string, stmt: D1PreparedStatement, args: unknown[]): D1PreparedStatement =>
+    ({
+      bind(...bound: unknown[]) {
+        return wrap(sql, stmt.bind(...bound), bound);
+      },
+      async first<T = unknown>(colName?: string) {
+        queries.push({ sql, args });
+        return stmt.first<T>(colName);
+      },
+      async run() {
+        queries.push({ sql, args });
+        return stmt.run();
+      },
+      async all<T = unknown>() {
+        queries.push({ sql, args });
+        return stmt.all<T>();
+      },
+      async raw<T = unknown[]>(options?: { columnNames?: boolean }) {
+        queries.push({ sql, args });
+        return stmt.raw<T>(options);
+      },
+    }) as unknown as D1PreparedStatement;
+  const wrapped = {
+    prepare(sql: string) {
+      return wrap(sql, db.prepare(sql), []);
+    },
+    batch: (statements: D1PreparedStatement[]) => db.batch(statements),
+  } as unknown as D1Database;
+  return { db: wrapped, queries };
+}
+
 const jsonResponse = (body: unknown) =>
   new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+
+// 记录 KV put 的 key 与 expirationTtl：用于断言整包/单球员缓存 TTL（限流键 rl: 也会写入，按前缀过滤）。
+function recordingKV(seed: Map<string, string>) {
+  const puts: { key: string; value: string; ttl: number | undefined }[] = [];
+  const base = createTestKV(seed);
+  const kv = {
+    async get(key: string, type?: string) {
+      return base.get(key, type);
+    },
+    async put(key: string, value: string, opts?: { expirationTtl?: number }) {
+      puts.push({ key, value, ttl: opts?.expirationTtl });
+      await base.put(key, value);
+    },
+    async delete(key: string) {
+      await base.delete(key);
+    },
+  };
+  return { kv: kv as unknown as KVNamespace, puts };
+}
 
 const getLineup = (env: Record<string, unknown>, mid: number) =>
   app.request(`/api/coach/matches/${mid}/lineup`, { headers: { Cookie: "whl_session=tok-coach" } }, env);
@@ -142,6 +195,19 @@ function lineupSlots() {
   if (!def) throw new Error(`阵型 ${FORM} 不存在，测试数据要跟着改`);
   const pids = [100, 101, 103, 104, 105, 106, 107, 108, 109, 110, 111];
   return def.pos.map((p, i) => ({ lid: p.lid, position: p.position, player_id: pids[i] }));
+}
+
+// 直接落库一份战术提交（绕过 PUT 校验，便于同时构造双方阵容或损坏的对手数据）
+function insertSubmission(
+  sqlite: DatabaseSync,
+  p: { matchId: number; teamId: number; slotsJson: string; assignJson?: string; form?: string },
+) {
+  sqlite
+    .prepare(
+      `INSERT INTO tactic_submission (match_id, team_id, created_by, form, slots_json, code, assign_json)
+       VALUES (?, ?, 1, ?, ?, '', ?)`,
+    )
+    .run(p.matchId, p.teamId, p.form ?? FORM, p.slotsJson, p.assignJson ?? "{}");
 }
 
 type LineupBody = {
@@ -328,6 +394,137 @@ describe("教练端赛前回显本队阵容", () => {
     expect(((await (await getLineup(freshEnv({ bind: null }).env, 802)).json()) as LineupBody).lineup).toBeNull();
     // 本队不参赛的场次（冠军杯第 2 轮只有红队一侧）
     expect(((await (await getLineup(freshEnv({ bind: 11 }).env, 811)).json()) as LineupBody).lineup).toBeNull();
+  });
+});
+
+// 教练端回显只读本队：不查对手 submission、不构建对手球员（省掉一半阵容读取）
+describe("教练端阵容回显只读本队", () => {
+  it("双方都提交阵容：只返回本队，只查本队 submission 且只构建本队球员", async () => {
+    const { env, sqlite } = freshEnv();
+    const def = FORMS.find((f) => f.value === FORM)!;
+    for (let i = 0; i < 11; i++) {
+      insertPlayer(sqlite, { id: 201 + i, teamId: 11, name: `蓝队${201 + i}` });
+    }
+    const blueSlots = def.pos.map((pos, i) => ({
+      lid: pos.lid,
+      position: pos.position,
+      player_id: 201 + i,
+    }));
+    insertSubmission(sqlite, {
+      matchId: 802,
+      teamId: 10,
+      slotsJson: JSON.stringify(lineupSlots()),
+      assignJson: JSON.stringify({ captain: 100 }),
+    });
+    insertSubmission(sqlite, {
+      matchId: 802,
+      teamId: 11,
+      slotsJson: JSON.stringify(blueSlots),
+    });
+
+    const rec = recordingDb(env.DB as D1Database);
+    env.DB = rec.db;
+
+    const redRes = await getLineup(env, 802);
+    expect(redRes.status).toBe(200);
+    const red = ((await redRes.json()) as LineupBody).lineup!;
+    expect(red.teamId).toBe(10);
+    expect(red.teamName).toBe("红队");
+    expect(red.starters.map((s) => s.playerId).sort((a, b) => a - b)).toEqual(
+      lineupSlots().map((s) => s.player_id).sort((a, b) => a - b),
+    );
+    expect(red.starters.every((s) => typeof s.name === "string" && !s.name.startsWith("蓝队"))).toBe(true);
+
+    const subQueries = rec.queries.filter((q) => q.sql.includes("FROM tactic_submission"));
+    expect(subQueries).toHaveLength(1);
+    expect(subQueries[0].sql).toContain("ts.team_id = ?");
+    expect(subQueries[0].args).toEqual([802, 10]);
+    const playerQueries = rec.queries.filter((q) => q.sql.includes("FROM player WHERE id IN"));
+    expect(playerQueries).toHaveLength(1);
+    expect(playerQueries[0].args.some((id) => typeof id === "number" && id >= 200)).toBe(false);
+    const metaQueries = rec.queries.filter((q) => q.sql.includes("FROM player_meta WHERE fc_id IN"));
+    expect(metaQueries).toHaveLength(1);
+    expect(metaQueries[0].args.some((id) => typeof id === "number" && id >= 200)).toBe(false);
+
+    // 绑到蓝队也只看蓝队那份，不碰红队
+    env.AUTH_DB = authDb(11);
+    rec.queries.length = 0;
+    const blueRes = await getLineup(env, 802);
+    expect(blueRes.status).toBe(200);
+    const blue = ((await blueRes.json()) as LineupBody).lineup!;
+    expect(blue.teamId).toBe(11);
+    expect(blue.teamName).toBe("蓝队");
+    expect(blue.starters.map((s) => s.playerId).sort((a, b) => a - b)).toEqual(
+      blueSlots.map((s) => s.player_id).sort((a, b) => a - b),
+    );
+    const blueSubQueries = rec.queries.filter((q) => q.sql.includes("FROM tactic_submission"));
+    expect(blueSubQueries).toHaveLength(1);
+    expect(blueSubQueries[0].args).toEqual([802, 11]);
+    const bluePlayerQueries = rec.queries.filter((q) => q.sql.includes("FROM player WHERE id IN"));
+    expect(bluePlayerQueries).toHaveLength(1);
+    expect(bluePlayerQueries[0].args.some((id) => typeof id === "number" && id < 200)).toBe(false);
+  });
+
+  it("对手阵容/球员数据损坏或额外时不影响本队回显", async () => {
+    const { env, sqlite } = freshEnv();
+    insertSubmission(sqlite, {
+      matchId: 802,
+      teamId: 10,
+      slotsJson: JSON.stringify(lineupSlots()),
+      assignJson: JSON.stringify({ captain: 101 }),
+    });
+    // 对手那条引用不存在的球员、带坏阵型与额外指派 id——本队读取根本不该碰它
+    insertSubmission(sqlite, {
+      matchId: 802,
+      teamId: 11,
+      slotsJson: JSON.stringify([
+        { kind: "bench", player_id: 102 },
+        { lid: 1, position: "GK", player_id: 434343 },
+      ]),
+      assignJson: JSON.stringify({ captain: 454545 }),
+      form: "不存在的阵型",
+    });
+
+    const rec = recordingDb(env.DB as D1Database);
+    env.DB = rec.db;
+
+    const res = await getLineup(env, 802);
+    expect(res.status).toBe(200);
+    const lineup = ((await res.json()) as LineupBody).lineup!;
+    expect(lineup.teamId).toBe(10);
+    expect(lineup.teamName).toBe("红队");
+    expect(lineup.form).toBe(FORM);
+    expect(lineup.starters).toHaveLength(11);
+    expect(lineup.starters.map((s) => s.playerId).sort((a, b) => a - b)).toEqual(
+      lineupSlots().map((s) => s.player_id).sort((a, b) => a - b),
+    );
+
+    const subQueries = rec.queries.filter((q) => q.sql.includes("FROM tactic_submission"));
+    expect(subQueries).toHaveLength(1);
+    expect(subQueries[0].args).toEqual([802, 10]);
+    expect(rec.queries.some((q) => q.sql.includes("FROM player WHERE id IN"))).toBe(true);
+    const boundArgs = rec.queries.flatMap((q) => q.args);
+    for (const bad of [102, 434343, 454545, 11]) {
+      expect(boundArgs).not.toContain(bad);
+    }
+  });
+
+  it("不存在 match 仍 404；存在但非本队参赛仍 200 {lineup:null} 且不读 tactic_submission", async () => {
+    const { env } = freshEnv({ bind: 11 });
+    const rec = recordingDb(env.DB as D1Database);
+    env.DB = rec.db;
+
+    const notFound = await getLineup(env, 99999);
+    expect(notFound.status).toBe(404);
+    expect(await notFound.json()).toEqual({ message: "比赛不存在" });
+    expect(rec.queries.some((q) => q.sql.includes("FROM tactic_submission"))).toBe(false);
+
+    rec.queries.length = 0;
+    // 冠军杯第 1 轮只有红队一侧，蓝队不参赛
+    const otherMatch = await getLineup(env, 810);
+    expect(otherMatch.status).toBe(200);
+    expect(await otherMatch.json()).toEqual({ lineup: null });
+    expect(rec.queries.some((q) => q.sql.includes("FROM tactic_submission"))).toBe(false);
   });
 });
 
@@ -527,6 +724,189 @@ describe("教练端球员赛季数据 BFF", () => {
     const p101 = body.players.find((p) => p.playerId === 101)!;
     expect(p101).toMatchObject({ position: "GK", stats: null });
     expect(body.degraded).toBe(true);
+  });
+
+  const playerStatsEnv = () => {
+    const recorded = recordingKV(new Map([["sess:tok-coach", JSON.stringify({ userId: 1 })]]));
+    const { env } = freshEnv();
+    env.KV = recorded.kv;
+    return { env, recorded };
+  };
+
+  it("成功但无赛季 total 的球员不算接口失败：degraded=true 但整包 TTL=600，且写单球员 600s 缓存", async () => {
+    const { env, recorded } = playerStatsEnv();
+    env.CLUB_API_BASE = "https://club.test";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/seasons/current")) return jsonResponse({ season: { season: 9 } });
+        const pid = Number(/\/api\/players\/(\d+)\/matches$/.exec(url)?.[1] ?? 0);
+        if (pid === 100) {
+          return jsonResponse({
+            player: { position: "ST" },
+            seasons: [{ season: 9, total: { appearances: 5, goals: 3 } }],
+          });
+        }
+        // 成功返回但没有赛季 total：统计降级为 null，但不是接口失败
+        return jsonResponse({ player: { position: "GK" }, seasons: [] });
+      }),
+    );
+
+    const res = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as CoachPlayerStatsResp;
+    expect(body.degraded).toBe(true);
+    expect(body.players.find((p) => p.playerId === 100)?.stats?.goals).toBe(3);
+    expect(body.players.find((p) => p.playerId === 101)).toMatchObject({ position: "GK", stats: null });
+
+    const wholePuts = recorded.puts.filter((p) => p.key === "cache:coach-player-stats:v2:10:9");
+    expect(wholePuts).toHaveLength(1);
+    expect(wholePuts[0]?.ttl).toBe(600);
+
+    const playerPuts = recorded.puts.filter((p) => p.key.startsWith("cache:coach-player-stat:v1:9:"));
+    expect(playerPuts).toHaveLength(11);
+    expect(playerPuts.every((p) => p.ttl === 600)).toBe(true);
+    const p101 = playerPuts.find((p) => p.key === "cache:coach-player-stat:v1:9:101");
+    expect(JSON.parse(p101!.value)).toEqual({ position: "GK", stats: null });
+    const p100 = playerPuts.find((p) => p.key === "cache:coach-player-stat:v1:9:100");
+    expect(JSON.parse(p100!.value)).toMatchObject({ position: "ST", stats: { goals: 3 } });
+  });
+
+  it("某球员 club 接口失败/503：整包 TTL=60、degraded=true，失败球员不写单球员缓存", async () => {
+    const { env, recorded } = playerStatsEnv();
+    env.CLUB_API_BASE = "https://club.test";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/seasons/current")) return jsonResponse({ season: { season: 9 } });
+        const pid = Number(/\/api\/players\/(\d+)\/matches$/.exec(url)?.[1] ?? 0);
+        if (pid === 101) return new Response("down", { status: 503 });
+        return jsonResponse({
+          player: { position: "ST" },
+          seasons: [{ season: 9, total: { appearances: 1 } }],
+        });
+      }),
+    );
+
+    const res = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as CoachPlayerStatsResp;
+    expect(body.degraded).toBe(true);
+    expect(body.players.find((p) => p.playerId === 101)?.stats).toBeNull();
+    expect(body.players.find((p) => p.playerId === 100)?.stats?.appearances).toBe(1);
+
+    const wholePuts = recorded.puts.filter((p) => p.key === "cache:coach-player-stats:v2:10:9");
+    expect(wholePuts).toHaveLength(1);
+    expect(wholePuts[0]?.ttl).toBe(60);
+
+    const playerPuts = recorded.puts.filter((p) => p.key.startsWith("cache:coach-player-stat:v1:9:"));
+    expect(playerPuts).toHaveLength(10); // 11 人里 101 失败，不写缓存
+    expect(playerPuts.every((p) => p.ttl === 600)).toBe(true);
+    expect(playerPuts.map((p) => p.key)).not.toContain("cache:coach-player-stat:v1:9:101");
+    expect(playerPuts.map((p) => p.key)).toContain("cache:coach-player-stat:v1:9:100");
+  });
+
+  it("删除整包缓存后再次请求：成功/无数据球员命中单球员缓存，不再打 club", async () => {
+    const { env, recorded } = playerStatsEnv();
+    env.CLUB_API_BASE = "https://club.test";
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push(url);
+        if (url.endsWith("/api/seasons/current")) return jsonResponse({ season: { season: 9 } });
+        const pid = Number(/\/api\/players\/(\d+)\/matches$/.exec(url)?.[1] ?? 0);
+        if (pid === 100) {
+          return jsonResponse({
+            player: { position: "ST" },
+            seasons: [{ season: 9, total: { appearances: 4, goals: 1 } }],
+          });
+        }
+        return jsonResponse({ player: { position: "GK" }, seasons: [] });
+      }),
+    );
+
+    const first = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(first.status).toBe(200);
+    expect(calls).toHaveLength(12); // 当前赛季 + 11 名球员
+
+    await env.KV.delete("cache:coach-player-stats:v2:10:9");
+    const second = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(second.status).toBe(200);
+    const body = (await second.json()) as CoachPlayerStatsResp;
+    expect(calls).toHaveLength(12); // 单球员缓存全命中，无新增 club 请求
+    expect(body.degraded).toBe(true);
+    expect(body.players.find((p) => p.playerId === 100)?.stats?.goals).toBe(1);
+    expect(body.players.find((p) => p.playerId === 101)).toMatchObject({ position: "GK", stats: null });
+
+    const wholePuts = recorded.puts.filter((p) => p.key === "cache:coach-player-stats:v2:10:9");
+    expect(wholePuts).toHaveLength(2);
+    expect(wholePuts.every((p) => p.ttl === 600)).toBe(true);
+  });
+
+  it("CLUB_API_BASE 缺失时仍 60s 整包缓存、degraded=true，且不写单球员缓存", async () => {
+    const { env, recorded } = playerStatsEnv();
+    const fetchMock = vi.fn(async () => jsonResponse({}));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as CoachPlayerStatsResp;
+    expect(body.season).toBeNull();
+    expect(body.players.every((p) => p.stats === null)).toBe(true);
+    expect(body.degraded).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const wholePuts = recorded.puts.filter((p) => p.key === "cache:coach-player-stats:v2:10:unknown");
+    expect(wholePuts).toHaveLength(1);
+    expect(wholePuts[0]?.ttl).toBe(60);
+    expect(recorded.puts.some((p) => p.key.startsWith("cache:coach-player-stat:v1:"))).toBe(false);
+  });
+
+  it("赛季不可用时仍 60s 整包缓存、degraded=true，且不写单球员缓存", async () => {
+    const { env, recorded } = playerStatsEnv();
+    env.CLUB_API_BASE = "https://club.test";
+    const fetchMock = vi.fn(async () => new Response("down", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await app.request(
+      "/api/coach/me/player-stats",
+      { headers: { Cookie: "whl_session=tok-coach" } },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as CoachPlayerStatsResp;
+    expect(body.season).toBeNull();
+    expect(body.degraded).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1); // 仅尝试取当前赛季，无赛季不逐个查球员
+
+    const wholePuts = recorded.puts.filter((p) => p.key === "cache:coach-player-stats:v2:10:unknown");
+    expect(wholePuts).toHaveLength(1);
+    expect(wholePuts[0]?.ttl).toBe(60);
+    expect(recorded.puts.some((p) => p.key.startsWith("cache:coach-player-stat:v1:"))).toBe(false);
   });
 });
 
@@ -956,6 +1336,104 @@ describe("教练端本队赛季（/me/season）", () => {
       opponent: { teamId: 11, name: "蓝队" },
       opponentRecord: { won: 1, drawn: 0, lost: 1 },
     });
+  });
+
+  it("多个非淘汰阶段：只读目标阶段积分榜，standing/对手/近况与旧口径一致", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite.prepare("UPDATE stage SET kind = 'group' WHERE id = 70").run();
+    sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (71, 7, 'group', 2)").run();
+    sqlite.prepare("UPDATE match SET score_home = 2, score_away = 1 WHERE id = 800").run();
+    sqlite.prepare("UPDATE match SET score_home = 0, score_away = 2 WHERE id = 801").run();
+    // 目标阶段（70）与另一个小组阶段（71）都有积分榜；71 是干扰项，任何字段都不该进入响应
+    const ins = sqlite.prepare(
+      "INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    ins.run(70, 500, 2, 2, 0, 0, 7, 4, 1);
+    ins.run(70, 501, 2, 0, 1, 1, 1, 2, 4);
+    ins.run(71, 500, 1, 1, 0, 0, 3, 9, 0);
+    ins.run(71, 501, 1, 0, 0, 1, 0, 0, 9);
+
+    const { db, queries } = recordingDb(env.DB);
+    const season = (await seasonOf({ ...env, DB: db }, "?tournamentId=7"))!;
+    expect(season).toMatchObject({
+      tournamentId: 7,
+      entryId: 500,
+      stageId: 70,
+      stageKind: "group",
+      stageLabel: "小组赛",
+    });
+    expect(season.summary).toMatchObject({
+      played: 2,
+      won: 2,
+      drawn: 0,
+      lost: 0,
+      goalsFor: 4,
+      goalsAgainst: 1,
+      goalDiff: 3,
+      points: 7,
+      rank: 1,
+      rankLabel: "1st",
+      form: ["W", "W"],
+    });
+    expect(season.nextMatch).toMatchObject({
+      id: 802,
+      opponent: { teamId: 11, name: "蓝队" },
+      opponentRecord: { won: 0, drawn: 1, lost: 1 },
+    });
+
+    // 积分榜只按目标阶段读一次；旧实现会遍历赛事全部非淘汰阶段（70 与 71 各查一次）
+    const standingQueries = queries.filter((q) => /FROM\s+standing\b/i.test(q.sql));
+    expect(standingQueries).toHaveLength(1);
+    expect(standingQueries[0].args).toEqual([70]);
+    const stageFinishedQueries = queries.filter((q) =>
+      /FROM\s+match\s+WHERE\s+stage_id\s*=\s*\?/i.test(q.sql),
+    );
+    expect(stageFinishedQueries.map((q) => q.args)).toEqual([[70]]);
+    // 也不再拉全赛事非淘汰阶段清单（config_json 只在同分规则读取时查 tournament，不查 stage）
+    expect(queries.some((q) => /config_json\s+FROM\s+stage/i.test(q.sql))).toBe(false);
+  });
+
+  it("目标阶段是淘汰赛：不读积分榜，summary 仍回落本队完赛聚合", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (13, 1, '季后赛', 'single_elim', 'running', 1, '2026-04-01T00:00:00Z')",
+      )
+      .run();
+    sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (93, 13, 'elim', 1)").run();
+    sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (94, 13, 'group', 2)").run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (620, 13, 10, 1)").run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (621, 13, 11, 2)").run();
+    const m = sqlite.prepare(
+      "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status, score_home, score_away, finished_at) VALUES (?, ?, ?, 1, 620, ?, ?, ?, ?, ?)",
+    );
+    m.run(850, 93, 1, 621, "finished", 3, 1, "2026-04-05T10:00:00Z");
+    m.run(851, 93, 2, null, "pending", null, null, null);
+    // 同赛事还有小组阶段积分榜：目标阶段是淘汰赛，这份榜任何字段都不该被读取
+    sqlite
+      .prepare(
+        "INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga) VALUES (94, NULL, 620, 1, 1, 0, 0, 3, 9, 0)",
+      )
+      .run();
+
+    const { db, queries } = recordingDb(env.DB);
+    const season = (await seasonOf({ ...env, DB: db }, "?tournamentId=13"))!;
+    expect(season).toMatchObject({ stageId: 93, stageKind: "elim", stageLabel: "淘汰赛" });
+    expect(season.nextMatch?.id).toBe(851);
+    expect(season.summary).toMatchObject({
+      played: 1,
+      won: 1,
+      drawn: 0,
+      lost: 0,
+      goalsFor: 3,
+      goalsAgainst: 1,
+      goalDiff: 2,
+      points: null,
+      rank: null,
+      rankLabel: null,
+      form: ["W"],
+    });
+    expect(queries.filter((q) => /FROM\s+standing\b/i.test(q.sql))).toEqual([]);
   });
 
   it("本队没有任何报名：season 为 null（200）", async () => {
