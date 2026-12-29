@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { downloadCanvas } from "../lib/share";
+import {
+  downloadCanvas,
+  shareFontsReady,
+  shareFontsTimeoutVersion,
+  warmShareFonts,
+} from "../lib/share";
 
 // 分享预览弹窗：绘制分享卡 + 保存/转发 + 复制链接
 // 微信内置浏览器不支持 <a download>，预览必须用 <img>（长按可保存/转发/识别二维码）；
@@ -31,8 +36,27 @@ export function ShareDialog({
   const [copyFallback, setCopyFallback] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [canShareFiles, setCanShareFiles] = useState(false);
+  // 字体超时回退后字体才到达时递增，触发一次重绘换成正式字体
+  const [fontRedrawTick, setFontRedrawTick] = useState(0);
   // 微信内置浏览器（Android X5 / iOS WKWebView）没有下载与地址栏，靠长按图片保存
   const isWeChat = /MicroMessenger/i.test(navigator.userAgent);
+
+  // 挂载即预热分享字体（不等弹窗打开）：空闲时执行，避免与首屏资源抢带宽
+  useEffect(() => {
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const run = () => {
+      void warmShareFonts();
+    };
+    if (typeof w.requestIdleCallback === "function") {
+      const id = w.requestIdleCallback(run, { timeout: 1500 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = setTimeout(run, 300);
+    return () => clearTimeout(timer);
+  }, []);
 
   // 每次打开重置弹窗状态；绘制拆到独立 effect 以便 redrawKey 触发重绘
   useEffect(() => {
@@ -50,6 +74,7 @@ export function ShareDialog({
   useEffect(() => {
     if (!open) return;
     const seq = ++drawSeq.current;
+    const timeoutMark = shareFontsTimeoutVersion();
     const canvas = document.createElement("canvas");
     Promise.resolve(drawRef.current(canvas))
       .then(() => {
@@ -58,6 +83,14 @@ export function ShareDialog({
         snapshotRef.current = canvas;
         setImgSrc(src);
         setErr(null);
+        // 本次绘制曾因字体超时回退：字体随后到达且加载成功时自动重绘
+        if (shareFontsTimeoutVersion() > timeoutMark) {
+          void warmShareFonts().then((ok) => {
+            if (!ok || !shareFontsReady()) return;
+            if (drawSeq.current !== seq) return;
+            setFontRedrawTick((n) => n + 1);
+          });
+        }
       })
       .catch(() => {
         if (drawSeq.current !== seq) return;
@@ -67,7 +100,7 @@ export function ShareDialog({
       // redrawKey 变化或关窗：使在途请求失效
       drawSeq.current++;
     };
-  }, [open, redrawKey]);
+  }, [open, redrawKey, fontRedrawTick]);
 
   // 系统分享面板（带图片文件）的可用性探测：只针对已发布的最新快照
   useEffect(() => {
@@ -144,6 +177,11 @@ export function ShareDialog({
             ✕
           </button>
         </div>
+        {!imgSrc && !err && (
+          <div className="share-loading" role="status">
+            正在生成分享图…
+          </div>
+        )}
         {imgSrc && <img className="share-canvas" src={imgSrc} alt={title} />}
         {err && (
           <p className="error-msg" role="alert">
@@ -163,7 +201,7 @@ export function ShareDialog({
         {controls}
         <div className="share-actions">
           {(canShareFiles || !isWeChat) && (
-            <button type="button" className="btn" onClick={save}>
+            <button type="button" className="btn" onClick={save} disabled={!imgSrc}>
               {canShareFiles ? "转发 / 保存" : "保存图片"}
             </button>
           )}

@@ -2205,6 +2205,14 @@ button.add-stage {
   border-radius: 10px;
   background: var(--pitch-deep);
 }
+.share-loading {
+  min-height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 14px;
+}
 .share-actions {
   display: flex;
   gap: 10px;
