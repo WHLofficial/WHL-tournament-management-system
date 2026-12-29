@@ -53,6 +53,37 @@ const X_AXIS_HEIGHT = 30;
 const MARGIN_BOTTOM = 4;
 
 /**
+ * 按指针相对绘图区的 X 坐标解析所在轮次档位，几何与 anchorForTrendPoint 一致：
+ * 内绘图区为 [30, plotWidth - 12]，各档等分内宽。
+ * 超出内绘图区（含 0.5px 边缘容差）、尺寸/轮数非法或非有限值时返回 null。
+ */
+export function trendRoundIndexAtX(
+  plotWidth: number,
+  plotX: number,
+  roundCount: number,
+): number | null {
+  if (
+    !Number.isFinite(plotWidth) ||
+    !Number.isFinite(plotX) ||
+    !Number.isFinite(roundCount)
+  ) {
+    return null;
+  }
+  if (plotWidth <= 0 || roundCount <= 0) return null;
+  const innerWidth = plotWidth - AXIS_LEFT - MARGIN_RIGHT;
+  if (innerWidth <= 0) return null;
+  const edgeTolerance = 0.5;
+  if (
+    plotX < AXIS_LEFT - edgeTolerance ||
+    plotX > plotWidth - MARGIN_RIGHT + edgeTolerance
+  ) {
+    return null;
+  }
+  const index = Math.floor(((plotX - AXIS_LEFT) / innerWidth) * roundCount);
+  return Math.min(Math.max(index, 0), roundCount - 1);
+}
+
+/**
  * 按数据点计算锚点坐标：
  * x = 30 + (plotW - 42) * ((index + 0.5) / count)：默认类目轴把点画在档位中点
  * （单轮自然为 0.5，即绘图区水平中点）；

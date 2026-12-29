@@ -25,7 +25,11 @@ import {
   type TrendTeam,
   type TrendTeamInput,
 } from "../lib/rankTrend";
-import { anchorForTrendPoint, computePinnedPosition } from "../lib/rankTrendOverlay";
+import {
+  anchorForTrendPoint,
+  computePinnedPosition,
+  trendRoundIndexAtX,
+} from "../lib/rankTrendOverlay";
 
 export type RankTrendChartProps = {
   rows: TrendTeamInput[];
@@ -308,8 +312,22 @@ export default function RankTrendChart({
       })
     : null;
 
-  const handleChartClick = (state: ChartClickState | undefined) => {
-    const clicked = resolveClickRound(state, model.rounds);
+  // Recharts 3 的点击回调里的 activeLabel 来自 hover 交互状态（mousemove 节流异步更新），
+  // 首次点击/触屏点按或换位再点时可能是空或陈旧值；优先按指针位置解析轮次，缺失时回退到 state。
+  const handleChartClick = (
+    state: ChartClickState | undefined,
+    event?: { clientX?: number },
+  ) => {
+    const plotEl = plotRef.current;
+    const clientX = event?.clientX;
+    let pointerRound: number | null = null;
+    if (typeof clientX === "number" && Number.isFinite(clientX) && plotEl) {
+      const width = plotEl.clientWidth;
+      const x = clientX - plotEl.getBoundingClientRect().left;
+      const index = trendRoundIndexAtX(width, x, model.rounds.length);
+      pointerRound = index === null ? null : (model.rounds[index]?.round ?? null);
+    }
+    const clicked = pointerRound ?? resolveClickRound(state, model.rounds);
     setKeyboardRound(null);
     setPinnedRound((previous) => {
       if (clicked === null) return null;

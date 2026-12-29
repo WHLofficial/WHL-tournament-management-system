@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cloneElement, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import RankTrendChart from "../src/components/RankTrendChart";
+import { anchorForTrendPoint } from "../src/lib/rankTrendOverlay";
 import type { TrendTeamInput } from "../src/lib/rankTrend";
 import type { StandingTrendPointDTO } from "../shared/types";
 
@@ -23,7 +24,9 @@ const chartMock = vi.hoisted(() => ({
   xAxes: [] as Array<Record<string, unknown>>,
   referenceLines: [] as Array<Record<string, unknown>>,
   tooltips: [] as Array<Record<string, unknown>>,
-  lastClick: null as ((state: unknown) => void) | null,
+  lastClick: null as
+    | ((state: unknown, event?: { clientX?: number }) => void)
+    | null,
 }));
 
 function resetChartMock() {
@@ -50,7 +53,10 @@ vi.mock("recharts", async () => {
       const { children, ...rest } = props;
       chartMock.lineChartProps.push(rest);
       if (typeof props.onClick === "function") {
-        chartMock.lastClick = props.onClick as (state: unknown) => void;
+        chartMock.lastClick = props.onClick as (
+          state: unknown,
+          event?: { clientX?: number },
+        ) => void;
       }
       return React.createElement("div", { "data-testid": "line-chart" }, children as never);
     },
@@ -885,6 +891,82 @@ describe("RankTrendChart 方案 A", () => {
         "第 17 轮：甲队 该轮无数据",
       );
       expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+    } finally {
+      restore();
+    }
+  });
+
+  it("首次点击按指针 X 解析轮次：无 hover 状态也能钉住，且指针位置优先于陈旧 activeLabel", () => {
+    const restore = mockLayout(600, 236, 140, 110);
+    try {
+      mount(<RankTrendChart rows={rows} />);
+      const plot = host!.querySelector('[data-testid="rank-trend-plot"]') as HTMLElement;
+      // 绘图区左边界在视口 x=100，宽 600（内宽 600 - 30 - 12 = 558，3 轮每档 186）
+      plot.getBoundingClientRect = () =>
+        ({
+          left: 100,
+          top: 0,
+          right: 700,
+          bottom: 236,
+          width: 600,
+          height: 236,
+          x: 100,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      const xForRoundIndex = (index: number) =>
+        anchorForTrendPoint({
+          plotWidth: 600,
+          plotHeight: 236,
+          roundIndex: index,
+          roundCount: 3,
+          rank: 1,
+          tickMax: 3,
+        }).x;
+
+      const pinnedText = () =>
+        plot.querySelector(".rank-trend-tooltip--pinned")?.textContent ?? "";
+
+      // 首次点击：state 完全没有 activeLabel/activePayload（Recharts 首次点击的真实情况）
+      act(() => chartMock.lastClick!(undefined, { clientX: 100 + xForRoundIndex(0) }));
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+      expect(pinnedText()).toContain("第 16 轮");
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 16 轮后：甲队 第 1 名 · 3 分 · 净胜 +2 · 已赛 1 场",
+      );
+
+      // 第二次点到新位置：按新指针位置钉住第 18 轮，而不是停留/取消上一轮
+      act(() => chartMock.lastClick!(undefined, { clientX: 100 + xForRoundIndex(2) }));
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+      expect(pinnedText()).toContain("第 18 轮");
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 18 轮后：甲队 第 1 名 · 9 分 · 净胜 +5 · 已赛 3 场",
+      );
+
+      // 同一指针位置再点：仍按同轮切换取消
+      act(() => chartMock.lastClick!(undefined, { clientX: 100 + xForRoundIndex(2) }));
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+
+      // 指针位置优先于 state 里陈旧的 activeLabel（旧轮次 A，指针指向轮次 B）
+      act(() =>
+        chartMock.lastClick!(
+          { activeLabel: "第 16 轮" },
+          { clientX: 100 + xForRoundIndex(1) },
+        ),
+      );
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+      expect(pinnedText()).toContain("第 17 轮");
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 17 轮后：甲队 第 2 名 · 4 分 · 净胜 +1 · 已赛 2 场",
+      );
+
+      // 指针落在左轴之外/无 clientX 时，回退到 state 解析
+      act(() =>
+        chartMock.lastClick!({ activeLabel: "第 16 轮" }, { clientX: 100 + 10 }),
+      );
+      expect(pinnedText()).toContain("第 16 轮");
+      act(() => chartMock.lastClick!({ activeLabel: "第 17 轮" }));
+      expect(pinnedText()).toContain("第 17 轮");
     } finally {
       restore();
     }

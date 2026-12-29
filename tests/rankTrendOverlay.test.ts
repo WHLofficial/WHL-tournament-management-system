@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   anchorForTrendPoint,
   computePinnedPosition,
+  trendRoundIndexAtX,
 } from "../src/lib/rankTrendOverlay";
 
 describe("computePinnedPosition 钉住气泡定位", () => {
@@ -150,5 +151,80 @@ describe("anchorForTrendPoint 数据锚点", () => {
     });
     expect(anchor.y).toBe(8);
     expect(Number.isFinite(anchor.y)).toBe(true);
+  });
+});
+
+describe("trendRoundIndexAtX 按指针 X 解析轮次档位", () => {
+  // 内宽 = 328 - 30(左轴) - 12(右边距) = 286；每档 286/15 ≈ 19.0667
+  const width = 328;
+  const count = 15;
+  const innerWidth = width - 30 - 12;
+  const band = innerWidth / count;
+  const firstCenter = 30 + band / 2;
+  const lastCenter = 30 + band * (count - 0.5);
+  const firstBoundary = 30 + band;
+
+  it("左轴外、右内边外返回 null；边界内包含容差", () => {
+    expect(trendRoundIndexAtX(width, 29, count)).toBeNull();
+    expect(trendRoundIndexAtX(width, 29.6, count)).toBe(0);
+    expect(trendRoundIndexAtX(width, 30, count)).toBe(0);
+    expect(trendRoundIndexAtX(width, 317, count)).toBeNull();
+    expect(trendRoundIndexAtX(width, 316, count)).toBe(14);
+    expect(trendRoundIndexAtX(width, 316.4, count)).toBe(14);
+  });
+
+  it("各档中心、首档边界前后落到对应档位", () => {
+    expect(firstCenter).toBeCloseTo(39.5333333, 6);
+    expect(trendRoundIndexAtX(width, firstCenter, count)).toBe(0);
+    expect(trendRoundIndexAtX(width, firstBoundary - 0.01, count)).toBe(0);
+    expect(trendRoundIndexAtX(width, firstBoundary + 0.01, count)).toBe(1);
+    expect(lastCenter).toBeCloseTo(306.4666667, 6);
+    expect(trendRoundIndexAtX(width, lastCenter, count)).toBe(14);
+    for (let i = 0; i < count; i += 1) {
+      const center = 30 + innerWidth * ((i + 0.5) / count);
+      expect(trendRoundIndexAtX(width, center, count)).toBe(i);
+    }
+  });
+
+  it("单轮时整个内宽都落到第 0 轮", () => {
+    expect(trendRoundIndexAtX(width, 173, 1)).toBe(0);
+    expect(trendRoundIndexAtX(width, 30, 1)).toBe(0);
+    expect(trendRoundIndexAtX(width, 316, 1)).toBe(0);
+  });
+
+  it("绘图区过窄/零宽/负宽、非法轮数、非有限值都返回 null", () => {
+    expect(trendRoundIndexAtX(30, 30, count)).toBeNull();
+    expect(trendRoundIndexAtX(42, 30, count)).toBeNull();
+    expect(trendRoundIndexAtX(0, 0, count)).toBeNull();
+    expect(trendRoundIndexAtX(-100, 30, count)).toBeNull();
+    expect(trendRoundIndexAtX(width, 173, 0)).toBeNull();
+    expect(trendRoundIndexAtX(width, 173, -3)).toBeNull();
+    expect(trendRoundIndexAtX(Number.NaN, 173, count)).toBeNull();
+    expect(trendRoundIndexAtX(width, Number.NaN, count)).toBeNull();
+    expect(trendRoundIndexAtX(width, 173, Number.NaN)).toBeNull();
+    expect(trendRoundIndexAtX(Number.POSITIVE_INFINITY, 173, count)).toBeNull();
+    expect(trendRoundIndexAtX(width, Number.POSITIVE_INFINITY, count)).toBeNull();
+    expect(trendRoundIndexAtX(width, 173, Number.POSITIVE_INFINITY)).toBeNull();
+  });
+
+  it("20 队宽度抽样：每档中心都与 anchorForTrendPoint 的锚点 X 对齐", () => {
+    const plotWidth = 640;
+    const roundCount = 20;
+    for (let i = 0; i < roundCount; i += 1) {
+      const anchorX = anchorForTrendPoint({
+        plotWidth,
+        plotHeight: 236,
+        roundIndex: i,
+        roundCount,
+        rank: 1,
+        tickMax: 20,
+      }).x;
+      expect(trendRoundIndexAtX(plotWidth, anchorX, roundCount)).toBe(i);
+    }
+    // 内宽 = 640 - 42 = 598，每档 29.9
+    expect(trendRoundIndexAtX(plotWidth, 30, roundCount)).toBe(0);
+    expect(trendRoundIndexAtX(plotWidth, 628, roundCount)).toBe(19);
+    expect(trendRoundIndexAtX(plotWidth, 30 + (598 / 20) * 3 + 0.01, roundCount)).toBe(3);
+    expect(trendRoundIndexAtX(plotWidth, 30 + (598 / 20) * 3 - 0.01, roundCount)).toBe(2);
   });
 });
