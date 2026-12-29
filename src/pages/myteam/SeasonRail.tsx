@@ -1,5 +1,5 @@
 // 右栏：赛季状态（排名/积分/四格）+ 最近五场/接下来五场 + 完整赛程入口。
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import RankTrendChart from "../../components/RankTrendChart";
 import {
@@ -55,6 +55,21 @@ export function SeasonRail({
     : season?.nextMatches ?? [];
   const matches = tab === "recent" ? recentMatches : nextMatches;
   const emptyText = tab === "recent" ? "还没有已完赛" : "没有待开比赛";
+  // 稳定同一赛季/同一队的行引用，避免父组件重渲染时清掉图表的钉住/键盘状态。
+  const rankTrendRows = useMemo(
+    () =>
+      season
+        ? [
+            {
+              teamId: season.team.id,
+              teamName: season.team.name,
+              teamLogoUrl: season.team.logoUrl,
+              rankTrend: season.summary.rankTrend,
+            },
+          ]
+        : [],
+    [season],
+  );
 
   return (
     <div className="mt-rail">
@@ -135,14 +150,7 @@ export function SeasonRail({
       {season && !seasonErr && season.summary.rank != null && (
         <RankTrendChart
           className="mt-rank-trend"
-          rows={[
-            {
-              teamId: season.team.id,
-              teamName: season.team.name,
-              teamLogoUrl: season.team.logoUrl,
-              rankTrend: season.summary.rankTrend,
-            },
-          ]}
+          rows={rankTrendRows}
           mode="single"
           title="排名走势"
           height={176}

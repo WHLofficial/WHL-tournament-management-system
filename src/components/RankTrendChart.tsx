@@ -312,6 +312,7 @@ export default function RankTrendChart({
               domain={yDomain}
               allowDecimals={false}
               ticks={yTicks}
+              interval={0}
               width={30}
               tick={{ fontSize: 12 }}
             />

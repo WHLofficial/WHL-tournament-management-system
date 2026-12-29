@@ -231,6 +231,7 @@ describe("RankTrendChart 方案 A", () => {
     expect(yAxis.reversed).toBe(true);
     expect(yAxis.domain).toEqual([1, 3]);
     expect(yAxis.ticks).toEqual([1, 2, 3]);
+    expect(yAxis.interval).toBe(0);
     expect(yAxis.allowDecimals).toBe(false);
     expect(chartMock.lineChartProps.at(-1)!.accessibilityLayer).toBe(false);
     expect(chartMock.xAxes.at(-1)!.interval).toBe("preserveStartEnd");
