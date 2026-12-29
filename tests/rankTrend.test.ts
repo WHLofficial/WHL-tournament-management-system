@@ -93,6 +93,26 @@ describe("rankTrend 纯函数", () => {
     expect(rankTickValues(2)).toEqual([1, 2]);
   });
 
+  it("buildRankTrendModel：displayRound 非正整数时整点丢弃（不回退阶段内 round）", () => {
+    const model = buildRankTrendModel([
+      {
+        teamId: 12,
+        teamName: "非法总轮次队",
+        rankTrend: [
+          // 非 null 的 displayRound 必须是正整数：0 / 负数 / 小数都拒绝整点，
+          // 不能静默回退成阶段内 round（否则会生成「第 0 轮」等非法键）。
+          { round: 1, displayRound: 0, rank: 1, played: 1, pts: 3, goalDiff: 1 },
+          { round: 2, displayRound: -3, rank: 1, played: 2, pts: 6, goalDiff: 2 },
+          { round: 3, displayRound: 1.5, rank: 1, played: 3, pts: 9, goalDiff: 3 },
+        ],
+      },
+    ]);
+
+    expect(model.rounds).toEqual([]);
+    expect(model.roundCount).toBe(0);
+    expect(model.teams[0].points).toEqual([]);
+  });
+
   it("buildRankTrendModel：同队重复规范轮次键保留首个，混合 displayRound 轮次按数值升序", () => {
     const model = buildRankTrendModel([
       {

@@ -67,28 +67,41 @@ describe("computePinnedPosition 钉住气泡定位", () => {
 describe("anchorForTrendPoint 数据锚点", () => {
   const plot = { plotWidth: 320, plotHeight: 236 };
 
-  it("首轮第 1 名锚定绘图区左上布局点（左轴 30、上边距 8）", () => {
-    expect(
+  it("三轮时锚定各档位中点（76.333… / 169 / 261.666…）且第 1 名贴顶部", () => {
+    const anchors = [0, 1, 2].map((roundIndex) =>
       anchorForTrendPoint({
         ...plot,
-        roundIndex: 0,
+        roundIndex,
         roundCount: 3,
         rank: 1,
         tickMax: 12,
       }),
-    ).toEqual({ x: 30, y: 8 });
+    );
+    expect(anchors[0].x).toBeCloseTo(76.3333333333, 6);
+    expect(anchors[1].x).toBeCloseTo(169, 6);
+    expect(anchors[2].x).toBeCloseTo(261.6666666667, 6);
+    for (const anchor of anchors) expect(anchor.y).toBe(8);
   });
 
-  it("末轮锚定右侧边距内（320 - 12）", () => {
+  it("两轮时锚定左右档位中点（99.5 / 238.5）", () => {
     expect(
       anchorForTrendPoint({
         ...plot,
-        roundIndex: 2,
-        roundCount: 3,
+        roundIndex: 0,
+        roundCount: 2,
         rank: 1,
         tickMax: 12,
       }).x,
-    ).toBe(308);
+    ).toBe(99.5);
+    expect(
+      anchorForTrendPoint({
+        ...plot,
+        roundIndex: 1,
+        roundCount: 2,
+        rank: 1,
+        tickMax: 12,
+      }).x,
+    ).toBe(238.5);
   });
 
   it("最大名次锚定绘图区底部内收 42（XAxis 30 + 底边距 4 + 上边距 8）", () => {
@@ -115,16 +128,16 @@ describe("anchorForTrendPoint 数据锚点", () => {
     ).toBe(169);
   });
 
-  it("该队该轮无点时锚定 X、整图垂直居中", () => {
-    expect(
-      anchorForTrendPoint({
-        ...plot,
-        roundIndex: 1,
-        roundCount: 3,
-        rank: null,
-        tickMax: 12,
-      }),
-    ).toEqual({ x: 169, y: 118 });
+  it("该队该轮无点时锚定该轮档位 X（非中点）、整图垂直居中", () => {
+    const anchor = anchorForTrendPoint({
+      ...plot,
+      roundIndex: 2,
+      roundCount: 3,
+      rank: null,
+      tickMax: 12,
+    });
+    expect(anchor.x).toBeCloseTo(261.6666666667, 6);
+    expect(anchor.y).toBe(118);
   });
 
   it("tickMax=1 时不除零", () => {

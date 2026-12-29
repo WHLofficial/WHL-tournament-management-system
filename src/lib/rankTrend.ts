@@ -28,8 +28,9 @@ export type TrendSeriesPoint = {
 export type TrendTeam = TrendTeamInput & { points: TrendSeriesPoint[] };
 
 /**
- * 校验并规范化单个趋势点；任一点字段非法即丢弃（不静默改成默认值）。
- * 阶段内 round 仍需为正整数，displayRound 为 null 或整数（不收紧既有校验）。
+ * 校验并规范化单个趋势点；任一点字段非法即整点丢弃（不静默改成默认值）。
+ * 阶段内 round 与 displayRound（非 null 时）均需为正整数；非法 displayRound
+ * 直接拒绝该点，不回退到阶段内 round（避免生成「第 0 轮」等非法轮次键）。
  */
 function normalizePoint(raw: unknown): TrendSeriesPoint | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -45,7 +46,12 @@ function normalizePoint(raw: unknown): TrendSeriesPoint | null {
   if (typeof played !== "number" || !Number.isInteger(played) || played < 0) return null;
   if (typeof pts !== "number" || !Number.isFinite(pts)) return null;
   if (typeof goalDiff !== "number" || !Number.isFinite(goalDiff)) return null;
-  if (displayRound !== null && (typeof displayRound !== "number" || !Number.isInteger(displayRound))) {
+  if (
+    displayRound !== null &&
+    (typeof displayRound !== "number" ||
+      !Number.isInteger(displayRound) ||
+      displayRound <= 0)
+  ) {
     return null;
   }
   return {

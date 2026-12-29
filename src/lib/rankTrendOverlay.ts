@@ -54,16 +54,17 @@ const MARGIN_BOTTOM = 4;
 
 /**
  * 按数据点计算锚点坐标：
- * x = 30 + (plotW - 42) * ratio（单轮取绘图区水平中点）；
+ * x = 30 + (plotW - 42) * ((index + 0.5) / count)：默认类目轴把点画在档位中点
+ * （单轮自然为 0.5，即绘图区水平中点）；
  * y = 8 + (plotH - 42) * ((rank - 1) / max(1, tickMax - 1))；
- * 无 rank（该队该轮无点）时锚 X、取整图垂直中点 plotH / 2。
+ * 无 rank（该队该轮无点）时锚该轮档位 X、取整图垂直中点 plotH / 2。
  */
 export function anchorForTrendPoint(input: TrendPointAnchorInput): { x: number; y: number } {
   const plotW = Math.max(0, input.plotWidth);
   const plotH = Math.max(0, input.plotHeight);
   const count = Math.max(1, input.roundCount);
   const index = Math.min(Math.max(0, input.roundIndex), count - 1);
-  const ratio = count <= 1 ? 0.5 : index / (count - 1);
+  const ratio = (index + 0.5) / count;
   const x = AXIS_LEFT + (plotW - AXIS_LEFT - MARGIN_RIGHT) * ratio;
   if (input.rank === null || !Number.isFinite(input.rank)) {
     return { x, y: plotH / 2 };
