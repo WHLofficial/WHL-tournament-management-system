@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import {
   CartesianGrid,
   Line,
@@ -18,6 +25,7 @@ import {
   type TrendTeam,
   type TrendTeamInput,
 } from "../lib/rankTrend";
+import { anchorForTrendPoint, computePinnedPosition } from "../lib/rankTrendOverlay";
 
 export type RankTrendChartProps = {
   rows: TrendTeamInput[];
@@ -25,6 +33,10 @@ export type RankTrendChartProps = {
   title?: string;
   height?: number;
   className?: string;
+  /** 纵轴排名域上限（联赛/小组队数等）；缺省时沿用旧回退逻辑 */
+  rankDomainMax?: number;
+  /** 是否使用了跨阶段总名次映射 */
+  rankTrendOverall?: boolean;
 };
 
 type ChartClickState = {
@@ -103,6 +115,8 @@ export default function RankTrendChart({
   title = "排名走势",
   height,
   className,
+  rankDomainMax,
+  rankTrendOverall = false,
 }: RankTrendChartProps) {
   const model = useMemo(() => buildRankTrendModel(rows), [rows]);
   const isEmpty =
@@ -153,6 +167,78 @@ export default function RankTrendChart({
 
   const extent = useMemo(() => trendExtent(model.teams), [model]);
 
+  const resolvedHeight = height ?? (mode === "single" ? 180 : 236);
+  const lastRound = model.rounds[model.rounds.length - 1] ?? null;
+  const panelRoundNumber = pinnedRound ?? keyboardRound;
+  const activeRoundNumber = panelRoundNumber ?? lastRound?.round ?? null;
+  const activeRound =
+    activeRoundNumber !== null
+      ? (model.rounds.find((round) => round.round === activeRoundNumber) ?? lastRound)
+      : null;
+  const panelRound =
+    panelRoundNumber !== null
+      ? (model.rounds.find((round) => round.round === panelRoundNumber) ?? null)
+      : null;
+
+  // 纵轴域：优先采用后端给出的完整联赛/小组队数（rankDomainMax），缺省时
+  // 保留旧回退（单队按极值、多队收敛到队数），且域始终不小于已出现的最大名次。
+  const domain =
+    Number.isFinite(rankDomainMax) && (rankDomainMax as number) > 0
+      ? Math.floor(rankDomainMax as number)
+      : 0;
+  const base =
+    mode === "single"
+      ? Math.max(2, extent.maxRank)
+      : Math.max(2, Math.min(extent.maxRank, model.teams.length));
+  const tickMax = domain > 0 ? Math.max(2, domain, extent.maxRank) : base;
+  const yDomain: [number, number] = [1, tickMax];
+  const yTicks = rankTickValues(tickMax);
+
+  const plotRef = useRef<HTMLDivElement>(null);
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const [plotSize, setPlotSize] = useState({ width: 0, height: 0 });
+  const [bubbleSize, setBubbleSize] = useState({ width: 0, height: 0 });
+
+  useLayoutEffect(() => {
+    const el = plotRef.current;
+    if (!el) return;
+    const measure = () => {
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      setPlotSize((previous) =>
+        previous.width === width && previous.height === height
+          ? previous
+          : { width, height },
+      );
+    };
+    measure();
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    observer?.observe(el);
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", measure);
+    }
+    return () => {
+      observer?.disconnect();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", measure);
+      }
+    };
+  }, [isEmpty, resolvedHeight]);
+
+  useLayoutEffect(() => {
+    if (!panelRound || !selectedTeam) return;
+    const el = bubbleRef.current;
+    if (!el) return;
+    const width = el.offsetWidth || 120;
+    const height = el.offsetHeight || 80;
+    setBubbleSize((previous) =>
+      previous.width === width && previous.height === height
+        ? previous
+        : { width, height },
+    );
+  }, [panelRound?.round, selectedTeam, plotSize]);
+
   if (isEmpty) {
     const emptyClass = [
       "rank-trend-card",
@@ -170,28 +256,6 @@ export default function RankTrendChart({
   }
 
   if (!selectedTeam) return null;
-
-  const resolvedHeight = height ?? (mode === "single" ? 180 : 236);
-  const lastRound = model.rounds[model.rounds.length - 1] ?? null;
-  const panelRoundNumber = pinnedRound ?? keyboardRound;
-  const activeRoundNumber = panelRoundNumber ?? lastRound?.round ?? null;
-  const activeRound =
-    activeRoundNumber !== null
-      ? (model.rounds.find((round) => round.round === activeRoundNumber) ?? lastRound)
-      : null;
-  const panelRound =
-    panelRoundNumber !== null
-      ? (model.rounds.find((round) => round.round === panelRoundNumber) ?? null)
-      : null;
-
-  const tickMax = Math.max(
-    2,
-    mode === "single"
-      ? extent.maxRank
-      : Math.min(extent.maxRank, model.teams.length),
-  );
-  const yDomain: [number, number] = [1, tickMax];
-  const yTicks = rankTickValues(tickMax);
 
   const selectedPoint = selectedTeam && activeRound
     ? (selectedTeam.points.find((p) => p.round === activeRound.round) ?? null)
@@ -218,6 +282,31 @@ export default function RankTrendChart({
     selectedTeam && panelRound
       ? (selectedTeam.points.find((p) => p.round === panelRound.round) ?? null)
       : null;
+
+  const panelRoundIndex = panelRound
+    ? model.rounds.findIndex((round) => round.round === panelRound.round)
+    : -1;
+  const anchor =
+    panelRound && selectedTeam
+      ? anchorForTrendPoint({
+          plotWidth: plotSize.width,
+          plotHeight: plotSize.height,
+          roundIndex: Math.max(0, panelRoundIndex),
+          roundCount: model.rounds.length,
+          rank: panelPoint?.rank ?? null,
+          tickMax,
+        })
+      : null;
+  const position = anchor
+    ? computePinnedPosition({
+        plotWidth: plotSize.width,
+        plotHeight: plotSize.height,
+        bubbleWidth: bubbleSize.width || 120,
+        bubbleHeight: bubbleSize.height || 80,
+        anchorX: anchor.x,
+        anchorY: anchor.y,
+      })
+    : null;
 
   const handleChartClick = (state: ChartClickState | undefined) => {
     const clicked = resolveClickRound(state, model.rounds);
@@ -263,12 +352,19 @@ export default function RankTrendChart({
     <section className={cardClass} aria-label={title}>
       <div className="rank-trend-head">
         <h4 className="rank-trend-title">{title}</h4>
+        {rankTrendOverall ? (
+          <span className="rank-trend-overall-note">按联赛总名次</span>
+        ) : null}
         {mode === "multi" && (
           <select
             className="rank-trend-select"
             aria-label="查看球队排名走势"
             value={selectedTeam ? String(selectedTeam.teamId) : ""}
-            onChange={(event) => setSelectedTeamId(Number(event.target.value))}
+            onChange={(event) => {
+              setSelectedTeamId(Number(event.target.value));
+              setPinnedRound(null);
+              setKeyboardRound(null);
+            }}
           >
             {model.teams.map((team, index) => (
               <option key={team.teamId} value={team.teamId}>
@@ -283,6 +379,7 @@ export default function RankTrendChart({
       )}
 
       <div
+        ref={plotRef}
         className="rank-trend-plot"
         role="group"
         tabIndex={0}
@@ -372,26 +469,34 @@ export default function RankTrendChart({
             )}
           </LineChart>
         </ResponsiveContainer>
+        {panelRound && selectedTeam && position && (
+          <div
+            ref={bubbleRef}
+            className="rank-trend-tooltip rank-trend-tooltip--pinned"
+            data-placement={position.placement}
+            style={{ left: position.left, top: position.top }}
+          >
+            <div className="rank-trend-tooltip-round">{panelRound.label}</div>
+            <div className="rank-trend-tooltip-team">{selectedTeam.teamName}</div>
+            {panelPoint ? (
+              <>
+                <div>第 {panelPoint.rank} 名</div>
+                <div>{panelPoint.pts} 分</div>
+                <div>净胜 {signed(panelPoint.goalDiff)}</div>
+                <div>已赛 {panelPoint.played} 场</div>
+              </>
+            ) : (
+              <div>该轮无数据</div>
+            )}
+          </div>
+        )}
       </div>
 
-      {panelRound && selectedTeam && (
-        <div className="rank-trend-tooltip rank-trend-tooltip--pinned">
-          <div className="rank-trend-tooltip-round">{panelRound.label}</div>
-          <div className="rank-trend-tooltip-team">{selectedTeam.teamName}</div>
-          {panelPoint ? (
-            <>
-              <div>第 {panelPoint.rank} 名</div>
-              <div>{panelPoint.pts} 分</div>
-              <div>净胜 {signed(panelPoint.goalDiff)}</div>
-              <div>已赛 {panelPoint.played} 场</div>
-            </>
-          ) : (
-            <div>该轮无数据</div>
-          )}
-        </div>
-      )}
-
-      <div className="rank-trend-readout" role="status" aria-live="polite">
+      <div
+        className="rank-trend-readout rank-trend-sr-only"
+        role="status"
+        aria-live="polite"
+      >
         {readoutText}
       </div>
 

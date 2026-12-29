@@ -1528,6 +1528,12 @@ button.add-stage {
 .rank-trend-card--single .rank-trend-title {
   font-size: 14px;
 }
+.rank-trend-overall-note {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  margin-left: 6px;
+}
 .rank-trend-sub {
   margin: 0;
   color: var(--muted);
@@ -1543,6 +1549,7 @@ button.add-stage {
   font-size: 13px;
 }
 .rank-trend-plot {
+  position: relative;
   width: 100%;
   min-width: 0;
   border-radius: 6px;
@@ -1552,7 +1559,6 @@ button.add-stage {
   outline-offset: 2px;
 }
 .rank-trend-readout {
-  min-height: 18px;
   color: var(--muted);
   font-size: 12px;
 }
@@ -1611,13 +1617,17 @@ button.add-stage {
   box-shadow: 0 6px 18px rgba(10, 61, 36, 0.12);
 }
 .rank-trend-tooltip--pinned {
-  align-self: flex-start;
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  max-width: min(180px, calc(100% - 16px));
 }
 .rank-trend-tooltip-round,
 .rank-trend-tooltip-team {
   font-weight: 600;
 }
-.rank-trend-table {
+.rank-trend-table,
+.rank-trend-sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
