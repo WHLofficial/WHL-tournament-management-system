@@ -405,7 +405,7 @@ function hexToRgba(hex: string, a: number): string {
 }
 
 // 移动网络下字体/图片请求可能长时间挂起：超时按降级资源继续出图，宁可字体退化也不能让分享图卡死
-const FONT_LOAD_TIMEOUT = 3500;
+const FONT_LOAD_TIMEOUT = 8000;
 const IMG_LOAD_TIMEOUT = 4000;
 
 function loadImg(src: string): Promise<HTMLImageElement | null> {
@@ -463,29 +463,72 @@ function font(ctx: CanvasRenderingContext2D, weight: number | string, size: numb
 
 // 生成分享卡前先把三族字体拉进 FontFaceSet：canvas 不会替你触发 @font-face 下载，
 // 没加载好时会用回退字体量宽、画出来与站点不一致（宋体标题尤其明显）
-async function ensureShareFonts(): Promise<void> {
-  if (typeof document === "undefined" || !document.fonts) return;
-  // 字体只是观感增强：任何一族失败/超时都继续画，生成流程不能被网络卡住
-  // （微信里字体请求挂起时，原来的 Promise.all 会让分享面板永远空白）
-  const loadOne = (spec: string, text: string): Promise<void> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<void>((resolve) => {
-      timer = setTimeout(() => {
-        console.warn(`[share] 字体加载超时，回退系统字体：${spec}`);
-        resolve();
-      }, FONT_LOAD_TIMEOUT);
-    });
-    const load = document.fonts
-      .load(spec, text)
-      .then(() => undefined)
-      .catch((err) => console.warn(`[share] 字体加载失败，回退系统字体：${spec}`, err));
-    return Promise.race([load, timeout]).finally(() => clearTimeout(timer));
-  };
-  await Promise.all([
-    loadOne('600 44px "Noto Serif SC"', "赛事总览战报"),
-    loadOne('700 24px "JetBrains Mono"', "0123456789 :"),
-    loadOne('400 24px "Inter"', "WHL abc 0123"),
-  ]);
+const SHARE_FONT_SPECS: ReadonlyArray<readonly [string, string]> = [
+  ['600 44px "Noto Serif SC"', "赛事总览战报"],
+  ['700 24px "JetBrains Mono"', "0123456789 :"],
+  ['400 24px "Inter"', "WHL abc 0123"],
+];
+
+let fontsWarmPromise: Promise<boolean> | null = null;
+let fontsAllReady = false;
+let fontsTimeoutVersion = 0;
+
+function hasShareFontsApi(): boolean {
+  return typeof document !== "undefined" && !!document.fonts;
+}
+
+// 字体预热：同一轮只发一次三族加载请求，后续调用复用同一个 promise；
+// 字体只是观感增强，任何一族失败都只 warn 并降级，绝不抛出。
+export function warmShareFonts(): Promise<boolean> {
+  if (!hasShareFontsApi()) {
+    fontsAllReady = true;
+    return Promise.resolve(true);
+  }
+  if (fontsWarmPromise) return fontsWarmPromise;
+  fontsWarmPromise = Promise.all(
+    SHARE_FONT_SPECS.map(([spec, text]) =>
+      Promise.resolve()
+        .then(() => document.fonts.load(spec, text))
+        .then(() => true)
+        .catch((err) => {
+          console.warn(`[share] 字体加载失败，回退系统字体：${spec}`, err);
+          return false;
+        }),
+    ),
+  ).then((results) => {
+    fontsAllReady = results.every(Boolean);
+    return fontsAllReady;
+  });
+  return fontsWarmPromise;
+}
+
+export function shareFontsReady(): boolean {
+  if (!hasShareFontsApi()) return true;
+  return fontsAllReady;
+}
+
+export function shareFontsTimeoutVersion(): number {
+  return fontsTimeoutVersion;
+}
+
+// 生成分享卡前等待字体预热，最多等 FONT_LOAD_TIMEOUT：超时先放行用回退字体绘制，
+// 后续字体到了仍可复用 warm 结果（版本号用于让调用方感知「先画了回退字体」）
+export async function ensureShareFonts(): Promise<void> {
+  if (!hasShareFontsApi()) return;
+  const warm = warmShareFonts();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      fontsTimeoutVersion++;
+      console.warn(`[share] 字体加载超时（${FONT_LOAD_TIMEOUT / 1000}s），先使用回退字体绘制`);
+      resolve();
+    }, FONT_LOAD_TIMEOUT);
+  });
+  try {
+    await Promise.race([warm, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // 字距：Chrome/canvas 支持 letterSpacing；不支持时静默退化（仅少字距，不影响布局）
