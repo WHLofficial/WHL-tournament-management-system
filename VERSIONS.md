@@ -91,7 +91,9 @@
 
 | 98 | v5.29.0 | 积分榜分享卡预设与自定义展示列 + 手机端隐藏「下轮」列：①≤640px 窄屏隐藏积分榜「下轮」列（与近 5 场同规则）；②新增 `src/lib/standingsSharePresets.ts` 纯函数库：列定义/权重与锁定列（名次/球队/赛/积分），系统预设 完整（12 列，954px）/标准（8 列，697px）/极简（4 列，697px），`buildStandingsTableCardData` 按选中列生成表卡数据（画布最小宽 697，已完赛完整版仍 890）；③新增 `src/components/StandingsShareButton.tsx`：仿轮次分享的下拉菜单（完整/标准/极简 + 我的预设 + 自定义列…），自定义列弹窗含加载预设、清空可选列、列勾选、保存/删除个人预设（localStorage `whl.standingsSharePresets.v1`，上限 20，名称 1–12 字，保留名不可用，同名覆盖），已完赛阶段下轮列禁用并提示「阶段已结束，下轮暂不显示」；④`ShareDialog` 新增可选 `controls`/`redrawKey` 与防竞态快照（每请求独立 canvas、只发布最新快照、重开清空），旧调用零改动；⑤`StandingsTab` 接入 `StandingsShareButton` 并复用纯函数，`drawTableCard` 未改。测试 198 文件（1 跳过）/ **2545 通过（8 跳过）**；typecheck/build 通过；无迁移。 | minor：新增积分榜分享预设、自定义列与个人预设等用户可见能力，无破坏性 API/表结构变更 |
 
-**当前版本：v5.29.0**
+| 99 | v5.30.0 | 轮次排名走势图 + 路由分包/无障碍外壳 + 教练首屏查询精简：①新增迁移 `0052_standing_rank_snapshot.sql`（球队×轮次排名快照，含小组/循环赛完整轮次前缀、带入/扣分/同分链，随 `computeStageStandings` 同批重建并清理淘汰阶段旧快照）；②公开/管理积分榜及 `/api/coach/me/season` 的 `summary.rankTrend` 读取快照趋势点（displayRound 取阶段轮次映射），新增 `scripts/backfill-standing-rank-snapshots.ts` 回填脚本（`npx vite-node ... [--remote] [--commit --yes]`）；③Tour 数据页签（公开/管理 `StatsDashboard`）新增 Recharts 方案 A 多队排名走势（灰背景线 + 选中墨绿粗线 + 球队下拉）与 `/my-team` 右栏单队走势卡，图表懒加载独立 chunk（约 127kB gzip）+ 错误边界、大联赛纵轴抽样刻度、触屏钉住/键盘/隐藏数据表；④合并 `feat/build-chunk-split`（全路由 `lazyWithReload` + `RouteErrorBoundary`、React vendor 拆包、二维码按需加载）、`feat/a11y-shell-batch1` + `feat/a11y-form-2a`（页标题/跳过导航/404 页/焦点与对比度/表单标签）、`perf/coach-query-trim`（教练首屏仅读目标阶段积分榜与阵容、球员统计缓存；合并时补齐目标阶段 rankTrend 挂载）、`fix/share-preset-edit`。测试 228 文件通过（1 跳过）/ **2689 通过（7 跳过）**；typecheck/build 通过。 | minor：新增排名走势图与快照能力，以及路由拆包/无障碍/性能优化；迁移 `0052`，无破坏性接口变更 |
+
+**当前版本：v5.30.0**
 
 
 ## 落地位置
