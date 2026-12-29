@@ -23,7 +23,10 @@
   保留原始 `unicode-range` / `font-weight: 400 700` / `font-display: swap`，URL 指向本地 `/fonts/noto-sans-sc-v41/<n>.woff2`。
 - 加载方式：**按需**动态注入 `/fonts/noto-sans-sc.css`，由 `src/lib/share.ts` 按分享卡实际文本调用
   `document.fonts.load` 触发所需分片；不随网页首屏加载，网页 `--font-sans` 与正文样式不使用该字体。
-- 缓存：`public/_headers` 为 `/fonts/noto-sans-sc-v41/*` 设 `public, max-age=31536000, immutable`。
+- 缓存：`public/_headers` 为 `/fonts/noto-sans-sc-v41/*` 设 `public, max-age=31536000, immutable`
+  （并用 `! Cache-Control` 脱离上层 `/*` 的 `no-cache`，否则两值拼接会让 `immutable` 失效）。
+- 升级规则：上游出新版本 ⇒ 新建版本号目录（如 `noto-sans-sc-v42/`）+ 新增对应的 `_headers` 规则 + 重新生成
+  `noto-sans-sc.css`；**绝不原地覆盖**已发布版本目录里的文件（URL 靠版本号保不可变）。
 
 ## 再生成宋体子集
 

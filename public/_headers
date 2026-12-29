@@ -6,4 +6,5 @@
   Cache-Control: public, max-age=31536000, immutable
 # 分享卡 Noto Sans SC 版本目录分片（v41，不可变）
 /fonts/noto-sans-sc-v41/*
+  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
