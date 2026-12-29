@@ -12,6 +12,19 @@
 
 `OFL-*.txt` 是对应上游许可证原文，随字体一起分发。
 
+## 分享卡中文字体（Noto Sans SC，仅 Canvas 使用）
+
+- 位置：`public/fonts/noto-sans-sc-v41/`，101 个 woff2 分片，合计 4,500,544 字节（约 4.5MB）。
+- 来源：Google Fonts CSS2 API（`family=Noto+Sans+SC:wght@400..700&display=swap`，v41），可变字重 400–700；
+  分片文件名沿用 URL 尾部数字（如 `4.woff2`），4 个非数字尾部按文字系统命名为
+  `cyrillic.woff2` / `vietnamese.woff2` / `latin-ext.woff2` / `latin.woff2`。
+- 许可证：SIL Open Font License 1.1，见 `OFL-NotoSansSC.txt`。
+- 样式：`public/fonts/noto-sans-sc.css`，101 条 `@font-face`，family 改名 `WHL Share Sans`（避免与网页字体栈冲突），
+  保留原始 `unicode-range` / `font-weight: 400 700` / `font-display: swap`，URL 指向本地 `/fonts/noto-sans-sc-v41/<n>.woff2`。
+- 加载方式：**按需**动态注入 `/fonts/noto-sans-sc.css`，由 `src/lib/share.ts` 按分享卡实际文本调用
+  `document.fonts.load` 触发所需分片；不随网页首屏加载，网页 `--font-sans` 与正文样式不使用该字体。
+- 缓存：`public/_headers` 为 `/fonts/noto-sans-sc-v41/*` 设 `public, max-age=31536000, immutable`。
+
 ## 再生成宋体子集
 
 字符集口径：`src` / `worker` / `shared` 源码全文 + `index.html` + 生产 20 支球队名 + `0x20–0x24F`
