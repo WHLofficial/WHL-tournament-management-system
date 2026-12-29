@@ -1,4 +1,3 @@
-import QRCode from "qrcode";
 import whlLogoUrl from "../assets/whl-logo.png";
 import { kickoffShort } from "./kickoff";
 import { readableTextOn } from "./contrast";
@@ -674,6 +673,7 @@ async function drawQrChip(
   ctx.fill();
   // 真码：浅米色模块画在棕底上，chip 自身边缘充当静区
   const off = document.createElement("canvas");
+  const QRCode = (await import("qrcode")).default;
   await QRCode.toCanvas(off, url, {
     width: CHIP - 18,
     margin: 0,
