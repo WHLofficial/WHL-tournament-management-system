@@ -1,6 +1,7 @@
 // 右栏：赛季状态（排名/积分/四格）+ 最近五场/接下来五场 + 完整赛程入口。
 import { lazy, Suspense, useMemo, useState } from "react";
 import { Link } from "react-router";
+import { RankTrendErrorBoundary } from "../../components/RankTrendErrorBoundary";
 import {
   compactScoreText,
   matchPenText,
@@ -27,6 +28,28 @@ function SeasonRankTrendFallback() {
       <div className="rank-trend-lazy-plot" style={{ height: 176 }} />
       <div className="rank-trend-readout">加载中…</div>
     </div>
+  );
+}
+
+// 图表 chunk 加载失败兜底：保持单队卡结构与 176px 绘图区高度，只在本卡内提示不可用。
+function SeasonRankTrendErrorFallback() {
+  return (
+    <section
+      className="rank-trend-card rank-trend-card--single mt-rank-trend rank-trend-error"
+      aria-label="排名走势"
+    >
+      <div className="rank-trend-head">
+        <h4 className="rank-trend-title">排名走势</h4>
+      </div>
+      <div
+        className="rank-trend-lazy-plot rank-trend-lazy-plot--error"
+        style={{ height: 176 }}
+        role="status"
+      >
+        排名走势暂不可用
+      </div>
+      <div className="rank-trend-readout" />
+    </section>
   );
 }
 
@@ -166,15 +189,17 @@ export function SeasonRail({
       </section>
 
       {season && !seasonErr && season.summary.rank != null && (
-        <Suspense fallback={<SeasonRankTrendFallback />}>
-          <RankTrendChart
-            className="mt-rank-trend"
-            rows={rankTrendRows}
-            mode="single"
-            title="排名走势"
-            height={176}
-          />
-        </Suspense>
+        <RankTrendErrorBoundary fallback={<SeasonRankTrendErrorFallback />}>
+          <Suspense fallback={<SeasonRankTrendFallback />}>
+            <RankTrendChart
+              className="mt-rank-trend"
+              rows={rankTrendRows}
+              mode="single"
+              title="排名走势"
+              height={176}
+            />
+          </Suspense>
+        </RankTrendErrorBoundary>
       )}
 
       <section className="card mt-card mt-form" aria-labelledby="mt-form-title">

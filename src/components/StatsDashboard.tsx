@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { withReadModelRetry } from "../lib/retry";
+import { RankTrendErrorBoundary } from "./RankTrendErrorBoundary";
 import type { StageStandingDTO, StandingRowDTO } from "../../shared/types";
 
 // Recharts 体积大，按需拆包：只有渲染排名走势区块时才加载图表 chunk。
@@ -17,6 +18,26 @@ function RankTrendFallback() {
       <div className="rank-trend-lazy-plot" style={{ height: 236 }} />
       <div className="rank-trend-readout">加载中…</div>
     </div>
+  );
+}
+
+// 图表 chunk 加载失败兜底：保持卡片结构与 236px 绘图区高度，只在本卡内提示不可用。
+function RankTrendErrorFallback() {
+  return (
+    <section className="rank-trend-card rank-trend-error" aria-label="排名走势">
+      <div className="rank-trend-head">
+        <h4 className="rank-trend-title">排名走势</h4>
+      </div>
+      <p className="rank-trend-sub">名次越靠上越好 · 浅色线为其他球队</p>
+      <div
+        className="rank-trend-lazy-plot rank-trend-lazy-plot--error"
+        style={{ height: 236 }}
+        role="status"
+      >
+        排名走势暂不可用
+      </div>
+      <div className="rank-trend-readout" />
+    </section>
   );
 }
 
@@ -195,9 +216,11 @@ export function StatsDashboard({ tid, base }: { tid: number; base: string }) {
             </select>
           )}
           {selectedGroup && (
-            <Suspense fallback={<RankTrendFallback />}>
-              <RankTrendChart rows={selectedGroup.rows} />
-            </Suspense>
+            <RankTrendErrorBoundary fallback={<RankTrendErrorFallback />}>
+              <Suspense fallback={<RankTrendFallback />}>
+                <RankTrendChart rows={selectedGroup.rows} />
+              </Suspense>
+            </RankTrendErrorBoundary>
           )}
         </>
       )}
