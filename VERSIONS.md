@@ -93,7 +93,9 @@
 
 | 99 | v5.30.0 | 轮次排名走势图 + 路由分包/无障碍外壳 + 教练首屏查询精简：①新增迁移 `0052_standing_rank_snapshot.sql`（球队×轮次排名快照，含小组/循环赛完整轮次前缀、带入/扣分/同分链，随 `computeStageStandings` 同批重建并清理淘汰阶段旧快照）；②公开/管理积分榜及 `/api/coach/me/season` 的 `summary.rankTrend` 读取快照趋势点（displayRound 取阶段轮次映射），新增 `scripts/backfill-standing-rank-snapshots.ts` 回填脚本（`npx vite-node ... [--remote] [--commit --yes]`）；③Tour 数据页签（公开/管理 `StatsDashboard`）新增 Recharts 方案 A 多队排名走势（灰背景线 + 选中墨绿粗线 + 球队下拉）与 `/my-team` 右栏单队走势卡，图表懒加载独立 chunk（约 127kB gzip）+ 错误边界、大联赛纵轴抽样刻度、触屏钉住/键盘/隐藏数据表；④合并 `feat/build-chunk-split`（全路由 `lazyWithReload` + `RouteErrorBoundary`、React vendor 拆包、二维码按需加载）、`feat/a11y-shell-batch1` + `feat/a11y-form-2a`（页标题/跳过导航/404 页/焦点与对比度/表单标签）、`perf/coach-query-trim`（教练首屏仅读目标阶段积分榜与阵容、球员统计缓存；合并时补齐目标阶段 rankTrend 挂载）、`fix/share-preset-edit`。测试 228 文件通过（1 跳过）/ **2689 通过（7 跳过）**；typecheck/build 通过。 | minor：新增排名走势图与快照能力，以及路由拆包/无障碍/性能优化；迁移 `0052`，无破坏性接口变更 |
 
-**当前版本：v5.30.0**
+| 100 | v5.30.1 | 分享卡字体回退兜底（8 秒超时 + 自动重绘）与挂载预热：①`src/lib/share.ts` 新增 `warmShareFonts` / `shareFontsReady` / `shareFontsTimeoutVersion`，`ensureShareFonts` 改为导出并将单次等待上限设为 8s（无 `document.fonts` 时立即返回）；②`ShareDialog` 新增「正在生成分享图…」加载态（`role="status"`）、出图前禁用保存按钮、字体超时后若字库到达则自动重绘一次并替换预览（重绘前保留旧图、序列号防旧异步覆盖、关闭/卸载后不再 setState），组件挂载时通过 `requestIdleCallback` 预热三套分享字体；③`styles.css` 新增 `.share-loading`，`index.html` 增加 `fonts.whleague.win` preconnect；字体托管与 `@font-face` 地址、`draw*` 签名均未改动。测试 230 文件（1 跳过）/ **2693 通过（8 跳过）**；typecheck/build 通过；无迁移。 | patch：分享卡字体回退时机的修复与稳定性增强，无接口/表结构变更、无字体托管变更 |
+
+**当前版本：v5.30.1**
 
 
 ## 落地位置
