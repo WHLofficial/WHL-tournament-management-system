@@ -189,7 +189,7 @@ export function TeamDetailPage() {
       <div className="card">
         <h3>队名</h3>
         <form onSubmit={rename} className="inline-form">
-          <input value={name} onChange={(e) => setName(e.target.value)} />
+          <input aria-label="队名" value={name} onChange={(e) => setName(e.target.value)} />
           <SubmitButton busy={editForm.busy}>保存</SubmitButton>
         </form>
         {editForm.error && <p className="error-msg" role="alert">{editForm.error}</p>}

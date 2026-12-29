@@ -2,6 +2,7 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { api } from "../api";
 import { TeamLogo } from "../components/TeamLogo";
 import { StandingsShareButton } from "../components/StandingsShareButton";
+import { readableTextOn } from "../lib/contrast";
 import type { StandingsShareInput } from "../lib/standingsSharePresets";
 import type {
   FormLetter,
@@ -317,7 +318,7 @@ function RankZoneTable({
             <tr key={`${r.entryId}-div-${z.id}`} className="standings-divider">
               <td colSpan={colCount}>
                 <div className="standings-divider-line" style={{ borderTopColor: z.color }}>
-                  <span className="standings-divider-label" style={{ background: z.color }}>
+                  <span className="standings-divider-label" style={{ background: z.color, color: readableTextOn(z.color) }}>
                     {z.name}
                   </span>
                 </div>

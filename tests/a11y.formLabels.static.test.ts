@@ -1,0 +1,44 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+type Target = { file: string; tag: "input" | "select" | "textarea"; label: string };
+
+const TARGETS: Target[] = [
+  { file: "src/pages/MyTeam.tsx", tag: "input", label: "球队认证码" },
+  { file: "src/pages/Accounts.tsx", tag: "input", label: "按昵称或邮箱搜索账号" },
+  { file: "src/pages/AuditLog.tsx", tag: "input", label: "账号 ID" },
+  { file: "src/pages/AuditLog.tsx", tag: "input", label: "事件类型" },
+  { file: "src/pages/AdminTeams.tsx", tag: "input", label: "游戏球队 ID" },
+  { file: "src/pages/AdminTeams.tsx", tag: "input", label: "球队名" },
+  { file: "src/pages/AdminTeams.tsx", tag: "textarea", label: "批量建队名单" },
+  { file: "src/pages/TeamDetail.tsx", tag: "input", label: "队名" },
+  { file: "src/components/InjuryRegPanel.tsx", tag: "select", label: "具体伤名" },
+  { file: "src/components/InjuryRegPanel.tsx", tag: "input", label: "备注" },
+  { file: "src/pages/TournamentManage.tsx", tag: "textarea", label: "批量报名名单" },
+  { file: "src/pages/TournamentManage.tsx", tag: "select", label: "从球队库选择球队" },
+  { file: "src/pages/TournamentManage.tsx", tag: "input", label: "排名段名称" },
+  { file: "src/pages/TournamentManage.tsx", tag: "input", label: "排名段颜色" },
+  { file: "src/pages/TournamentManage.tsx", tag: "select", label: "排名段适用范围" },
+  { file: "src/pages/TournamentManage.tsx", tag: "input", label: "扣分分数" },
+  { file: "src/pages/TournamentManage.tsx", tag: "select", label: "扣分适用阶段" },
+  { file: "src/pages/MatchesTab.tsx", tag: "input", label: "弃权备注" },
+  { file: "src/pages/MatchesTab.tsx", tag: "select", label: "事件类型" },
+  { file: "src/pages/MatchesTab.tsx", tag: "select", label: "球员" },
+  { file: "src/pages/MatchesTab.tsx", tag: "select", label: "助攻球员" },
+  { file: "src/pages/MatchesTab.tsx", tag: "select", label: "助攻方式" },
+  { file: "src/pages/MatchesTab.tsx", tag: "select", label: "进球方式" },
+  { file: "src/pages/MatchesTab.tsx", tag: "input", label: "事件分钟" },
+  { file: "src/pages/ScheduleTab.tsx", tag: "input", label: "阶段名称" },
+  { file: "src/pages/ScheduleTab.tsx", tag: "input", label: "跨阶段对阵模板" },
+];
+
+describe("A7 表单控件程序化标签", () => {
+  it("26 个无标签控件都以 aria-label 作为开标签第一个属性", () => {
+    expect(TARGETS).toHaveLength(26);
+    for (const { file, tag, label } of TARGETS) {
+      const src = readFileSync(file, "utf8");
+      const needle = `<${tag} aria-label="${label}"`;
+      expect(src.split(needle).length - 1, `${file}: ${label}`).toBe(1);
+    }
+  });
+});

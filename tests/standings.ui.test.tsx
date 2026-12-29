@@ -656,3 +656,28 @@ describe("StandingsTables 下轮列", () => {
     expect(css).not.toContain("「下轮」列窄屏不隐藏");
   });
 });
+
+describe("StandingsTables 排名段分隔线文字色", () => {
+  it("亮底选黑字、暗底选白字", () => {
+    const st = stage({ groups: [{ groupId: 21, name: "A", rows: [row({ rank: 1 })] }] });
+    mount(
+      <StandingsTables
+        standings={[st]}
+        rankZones={{ style: "divider", zones: [zone({ color: "#16a34a" })] }}
+      />,
+    );
+    let label = host!.querySelector("tr.standings-divider .standings-divider-label") as HTMLElement;
+    expect(label).not.toBeNull();
+    expect(label.style.color).toBe("rgb(0, 0, 0)");
+
+    mount(
+      <StandingsTables
+        standings={[st]}
+        rankZones={{ style: "divider", zones: [zone({ color: "#dc2626" })] }}
+      />,
+    );
+    label = host!.querySelector("tr.standings-divider .standings-divider-label") as HTMLElement;
+    expect(label).not.toBeNull();
+    expect(label.style.color).toBe("rgb(255, 255, 255)");
+  });
+});

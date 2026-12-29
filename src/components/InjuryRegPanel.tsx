@@ -185,7 +185,7 @@ export function InjuryRegPanel({
         伤停登记 · {playerName}（{severity === "minor" ? "轻伤" : "重伤"}）——缺阵场次可跨赛事勾选，已完赛的也能补录
       </div>
       <div className="injury-reg-row">
-        <select className="input" value={name} onChange={(e) => pickName(e.target.value)}>
+        <select aria-label="具体伤名" className="input" value={name} onChange={(e) => pickName(e.target.value)}>
           <option value="">具体伤名（可选）</option>
           {options.map((it) => (
             <option key={it.name} value={it.name}>
@@ -193,7 +193,7 @@ export function InjuryRegPanel({
             </option>
           ))}
         </select>
-        <input
+        <input aria-label="备注"
           className="input"
           value={note}
           maxLength={200}

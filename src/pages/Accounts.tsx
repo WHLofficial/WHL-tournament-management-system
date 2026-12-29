@@ -248,7 +248,7 @@ export function Accounts() {
             void run(() => load(q), "加载失败");
           }}
         >
-          <input
+          <input aria-label="按昵称或邮箱搜索账号"
             className="input-sm"
             placeholder="按昵称或邮箱搜"
             value={q}
