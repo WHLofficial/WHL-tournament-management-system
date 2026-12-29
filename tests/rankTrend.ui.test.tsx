@@ -869,8 +869,8 @@ describe("RankTrendChart 方案 A", () => {
       const bubble = plot.querySelector(".rank-trend-tooltip--pinned") as HTMLElement;
       expect(bubble).toBeTruthy();
       expect(bubble.textContent).toContain("该轮无数据");
-      // 无点轮次锚点 y = 绘图区垂直中点 118；第 2/2 轮档位 x=448.5 后夹紧到下方
-      expect(bubble.style.left).toBe("378.5px");
+      // 无点轮次锚点 y = 绘图区垂直中点 118；第 2/2 轮点 x=588，气泡宽 140 夹紧到右侧 600-140-8=452
+      expect(bubble.style.left).toBe("452px");
       expect(bubble.style.top).toBe("118px");
       expect(bubble.dataset.placement).toBe("below");
       const left = Number.parseFloat(bubble.style.left);
@@ -901,7 +901,7 @@ describe("RankTrendChart 方案 A", () => {
     try {
       mount(<RankTrendChart rows={rows} />);
       const plot = host!.querySelector('[data-testid="rank-trend-plot"]') as HTMLElement;
-      // 绘图区左边界在视口 x=100，宽 600（内宽 600 - 30 - 12 = 558，3 轮每档 186）
+      // 绘图区左边界在视口 x=100，宽 600（内宽 600 - 30 - 12 = 558；3 个点刻度首尾贴边，间距 279）
       plot.getBoundingClientRect = () =>
         ({
           left: 100,
@@ -960,13 +960,60 @@ describe("RankTrendChart 方案 A", () => {
         "第 17 轮后：甲队 第 2 名 · 4 分 · 净胜 +1 · 已赛 2 场",
       );
 
-      // 指针落在左轴之外/无 clientX 时，回退到 state 解析
+      // 指针落在左轴槽内（内绘图区外）：只信指针结果（未点中），不回退陈旧 activeLabel
       act(() =>
         chartMock.lastClick!({ activeLabel: "第 16 轮" }, { clientX: 100 + 10 }),
       );
-      expect(pinnedText()).toContain("第 16 轮");
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 18 轮后",
+      );
+      // 无指针坐标（仅 state）时仍回退到 state 解析
       act(() => chartMock.lastClick!({ activeLabel: "第 17 轮" }));
       expect(pinnedText()).toContain("第 17 轮");
+    } finally {
+      restore();
+    }
+  });
+
+  it("指针落在内绘图区外时只信指针结果：不回退陈旧 activeLabel，并清除已有钉住", () => {
+    const restore = mockLayout(600, 236, 140, 110);
+    try {
+      mount(<RankTrendChart rows={rows} />);
+      const plot = host!.querySelector('[data-testid="rank-trend-plot"]') as HTMLElement;
+      plot.getBoundingClientRect = () =>
+        ({
+          left: 100,
+          top: 0,
+          right: 700,
+          bottom: 236,
+          width: 600,
+          height: 236,
+          x: 100,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+
+      // 左轴槽（x=10 < 30）内带陈旧 activeLabel 点击：不钉住，也不回退到第 16 轮
+      act(() =>
+        chartMock.lastClick!({ activeLabel: "第 16 轮" }, { clientX: 100 + 10 }),
+      );
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 18 轮后",
+      );
+
+      // 先正常钉住第 17 轮，再点右侧边距（内绘图区右界 600-12=588，x=598 在外）：
+      // 应按未点中清除钉住，而不是沿用 state 里的第 17 轮
+      act(() => chartMock.lastClick!({ activeLabel: "第 17 轮" }));
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+      act(() =>
+        chartMock.lastClick!({ activeLabel: "第 17 轮" }, { clientX: 100 + 598 }),
+      );
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 18 轮后",
+      );
     } finally {
       restore();
     }

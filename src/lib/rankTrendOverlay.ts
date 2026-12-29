@@ -53,9 +53,11 @@ const X_AXIS_HEIGHT = 30;
 const MARGIN_BOTTOM = 4;
 
 /**
- * 按指针相对绘图区的 X 坐标解析所在轮次档位，几何与 anchorForTrendPoint 一致：
- * 内绘图区为 [30, plotWidth - 12]，各档等分内宽。
- * 超出内绘图区（含 0.5px 边缘容差）、尺寸/轮数非法或非有限值时返回 null。
+ * 按指针相对绘图区的 X 坐标解析最近的数据点轮次（与 Recharts 3.11.3 类目轴一致）：
+ * 点刻度把 n 个点等距铺在 [30, plotWidth - 12] 内（n>1 时首尾贴边，单点居中），
+ * 命中判定取最近刻度（四舍五入）。
+ * 超出内绘图区（含 0.5px 边缘容差）、尺寸/轮数非法或非有限值时返回 null；
+ * 单轮时内绘图区内恒为第 0 轮。
  */
 export function trendRoundIndexAtX(
   plotWidth: number,
@@ -79,23 +81,26 @@ export function trendRoundIndexAtX(
   ) {
     return null;
   }
-  const index = Math.floor(((plotX - AXIS_LEFT) / innerWidth) * roundCount);
+  if (roundCount === 1) return 0;
+  const ratio = (plotX - AXIS_LEFT) / innerWidth;
+  const index = Math.round(ratio * (roundCount - 1));
   return Math.min(Math.max(index, 0), roundCount - 1);
 }
 
 /**
- * 按数据点计算锚点坐标：
- * x = 30 + (plotW - 42) * ((index + 0.5) / count)：默认类目轴把点画在档位中点
- * （单轮自然为 0.5，即绘图区水平中点）；
+ * 按数据点计算锚点坐标（对齐 Recharts 3.11.3 类目轴的点刻度）：
+ * 点刻度把 n 个点等距铺满内绘图区（n>1 时首尾贴边：
+ * x = 30 + (plotW - 42) * (index / (count - 1))；单轮居中，ratio = 0.5），
+ * 不是按类目档位中点；
  * y = 8 + (plotH - 42) * ((rank - 1) / max(1, tickMax - 1))；
- * 无 rank（该队该轮无点）时锚该轮档位 X、取整图垂直中点 plotH / 2。
+ * 无 rank（该队该轮无点）时锚该轮点 X、取整图垂直中点 plotH / 2。
  */
 export function anchorForTrendPoint(input: TrendPointAnchorInput): { x: number; y: number } {
   const plotW = Math.max(0, input.plotWidth);
   const plotH = Math.max(0, input.plotHeight);
   const count = Math.max(1, input.roundCount);
   const index = Math.min(Math.max(0, input.roundIndex), count - 1);
-  const ratio = (index + 0.5) / count;
+  const ratio = count > 1 ? index / (count - 1) : 0.5;
   const x = AXIS_LEFT + (plotW - AXIS_LEFT - MARGIN_RIGHT) * ratio;
   if (input.rank === null || !Number.isFinite(input.rank)) {
     return { x, y: plotH / 2 };

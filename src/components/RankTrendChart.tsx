@@ -313,21 +313,24 @@ export default function RankTrendChart({
     : null;
 
   // Recharts 3 的点击回调里的 activeLabel 来自 hover 交互状态（mousemove 节流异步更新），
-  // 首次点击/触屏点按或换位再点时可能是空或陈旧值；优先按指针位置解析轮次，缺失时回退到 state。
+  // 首次点击/触屏点按或换位再点时可能是空或陈旧值；有指针坐标时只信指针位置：
+  // 指针落在内绘图区外（如纵轴槽/边距）视为未点中，不回退到陈旧 state；
+  // 仅当拿不到指针坐标（如单元测试只传 state）时才回退到 state 解析轮次。
   const handleChartClick = (
     state: ChartClickState | undefined,
     event?: { clientX?: number },
   ) => {
     const plotEl = plotRef.current;
     const clientX = event?.clientX;
-    let pointerRound: number | null = null;
+    let clicked: number | null;
     if (typeof clientX === "number" && Number.isFinite(clientX) && plotEl) {
       const width = plotEl.clientWidth;
       const x = clientX - plotEl.getBoundingClientRect().left;
       const index = trendRoundIndexAtX(width, x, model.rounds.length);
-      pointerRound = index === null ? null : (model.rounds[index]?.round ?? null);
+      clicked = index === null ? null : (model.rounds[index]?.round ?? null);
+    } else {
+      clicked = resolveClickRound(state, model.rounds);
     }
-    const clicked = pointerRound ?? resolveClickRound(state, model.rounds);
     setKeyboardRound(null);
     setPinnedRound((previous) => {
       if (clicked === null) return null;

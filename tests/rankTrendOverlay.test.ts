@@ -68,7 +68,7 @@ describe("computePinnedPosition 钉住气泡定位", () => {
 describe("anchorForTrendPoint 数据锚点", () => {
   const plot = { plotWidth: 320, plotHeight: 236 };
 
-  it("三轮时锚定各档位中点（76.333… / 169 / 261.666…）且第 1 名贴顶部", () => {
+  it("三轮时按 Recharts 点刻度首尾贴边（30 / 169 / 308）且第 1 名贴顶部", () => {
     const anchors = [0, 1, 2].map((roundIndex) =>
       anchorForTrendPoint({
         ...plot,
@@ -78,13 +78,13 @@ describe("anchorForTrendPoint 数据锚点", () => {
         tickMax: 12,
       }),
     );
-    expect(anchors[0].x).toBeCloseTo(76.3333333333, 6);
+    expect(anchors[0].x).toBeCloseTo(30, 6);
     expect(anchors[1].x).toBeCloseTo(169, 6);
-    expect(anchors[2].x).toBeCloseTo(261.6666666667, 6);
+    expect(anchors[2].x).toBeCloseTo(308, 6);
     for (const anchor of anchors) expect(anchor.y).toBe(8);
   });
 
-  it("两轮时锚定左右档位中点（99.5 / 238.5）", () => {
+  it("两轮时按点刻度贴左右边缘（30 / 308）", () => {
     expect(
       anchorForTrendPoint({
         ...plot,
@@ -93,7 +93,7 @@ describe("anchorForTrendPoint 数据锚点", () => {
         rank: 1,
         tickMax: 12,
       }).x,
-    ).toBe(99.5);
+    ).toBe(30);
     expect(
       anchorForTrendPoint({
         ...plot,
@@ -102,7 +102,81 @@ describe("anchorForTrendPoint 数据锚点", () => {
         rank: 1,
         tickMax: 12,
       }).x,
-    ).toBe(238.5);
+    ).toBe(308);
+  });
+
+  it("15 轮等距铺满内绘图区（30 … 316）", () => {
+    const width = 328;
+    const innerWidth = width - 30 - 12;
+    for (let i = 0; i < 15; i += 1) {
+      expect(
+        anchorForTrendPoint({
+          plotWidth: width,
+          plotHeight: 236,
+          roundIndex: i,
+          roundCount: 15,
+          rank: 1,
+          tickMax: 12,
+        }).x,
+      ).toBeCloseTo(30 + (innerWidth * i) / 14, 6);
+    }
+    expect(
+      anchorForTrendPoint({
+        plotWidth: width,
+        plotHeight: 236,
+        roundIndex: 0,
+        roundCount: 15,
+        rank: 1,
+        tickMax: 12,
+      }).x,
+    ).toBeCloseTo(30, 6);
+    expect(
+      anchorForTrendPoint({
+        plotWidth: width,
+        plotHeight: 236,
+        roundIndex: 14,
+        roundCount: 15,
+        rank: 1,
+        tickMax: 12,
+      }).x,
+    ).toBeCloseTo(316, 6);
+  });
+
+  it("20 轮等距铺满内绘图区（首尾贴边）", () => {
+    const width = 640;
+    const innerWidth = width - 30 - 12;
+    expect(
+      anchorForTrendPoint({
+        plotWidth: width,
+        plotHeight: 236,
+        roundIndex: 0,
+        roundCount: 20,
+        rank: 1,
+        tickMax: 20,
+      }).x,
+    ).toBeCloseTo(30, 6);
+    expect(
+      anchorForTrendPoint({
+        plotWidth: width,
+        plotHeight: 236,
+        roundIndex: 19,
+        roundCount: 20,
+        rank: 1,
+        tickMax: 20,
+      }).x,
+    ).toBeCloseTo(30 + innerWidth, 6);
+    for (let i = 0; i < 20; i += 1) {
+      expect(
+        anchorForTrendPoint({
+          plotWidth: width,
+          plotHeight: 236,
+          roundIndex: i,
+          roundCount: 20,
+          rank: 1,
+          tickMax: 20,
+        }).x,
+      ).toBeCloseTo(30 + (innerWidth * i) / 19, 6);
+    }
   });
 
   it("最大名次锚定绘图区底部内收 42（XAxis 30 + 底边距 4 + 上边距 8）", () => {
@@ -117,7 +191,7 @@ describe("anchorForTrendPoint 数据锚点", () => {
     ).toBe(202);
   });
 
-  it("单轮时锚定绘图区水平中点", () => {
+  it("单轮时锚定绘图区水平中点（30 + 278 * 0.5）", () => {
     expect(
       anchorForTrendPoint({
         ...plot,
@@ -129,7 +203,7 @@ describe("anchorForTrendPoint 数据锚点", () => {
     ).toBe(169);
   });
 
-  it("该队该轮无点时锚定该轮档位 X（非中点）、整图垂直居中", () => {
+  it("该队该轮无点时锚定该轮点 X（非中点）、整图垂直居中", () => {
     const anchor = anchorForTrendPoint({
       ...plot,
       roundIndex: 2,
@@ -137,7 +211,7 @@ describe("anchorForTrendPoint 数据锚点", () => {
       rank: null,
       tickMax: 12,
     });
-    expect(anchor.x).toBeCloseTo(261.6666666667, 6);
+    expect(anchor.x).toBeCloseTo(308, 6);
     expect(anchor.y).toBe(118);
   });
 
@@ -154,15 +228,13 @@ describe("anchorForTrendPoint 数据锚点", () => {
   });
 });
 
-describe("trendRoundIndexAtX 按指针 X 解析轮次档位", () => {
-  // 内宽 = 328 - 30(左轴) - 12(右边距) = 286；每档 286/15 ≈ 19.0667
+describe("trendRoundIndexAtX 按指针 X 解析最近轮次", () => {
+  // 内宽 = 328 - 30(左轴) - 12(右边距) = 286；15 个点刻度按最近点命中，
+  // 相邻刻度间距 286 / 14 ≈ 20.4286
   const width = 328;
   const count = 15;
   const innerWidth = width - 30 - 12;
-  const band = innerWidth / count;
-  const firstCenter = 30 + band / 2;
-  const lastCenter = 30 + band * (count - 0.5);
-  const firstBoundary = 30 + band;
+  const step = innerWidth / (count - 1);
 
   it("左轴外、右内边外返回 null；边界内包含容差", () => {
     expect(trendRoundIndexAtX(width, 29, count)).toBeNull();
@@ -173,16 +245,20 @@ describe("trendRoundIndexAtX 按指针 X 解析轮次档位", () => {
     expect(trendRoundIndexAtX(width, 316.4, count)).toBe(14);
   });
 
-  it("各档中心、首档边界前后落到对应档位", () => {
-    expect(firstCenter).toBeCloseTo(39.5333333, 6);
-    expect(trendRoundIndexAtX(width, firstCenter, count)).toBe(0);
-    expect(trendRoundIndexAtX(width, firstBoundary - 0.01, count)).toBe(0);
-    expect(trendRoundIndexAtX(width, firstBoundary + 0.01, count)).toBe(1);
-    expect(lastCenter).toBeCloseTo(306.4666667, 6);
-    expect(trendRoundIndexAtX(width, lastCenter, count)).toBe(14);
+  it("最近刻度命中：首尾刻度、半程前后与四舍五入边界", () => {
+    expect(trendRoundIndexAtX(width, 30, count)).toBe(0);
+    expect(trendRoundIndexAtX(width, 40.2, count)).toBe(0);
+    expect(trendRoundIndexAtX(width, 40.3, count)).toBe(1);
+    expect(trendRoundIndexAtX(width, 30 + step / 2 - 0.01, count)).toBe(0);
+    expect(trendRoundIndexAtX(width, 30 + step / 2 + 0.01, count)).toBe(1);
+    expect(trendRoundIndexAtX(width, 316, count)).toBe(14);
+    const mid1314 = 30 + innerWidth * (13.5 / 14);
+    expect(mid1314).toBeCloseTo(305.7857143, 6);
+    expect(trendRoundIndexAtX(width, mid1314 - 0.01, count)).toBe(13);
+    expect(trendRoundIndexAtX(width, mid1314 + 0.01, count)).toBe(14);
     for (let i = 0; i < count; i += 1) {
-      const center = 30 + innerWidth * ((i + 0.5) / count);
-      expect(trendRoundIndexAtX(width, center, count)).toBe(i);
+      const tickX = 30 + (innerWidth * i) / (count - 1);
+      expect(trendRoundIndexAtX(width, tickX, count)).toBe(i);
     }
   });
 
@@ -190,6 +266,8 @@ describe("trendRoundIndexAtX 按指针 X 解析轮次档位", () => {
     expect(trendRoundIndexAtX(width, 173, 1)).toBe(0);
     expect(trendRoundIndexAtX(width, 30, 1)).toBe(0);
     expect(trendRoundIndexAtX(width, 316, 1)).toBe(0);
+    expect(trendRoundIndexAtX(width, 29, 1)).toBeNull();
+    expect(trendRoundIndexAtX(width, 317, 1)).toBeNull();
   });
 
   it("绘图区过窄/零宽/负宽、非法轮数、非有限值都返回 null", () => {
@@ -207,9 +285,10 @@ describe("trendRoundIndexAtX 按指针 X 解析轮次档位", () => {
     expect(trendRoundIndexAtX(width, 173, Number.POSITIVE_INFINITY)).toBeNull();
   });
 
-  it("20 队宽度抽样：每档中心都与 anchorForTrendPoint 的锚点 X 对齐", () => {
+  it("20 轮宽度抽样：按最近点刻度命中 anchorForTrendPoint 的锚点 X", () => {
     const plotWidth = 640;
     const roundCount = 20;
+    const innerWidth20 = plotWidth - 30 - 12;
     for (let i = 0; i < roundCount; i += 1) {
       const anchorX = anchorForTrendPoint({
         plotWidth,
@@ -221,10 +300,13 @@ describe("trendRoundIndexAtX 按指针 X 解析轮次档位", () => {
       }).x;
       expect(trendRoundIndexAtX(plotWidth, anchorX, roundCount)).toBe(i);
     }
-    // 内宽 = 640 - 42 = 598，每档 29.9
+    // 内宽 = 598，相邻点间距 598 / 19 ≈ 31.4737
     expect(trendRoundIndexAtX(plotWidth, 30, roundCount)).toBe(0);
     expect(trendRoundIndexAtX(plotWidth, 628, roundCount)).toBe(19);
-    expect(trendRoundIndexAtX(plotWidth, 30 + (598 / 20) * 3 + 0.01, roundCount)).toBe(3);
-    expect(trendRoundIndexAtX(plotWidth, 30 + (598 / 20) * 3 - 0.01, roundCount)).toBe(2);
+    expect(trendRoundIndexAtX(plotWidth, 29, roundCount)).toBeNull();
+    expect(trendRoundIndexAtX(plotWidth, 629, roundCount)).toBeNull();
+    const mid34 = 30 + innerWidth20 * (3.5 / 19);
+    expect(trendRoundIndexAtX(plotWidth, mid34 - 0.01, roundCount)).toBe(3);
+    expect(trendRoundIndexAtX(plotWidth, mid34 + 0.01, roundCount)).toBe(4);
   });
 });
