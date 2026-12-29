@@ -117,6 +117,10 @@ describe("share.ts 字体协调", () => {
     share = await freshShare();
     await expect(share.loadShareSansText("中文")).resolves.toBe(false);
     expect(env.load).toHaveBeenCalledWith('700 28px "WHL Share Sans"', "中文");
+
+    // 基础三族也全部返回空数组时，ensureShareFonts 不能把 ready 置真
+    await expect(share.ensureShareFonts("中文")).resolves.toBeUndefined();
+    expect(share.shareFontsReady()).toBe(false);
   });
 
   it("ensureShareFonts 等满 8000ms 才超时，版本号 +1 并 warn；字体后到可 warm=true", async () => {
@@ -235,8 +239,45 @@ describe("share.ts 字体协调", () => {
     // 失败的 CSS promise 被缓存复用，不重复注入 link
     expect(env.createElement).toHaveBeenCalledTimes(1);
     expect(env.appendChild).toHaveBeenCalledTimes(1);
-    expect(share.shareFontsReady()).toBe(false);
+    // 中文分片失败不影响基础字体的 ready 语义
+    expect(share.shareFontsReady()).toBe(true);
     expect(share.shareFontsTimeoutVersion()).toBe(0);
+  });
+
+  it("超时后基础字体到齐但中文分片 CSS 失败：warmShareFonts 仍为 true 且 ready 为 true（允许自动重绘）", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const gates: Array<() => void> = [];
+    const env = stubDomFonts({
+      css: "error",
+      load: () => new Promise<unknown[]>((resolve) => gates.push(() => resolve([{}]))),
+    });
+    const share = await freshShare();
+
+    const ensureP = share.ensureShareFonts("卡片中文");
+    await vi.advanceTimersByTimeAsync(8000);
+    await ensureP;
+    expect(share.shareFontsTimeoutVersion()).toBe(1);
+    expect(share.shareFontsReady()).toBe(false);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("字体加载超时"));
+
+    // 超时后自动重绘：等待仍在进行的文本加载 promise
+    let warmSettled = false;
+    const warmP = share.warmShareFonts().then((ok) => {
+      warmSettled = true;
+      return { ok, ready: share.shareFontsReady() };
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(warmSettled).toBe(false);
+
+    // 基础三族随后全部成功；中文分片 CSS 失败不阻断基础字体重绘
+    gates.splice(0).forEach((resolve) => resolve());
+    await expect(warmP).resolves.toEqual({ ok: true, ready: true });
+    expect(share.shareFontsReady()).toBe(true);
+    expect(share.shareFontsTimeoutVersion()).toBe(1);
+    expect(warn).toHaveBeenCalledWith("[share] 分享卡中文字体样式加载失败，回退系统字体");
+    expect(env.createElement).toHaveBeenCalledTimes(1);
+    expect(env.appendChild).toHaveBeenCalledTimes(1);
   });
 
   it("collectShareText 递归收集字符串与数字、跳过 null/布尔并防环", async () => {

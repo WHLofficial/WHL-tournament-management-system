@@ -614,13 +614,10 @@ export async function ensureShareFonts(text = ""): Promise<void> {
   if (!hasShareFontsApi()) return;
   const load = (async (): Promise<boolean> => {
     const baseOk = await warmBaseFonts();
-    if (!text) {
-      fontsAllReady = baseOk;
-      return baseOk;
-    }
-    const sansOk = await loadShareSansText(text);
-    fontsAllReady = baseOk && sansOk;
-    return fontsAllReady;
+    // 中文分片仍按卡片文本触发加载，但失败不阻断基础字体重绘（ready 只反映基础三族）
+    if (text) await loadShareSansText(text);
+    fontsAllReady = baseOk;
+    return baseOk;
   })();
   lastTextLoad = load;
   void load.finally(() => {
