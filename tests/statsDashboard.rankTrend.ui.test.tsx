@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { StatsDashboard } from "../src/components/StatsDashboard";
+import type { RankTrendChartProps } from "../src/components/RankTrendChart";
 import type {
   StageStandingDTO,
   StandingRowDTO,
@@ -22,6 +23,20 @@ const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }));
 vi.mock("../src/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/api")>();
   return { ...actual, api: apiMock };
+});
+
+// 包一层真实图表记录传入的 props：既验证接线，又保留真实图表渲染供其他用例断言。
+const { chartProps } = vi.hoisted(() => ({ chartProps: [] as RankTrendChartProps[] }));
+vi.mock("../src/components/RankTrendChart", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/components/RankTrendChart")>();
+  const React = await import("react");
+  return {
+    ...actual,
+    default: (props: RankTrendChartProps) => {
+      chartProps.push(props);
+      return React.createElement(actual.default, props);
+    },
+  };
 });
 
 // jsdom 下没有真实尺寸；Recharts 用轻量占位组件，图表业务由真实 RankTrendChart 渲染。
@@ -173,6 +188,8 @@ const multiStandings: StageStandingDTO[] = [
         groupId: 102,
         name: "B 组",
         rows: [standingRow(3, "丙队", trend(2)), standingRow(4, "丁队", trend(1))],
+        rankDomainMax: 12,
+        rankTrendOverall: true,
       },
     ],
   },
@@ -187,6 +204,8 @@ const multiStandings: StageStandingDTO[] = [
         groupId: null,
         name: "联赛",
         rows: [standingRow(5, "戊队", trend(1)), standingRow(6, "己队", trend(2))],
+        rankDomainMax: 8,
+        rankTrendOverall: false,
       },
     ],
   },
@@ -216,6 +235,7 @@ function mockApi(
 
 beforeEach(() => {
   paths = [];
+  chartProps.length = 0;
   apiMock.mockReset();
 });
 
@@ -354,6 +374,34 @@ describe("StatsDashboard 排名走势", () => {
     expect(host!.querySelector(".error-msg")?.textContent).toBe("stats down");
     expect(text()).toContain("排名走势");
     expect(text()).not.toContain("排名走势暂不可用");
+  });
+
+  it("所选组的 rankDomainMax / rankTrendOverall 透传给图表；切换组更新，缺省为 undefined", async () => {
+    mockApi();
+    mount(<StatsDashboard tid={1} base="/api/public" />);
+    await flush();
+    await waitFor(() =>
+      expect(host!.querySelector('select[aria-label="查看球队排名走势"]')).toBeTruthy(),
+    );
+    const latestProps = () => chartProps[chartProps.length - 1];
+    // 默认落到有 trend 的 B 组：12 / true
+    expect(latestProps().rankDomainMax).toBe(12);
+    expect(latestProps().rankTrendOverall).toBe(true);
+
+    const groupSelect = host!.querySelector(
+      'select[aria-label="选择阶段或小组"]',
+    ) as HTMLSelectElement;
+    // 切到联赛：8 / false
+    selectOption(groupSelect, "11:0");
+    await flush();
+    expect(latestProps().rankDomainMax).toBe(8);
+    expect(latestProps().rankTrendOverall).toBe(false);
+
+    // 切到 A 组（字段缺省）：undefined
+    selectOption(groupSelect, "10:101");
+    await flush();
+    expect(latestProps().rankDomainMax).toBeUndefined();
+    expect(latestProps().rankTrendOverall).toBeUndefined();
   });
 
   it("公开/管理端 base URL 分别请求各自的 stats 与 standings", async () => {
