@@ -65,7 +65,7 @@ export function StatsDashboard({ tid, base }: { tid: number; base: string }) {
     };
   }, [tid, base]);
 
-  if (err) return <p className="error-msg">{err}</p>;
+  if (err) return <p className="error-msg" role="alert">{err}</p>;
   if (!data) return <p className="muted">加载中…</p>;
   if (data.progress.total === 0)
     return <p className="muted">还没有排比赛，开始比赛后这里就是仪表盘。</p>;

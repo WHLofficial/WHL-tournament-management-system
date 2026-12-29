@@ -135,13 +135,17 @@ export function TopBar() {
           <Fragment key={item.to}>
             {/* 个人入口与管理入口之间的细线：管理组第一项（赛事管理）之前 */}
             {item.to === "/admin" ? <span className="nav-sep" aria-hidden="true" /> : null}
-            <Link to={item.to} className={cls(item.on)}>
+            <Link to={item.to} className={cls(item.on)} aria-current={item.on ? "page" : undefined}>
               {item.label}
             </Link>
           </Fragment>
         ))}
         {accountShown.length === 1 ? (
-          <Link to={accountShown[0].to} className={cls(accountShown[0].on)}>
+          <Link
+            to={accountShown[0].to}
+            className={cls(accountShown[0].on)}
+            aria-current={accountShown[0].on ? "page" : undefined}
+          >
             {accountShown[0].label}
           </Link>
         ) : accountShown.length > 1 ? (
@@ -167,6 +171,7 @@ export function TopBar() {
                     to={m.to}
                     role="menuitem"
                     className={cls(m.on)}
+                    aria-current={m.on ? "page" : undefined}
                     onClick={() => setMenuOpen(false)}
                   >
                     {m.label}
@@ -239,6 +244,7 @@ export function TopBar() {
                       to={item.to}
                       role="menuitem"
                       className={cls(item.on)}
+                      aria-current={item.on ? "page" : undefined}
                       onClick={() => setUserMenuOpen(false)}
                     >
                       {item.label}

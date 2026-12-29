@@ -202,18 +202,18 @@ export function TournamentManage() {
 
   if (missing)
     return (
-      <div className="container">
-        <p className="error-msg">赛事不存在。</p>
+      <main id="main-content" tabIndex={-1} className="container">
+        <p className="error-msg" role="alert">赛事不存在。</p>
         <Link to="/admin">返回赛事列表</Link>
-      </div>
+      </main>
     );
-  if (!detail) return <div className="container">加载中…</div>;
+  if (!detail) return <main id="main-content" tabIndex={-1} className="container">加载中…</main>;
 
   const t = detail.tournament;
   const actions = NEXT_ACTIONS[t.status];
 
   return (
-    <div className="container">
+    <main id="main-content" tabIndex={-1} className="container">
       <div className="page-head">
         <div>
           <p className="muted">
@@ -242,7 +242,7 @@ export function TournamentManage() {
           ))}
         </div>
       </div>
-      {actionError && <p className="error-msg">{actionError}</p>}
+      {actionError && <p className="error-msg" role="alert">{actionError}</p>}
 
       {health && !health.healthy && (
         <div className="warn-msg">
@@ -290,10 +290,13 @@ export function TournamentManage() {
       )}
       {health?.healthy && rebuildMsg && <p className="muted">{rebuildMsg}</p>}
 
-      <nav className="tabs">
+      <nav className="tabs" role="tablist" aria-label="赛事管理页签">
         {TAB_KEYS.map((key) => (
           <button
             key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
             className={`tab${tab === key ? " tab-active" : ""}`}
             onClick={() => {
               // Low-8：从赛季总览点“排期”是带 drill 的合法下钻；
@@ -323,7 +326,7 @@ export function TournamentManage() {
       {tab === "toplists" && <Toplists tid={detail.tournament.id} base="/api/admin" />}
       {tab === "stats" && <StatsDashboard tid={detail.tournament.id} base="/api/admin" />}
       {tab === "settings" && <SettingsTab detail={detail} reload={reload} onDeleted={() => navigate("/admin")} />}
-    </div>
+    </main>
   );
 }
 
@@ -449,7 +452,7 @@ function EntriesTab({ detail, reload }: { detail: TournamentDetailDTO; reload: (
       </div>
 
       {msg && <p className="hint">{msg}</p>}
-      {error && <p className="error-msg">{error}</p>}
+      {error && <p className="error-msg" role="alert">{error}</p>}
 
       {detail.entries.length === 0 ? (
         <p className="muted">还没有球队报名。</p>
@@ -607,7 +610,7 @@ function SettingsTab({
             onChange={(e) => setDescription(e.target.value)}
           />
         </label>
-        {error && <p className="error-msg">{error}</p>}
+        {error && <p className="error-msg" role="alert">{error}</p>}
         <SubmitButton busy={busy}>保存</SubmitButton>
       </form>
       <hr className="divider" />
@@ -640,7 +643,7 @@ function SettingsTab({
         ))}
       </div>
       {(tbForm.error ?? tbError) && (
-        <p className="error-msg">{tbForm.error ?? tbError}</p>
+        <p className="error-msg" role="alert">{tbForm.error ?? tbError}</p>
       )}
       <button
         type="button"
@@ -819,7 +822,7 @@ function SuspensionCard({ tid }: { tid: number }) {
         </label>
       </div>
       {loadErr && (
-        <p className="error-msg">
+        <p className="error-msg" role="alert">
           {loadErr}。下面显示的是默认值，不是线上配置，请先重新加载再保存。
           <button
             type="button"
@@ -830,7 +833,7 @@ function SuspensionCard({ tid }: { tid: number }) {
           </button>
         </p>
       )}
-      {error && <p className="error-msg">{error}</p>}
+      {error && <p className="error-msg" role="alert">{error}</p>}
       <div className="logo-row">
         <button type="button" className="btn" disabled={busy || !!loadErr} onClick={save}>
           保存停赛规则
@@ -1064,7 +1067,7 @@ function RankZoneCard({ detail }: { detail: TournamentDetailDTO }) {
           ))}
         </div>
       )}
-      {error && <p className="error-msg">{error}</p>}
+      {error && <p className="error-msg" role="alert">{error}</p>}
       <div className="logo-row">
         <button type="button" className="btn btn-ghost" onClick={add}>
           添加标记

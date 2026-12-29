@@ -160,6 +160,22 @@ h1,
   outline-offset: 2px;
 }
 
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 2000;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--pitch);
+  color: #fff;
+  font-weight: 700;
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+.skip-link:focus { transform: none; }
+#main-content:focus { outline: none; }
+
 /* ---- 顶栏：记分牌墨绿横带 ---- */
 .topbar {
   display: flex;
@@ -248,12 +264,14 @@ label.field input {
   color: var(--ink);
   background: #fff;
 }
+label.field input:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: none;
+  outline: 2px solid var(--pitch);
+  outline-offset: 1px;
   border-color: var(--pitch);
-  box-shadow: 0 0 0 3px rgba(14, 122, 70, 0.14);
+  box-shadow: 0 0 0 3px rgba(14, 122, 70, 0.2);
 }
 
 /* ---- 按钮 ---- */
@@ -6616,7 +6634,7 @@ button.add-stage {
   font-family: var(--font-mono);
   font-size: 13px;
 }
-.season-rule-row input[type="number"]:focus { outline: 2px solid rgba(15, 81, 50, 0.25); outline-offset: 1px; }
+.season-rule-row input[type="number"]:focus { outline: 2px solid var(--pitch); outline-offset: 1px; }
 .season-rule-row label.season-rule-check { justify-content: flex-start; flex-wrap: wrap; }
 .season-rule-row p { margin: 0; font-size: 12px; }
 .season-rule-actions { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -7693,7 +7711,7 @@ button.injury-kpi-action:hover {
 .injury-select:focus,
 .injury-form-grid input:focus,
 .injury-form-grid select:focus {
-  outline: 2px solid rgba(14, 122, 70, 0.25);
+  outline: 2px solid var(--pitch);
   outline-offset: 1px;
   border-color: var(--pitch);
 }
@@ -8028,6 +8046,12 @@ button.injury-kpi-action:hover {
 @keyframes injury-slide-in {
   from { transform: translateX(24px); opacity: 0; }
   to { transform: translateX(0); opacity: 1; }
+}
+
+/* 同权重覆盖须排在基础动画之后（源码顺序优先于媒体查询位置） */
+@media (prefers-reduced-motion: reduce) {
+  .injury-skeleton span { animation: none; }
+  .injury-drawer { animation: none; }
 }
 
 .injury-drawer-head {

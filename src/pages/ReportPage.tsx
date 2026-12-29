@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useLocation, useParams } from "react-router";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { TeamLogo } from "../components/TeamLogo";
@@ -19,6 +19,7 @@ const GOAL_TAG: Record<string, string> = { goal: "⚽", pen_goal: "⚽ 点球", 
 // 单场战报文章页：后端预渲染整页直出；完赛场可投全场最佳（MOTM）
 export default function ReportPage() {
   const { date } = useTimeFmt();
+  const location = useLocation();
   const { mid } = useParams();
   const midNum = Number(mid);
   const [report, setReport] = useState<MatchReportDTO | null>(null);
@@ -95,8 +96,8 @@ export default function ReportPage() {
 
   if (err) {
     return (
-      <main className="container">
-        <p className="error-msg card">{err}</p>
+      <main id="main-content" tabIndex={-1} className="container">
+        <p className="error-msg card" role="alert">{err}</p>
         <p>
           <Link to="/">← 回到首页</Link>
         </p>
@@ -105,7 +106,7 @@ export default function ReportPage() {
   }
   if (!report) {
     return (
-      <main className="container">
+      <main id="main-content" tabIndex={-1} className="container">
         <p className="muted">加载中…</p>
       </main>
     );
@@ -117,7 +118,7 @@ export default function ReportPage() {
   const topCnt = motm?.totals[0]?.cnt ?? 0;
 
   return (
-    <main className="container">
+    <main id="main-content" tabIndex={-1} className="container">
       <article className="art">
         <div className="art-kicker">
           {report.tournamentName} · {report.roundLabel} · 战报
@@ -252,7 +253,7 @@ export default function ReportPage() {
             <p className="art-meta">
               {!user ? (
                 <>
-                  <Link to="/login">登录</Link>后可为本场球员投票（观众号也可以）
+                  <Link to="/login" state={{ from: location.pathname + location.search }}>登录</Link>后可为本场球员投票（观众号也可以）
                 </>
               ) : (
                 voteMsg ?? "一人一场一票，点击即可改票"

@@ -34,8 +34,8 @@ export default function WeeklyPage() {
 
   if (err) {
     return (
-      <main className="container">
-        <p className="error-msg card">{err}</p>
+      <main id="main-content" tabIndex={-1} className="container">
+        <p className="error-msg card" role="alert">{err}</p>
         <p>
           <Link to="/">← 回到首页</Link>
         </p>
@@ -44,7 +44,7 @@ export default function WeeklyPage() {
   }
   if (!data) {
     return (
-      <main className="container">
+      <main id="main-content" tabIndex={-1} className="container">
         <p className="muted">加载中…</p>
       </main>
     );
@@ -98,7 +98,7 @@ export default function WeeklyPage() {
   const injuryCount = injuries.length;
 
   return (
-    <main className="container">
+    <main id="main-content" tabIndex={-1} className="container">
       <article className="art">
         <div className="whl-masthead">
           <h2>WHL 周报</h2>

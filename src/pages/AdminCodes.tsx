@@ -95,7 +95,7 @@ export function AdminCodes() {
       </p>
 
       {loadErr && (
-        <p className="error-msg">
+        <p className="error-msg" role="alert">
           注册码与开关状态加载失败：{loadErr}。下面开关显示为「关」不代表线上状态，请刷新页面重试。
         </p>
       )}
@@ -112,7 +112,7 @@ export function AdminCodes() {
           允许无注册码注册（观众号，锁定绑队，账号管理里可解锁）
         </label>
         {!isSuper && <p className="muted">开关仅超管可改。</p>}
-        {toggleErr && <p className="error-msg">{toggleErr}</p>}
+        {toggleErr && <p className="error-msg" role="alert">{toggleErr}</p>}
       </div>
 
       <div className="card">
@@ -144,7 +144,7 @@ export function AdminCodes() {
           </label>
           <SubmitButton busy={gen.busy}>生成</SubmitButton>
         </form>
-        {gen.error && <p className="error-msg">{gen.error}</p>}
+        {gen.error && <p className="error-msg" role="alert">{gen.error}</p>}
         {newCode && (
           <p className="code-reveal">
             新注册码（只显示这一次，赶紧复制）：

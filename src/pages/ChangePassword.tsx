@@ -96,7 +96,7 @@ export function ChangePassword({ forced = false }: { forced?: boolean }) {
             )}
           </div>
         </form>
-        {form.error && <p className="error-msg">{form.error}</p>}
+        {form.error && <p className="error-msg" role="alert">{form.error}</p>}
       </div>
     </Page>
   );

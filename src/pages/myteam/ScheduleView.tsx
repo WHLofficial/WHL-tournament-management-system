@@ -63,7 +63,7 @@ export function ScheduleView({
   const error = teamErr ?? seasonErr;
 
   return (
-    <main className="container mt-page">
+    <main id="main-content" tabIndex={-1} className="container mt-page">
       <header className="mt-c-head">
         <div>
           <p className="mt-kicker">本队赛程</p>
@@ -77,7 +77,7 @@ export function ScheduleView({
       {error ? (
         <section className="card mt-card">
           <h2 className="mt-error-title">赛程暂时不可用</h2>
-          <p className="error-msg">{error}</p>
+          <p className="error-msg" role="alert">{error}</p>
           <button type="button" className="btn btn-ghost" onClick={onBack}>
             返回我的球队
           </button>

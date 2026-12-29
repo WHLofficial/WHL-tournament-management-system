@@ -341,8 +341,8 @@ export default function PublicTournament() {
   if (err)
     return (
       <>
-        <main className="container">
-        <p className="error-msg">{err}</p>
+        <main id="main-content" tabIndex={-1} className="container">
+        <p className="error-msg" role="alert">{err}</p>
         <Link to="/">← 返回赛事列表</Link>
         </main>
       </>
@@ -350,7 +350,7 @@ export default function PublicTournament() {
   if (!detail || meta === null || summary === null)
     return (
       <>
-        <main className="container">
+        <main id="main-content" tabIndex={-1} className="container">
           <p className="muted">加载中…</p>
         </main>
       </>
@@ -397,7 +397,7 @@ export default function PublicTournament() {
 
   return (
     <>
-      <main className="container">
+      <main id="main-content" tabIndex={-1} className="container">
       <p className="crumb">
         <Link to="/">← 赛事列表</Link>
       </p>
@@ -445,7 +445,7 @@ export default function PublicTournament() {
         {t.description ? ` · ${t.description}` : ""}
       </p>
 
-      <nav className="tabs">
+      <nav className="tabs" role="tablist" aria-label="赛事页签">
         {(
           [
             ["schedule", "赛程"],
@@ -457,6 +457,9 @@ export default function PublicTournament() {
         ).map(([key, label]) => (
           <button
             key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
             className={`tab${tab === key ? " tab-active" : ""}`}
             onClick={() => setTab(key)}
           >
@@ -806,7 +809,7 @@ function PublicStandings({
     };
   }, [tid]);
 
-  if (err) return <p className="error-msg">{err}</p>;
+  if (err) return <p className="error-msg" role="alert">{err}</p>;
   if (standings === null) return <p className="muted card">加载中…</p>;
   if (standings.length === 0)
     return <p className="muted card">积分榜尚未产生。比赛开打后这里会显示排名。</p>;

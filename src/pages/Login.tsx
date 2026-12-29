@@ -1,4 +1,4 @@
-import { useLocation, useNavigate } from "react-router";
+import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { useEffect } from "react";
 import { api } from "../api";
 import { useAuth } from "../auth";
@@ -7,7 +7,7 @@ import { useState, type FormEvent } from "react";
 import type { MeResp } from "../../shared/types";
 
 export function Login() {
-  const { applyUser, loading, authMode } = useAuth();
+  const { applyUser, loading, authMode, user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   // 被 RequireRole 踢过来时带着原路径，登录完送回去
@@ -18,8 +18,8 @@ export function Login() {
 
   // OIDC 模式：登录收口到认证中心，本页只负责把人送过去
   useEffect(() => {
-    if (!loading && authMode === "oidc") window.location.href = "/api/auth/login";
-  }, [loading, authMode]);
+    if (!loading && !user && authMode === "oidc") window.location.href = "/api/auth/login";
+  }, [loading, user, authMode]);
 
   // 认证模式没回来前先等一下，避免表单闪一下又被跳走
   if (loading) {
@@ -29,6 +29,8 @@ export function Login() {
       </AuthForm>
     );
   }
+  // 已登录还停在登录页（比如会话恢复后回跳）直接送回原路径，OIDC 模式也一样
+  if (user) return <Navigate to={from} replace />;
   if (authMode === "oidc") {
     return (
       <AuthForm title="登录">
@@ -64,11 +66,11 @@ export function Login() {
           onChange={setPassword}
           autoComplete="current-password"
         />
-        {error && <p className="error-msg">{error}</p>}
+        {error && <p className="error-msg" role="alert">{error}</p>}
         <SubmitButton busy={busy}>登录</SubmitButton>
       </form>
       <p className="hint" style={{ marginTop: 12 }}>
-        还没有账号？<a href="/register">用注册码注册</a>
+        还没有账号？<Link to="/register" state={location.state}>用注册码注册</Link>
       </p>
     </AuthForm>
   );

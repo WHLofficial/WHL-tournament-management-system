@@ -295,7 +295,7 @@ export default function Assignments() {
 
   if (!user) {
     return (
-      <main className="tac-page asg-page">
+      <main id="main-content" tabIndex={-1} className="tac-page asg-page">
         <header className="tac-head asg-head">
           <h1>定位球编排</h1>
           <span className="tac-badge">FC26</span>
@@ -311,7 +311,7 @@ export default function Assignments() {
   }
 
   return (
-    <main className="tac-page asg-page">
+    <main id="main-content" tabIndex={-1} className="tac-page asg-page">
       <header className="tac-head asg-head">
         <h1>定位球编排</h1>
         <span className="tac-badge">FC26</span>

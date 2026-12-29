@@ -293,7 +293,7 @@ export function AdminInjuries() {
   ];
 
   return (
-    <main className="container injury-shell">
+    <main id="main-content" tabIndex={-1} className="container injury-shell">
       <div className="injury-page-head">
         <h1>{COPY.h1}</h1>
         <button type="button" className="injury-primary" onClick={openEventPicker}>

@@ -1,5 +1,5 @@
 import { Route, Routes, useLocation } from "react-router";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { AuthProvider, useAuth } from "./auth";
 import { RequireRole } from "./components/ui";
 import { TopBar } from "./components/TopBar";
@@ -11,6 +11,8 @@ import { Register } from "./pages/Register";
 import Tactics from "./pages/Tactics";
 import Assignments from "./pages/Assignments";
 import { APP_VERSION } from "./lib/version";
+import { titleForPath } from "./lib/pageTitle";
+import { NotFound } from "./pages/NotFound";
 
 // 管理端/个人页按路由拆包：公开访客不再下载管理端代码（主 bundle 402KB→瘦身）
 const AdminTournaments = lazy(() =>
@@ -67,6 +69,10 @@ function AppShell() {
   const { pathname } = useLocation();
   const { user, loading } = useAuth();
   const bare = pathname === "/login" || pathname === "/register";
+  // 按路由同步页面标题（屏幕阅读器与浏览器标签页可辨识当前页面）
+  useEffect(() => {
+    document.title = titleForPath(pathname);
+  }, [pathname]);
   // 登录态在途（me 未回来）：不渲染任何内容防「匿名→登录态」跳变闪屏；
   // me 带 syncProbe 时整页跳探测，看到的只是一瞬「加载中」
   if (loading) {
@@ -76,6 +82,7 @@ function AppShell() {
   const forced = user?.mustChangePassword === true;
   return (
     <>
+      {!bare && <a className="skip-link" href="#main-content">跳到主内容</a>}
       {!bare && <TopBar />}
       {forced ? (
         <Suspense fallback={<div className="container"><p className="hint">加载中…</p></div>}>
@@ -198,6 +205,7 @@ function AppShell() {
               </RequireRole>
             }
           />
+          <Route path="*" element={<NotFound />} />
           </Routes>
         </Suspense>
       )}

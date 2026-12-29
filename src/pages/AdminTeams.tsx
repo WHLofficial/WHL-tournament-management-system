@@ -134,7 +134,7 @@ export function AdminTeams() {
         {unknownId && (
           <p className="warn-msg">EA 队号表里没有 #{idNum}，请确认编号没填错（不在表里也能建队）</p>
         )}
-        {createForm.error && <p className="error-msg">{createForm.error}</p>}
+        {createForm.error && <p className="error-msg" role="alert">{createForm.error}</p>}
       </div>
 
       <div className="card">
@@ -152,15 +152,15 @@ export function AdminTeams() {
           />
           <SubmitButton busy={bulkForm.busy}>批量创建</SubmitButton>
         </form>
-        {bulkForm.error && <p className="error-msg">{bulkForm.error}</p>}
+        {bulkForm.error && <p className="error-msg" role="alert">{bulkForm.error}</p>}
       </div>
 
       {syncErr && (
-        <p className="error-msg">
+        <p className="error-msg" role="alert">
           球队 #{syncErr.id} 同步到俱乐部平台失败：{syncErr.message}（可在该行点「同步」重试）
         </p>
       )}
-      {loadErr && <p className="error-msg">球队列表加载失败：{loadErr}</p>}
+      {loadErr && <p className="error-msg" role="alert">球队列表加载失败：{loadErr}</p>}
       {teams === null ? (
         <p className="muted">加载中…</p>
       ) : teams.length === 0 ? (

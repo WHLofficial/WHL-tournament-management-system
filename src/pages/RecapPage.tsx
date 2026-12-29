@@ -27,8 +27,8 @@ export default function RecapPage() {
 
   if (err || !valid) {
     return (
-      <main className="container">
-        <p className="error-msg card">{err ?? "参数不合法"}</p>
+      <main id="main-content" tabIndex={-1} className="container">
+        <p className="error-msg card" role="alert">{err ?? "参数不合法"}</p>
         <p>
           <Link to="/">← 回到首页</Link>
         </p>
@@ -37,7 +37,7 @@ export default function RecapPage() {
   }
   if (!data) {
     return (
-      <main className="container">
+      <main id="main-content" tabIndex={-1} className="container">
         <p className="muted">加载中…</p>
       </main>
     );
@@ -46,7 +46,7 @@ export default function RecapPage() {
   const injuries = data.injuries ?? [];
 
   return (
-    <main className="container">
+    <main id="main-content" tabIndex={-1} className="container">
       <article className="art">
         <div className="art-kicker">
           <Link to={`/t/${data.tournamentId}`}>{data.tournamentName}</Link> · 综述

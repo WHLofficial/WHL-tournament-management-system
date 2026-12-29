@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { api } from "./api";
-import type { MeEnvelope, MeResp } from "../shared/types";
+import { useLocation, useNavigate } from "react-router";
+import { api, UNAUTHORIZED_EVENT } from "./api";
+import type { MeEnvelope, MeResp, Role } from "../shared/types";
 
 interface AuthState {
   user: MeResp | null;
@@ -76,6 +77,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, []);
 
+  const navigate = useNavigate();
+  const location = useLocation();
+  useEffect(() => {
+    function onUnauthorized() {
+      setUser(null);
+      if (location.pathname !== "/login" && location.pathname !== "/register") {
+        navigate("/login", {
+          state: { from: location.pathname + location.search },
+          replace: true,
+        });
+      }
+    }
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, [location.pathname, location.search, navigate]);
+
   return (
     <AuthCtx.Provider value={{ user, loading, authMode, authHome, refresh, applyUser, logout }}>
       {children}
@@ -92,3 +109,9 @@ export const ROLE_LABEL: Record<MeResp["role"], string> = {
   admin: "管理员",
   coach: "教练",
 };
+
+export function roleHome(role: Role | string): string {
+  if (role === "coach") return "/my-team";
+  if (role === "admin" || role === "superadmin") return "/admin";
+  return "/";
+}

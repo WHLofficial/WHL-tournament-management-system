@@ -195,12 +195,12 @@ export default function PublicMatchDetail() {
   const tieNote = m?.leg === 2 ? secondLegNote(m, legs) : null;
 
   return (
-    <main className="container">
+    <main id="main-content" tabIndex={-1} className="container">
       <p className="muted">
         <Link to={`/t/${tid}`}>← 返回赛事</Link>
       </p>
       {err ? (
-        <p className="error-msg">{err === "比赛不存在" ? "比赛不存在或已隐藏。" : err}</p>
+        <p className="error-msg" role="alert">{err === "比赛不存在" ? "比赛不存在或已隐藏。" : err}</p>
       ) : m === null ? (
         <p className="muted">加载中…</p>
       ) : (
@@ -307,7 +307,7 @@ export default function PublicMatchDetail() {
               </div>
             )}
             {lineupErr && (
-              <p className="error-msg md-empty">提交阵容加载失败：{lineupErr}（不代表双方没交阵容）</p>
+              <p className="error-msg md-empty" role="alert">提交阵容加载失败：{lineupErr}（不代表双方没交阵容）</p>
             )}
           </div>
         </>
