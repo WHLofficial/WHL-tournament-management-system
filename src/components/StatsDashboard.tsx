@@ -1,6 +1,45 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { withReadModelRetry } from "../lib/retry";
+import { RankTrendErrorBoundary } from "./RankTrendErrorBoundary";
+import type { StageStandingDTO, StandingRowDTO } from "../../shared/types";
+
+// Recharts 体积大，按需拆包：只有渲染排名走势区块时才加载图表 chunk。
+const RankTrendChart = lazy(() => import("./RankTrendChart"));
+
+// 懒加载占位：结构与真实多队卡片一致，绘图区 236px 与 RankTrendChart 默认高度相同，替换时不跳动。
+function RankTrendFallback() {
+  return (
+    <div className="rank-trend-card rank-trend-lazy" aria-busy="true">
+      <div className="rank-trend-head">
+        <h4 className="rank-trend-title">排名走势</h4>
+      </div>
+      <p className="rank-trend-sub">名次越靠上越好 · 浅色线为其他球队</p>
+      <div className="rank-trend-lazy-plot" style={{ height: 236 }} />
+      <div className="rank-trend-readout">加载中…</div>
+    </div>
+  );
+}
+
+// 图表 chunk 加载失败兜底：保持卡片结构与 236px 绘图区高度，只在本卡内提示不可用。
+function RankTrendErrorFallback() {
+  return (
+    <section className="rank-trend-card rank-trend-error" aria-label="排名走势">
+      <div className="rank-trend-head">
+        <h4 className="rank-trend-title">排名走势</h4>
+      </div>
+      <p className="rank-trend-sub">名次越靠上越好 · 浅色线为其他球队</p>
+      <div
+        className="rank-trend-lazy-plot rank-trend-lazy-plot--error"
+        style={{ height: 236 }}
+        role="status"
+      >
+        排名走势暂不可用
+      </div>
+      <div className="rank-trend-readout" />
+    </section>
+  );
+}
 
 interface MatchHighlight {
   matchId: number;
@@ -42,9 +81,18 @@ function NumCard({ label, num }: { label: string; num: string | number }) {
 }
 
 // 单赛事数据仪表盘：概览 + 趣味卡 + 最大分差 + 进球大战 + 轮次趋势（口径同积分榜：完赛）
+interface StandingsResp {
+  standings: StageStandingDTO[];
+  rankZones?: unknown;
+}
+
 export function StatsDashboard({ tid, base }: { tid: number; base: string }) {
   const [data, setData] = useState<StatsData | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [trendStandings, setTrendStandings] = useState<StageStandingDTO[] | null>(null);
+  const [trendLoading, setTrendLoading] = useState(true);
+  const [trendError, setTrendError] = useState<string | null>(null);
+  const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
 
   useEffect(() => {
     let on = true;
@@ -65,7 +113,127 @@ export function StatsDashboard({ tid, base }: { tid: number; base: string }) {
     };
   }, [tid, base]);
 
-  if (err) return <p className="error-msg" role="alert">{err}</p>;
+  // 排名走势独立拉取积分榜：失败只影响本区块，不阻塞/不拖垮原有统计区块。
+  useEffect(() => {
+    let on = true;
+    setTrendLoading(true);
+    setTrendError(null);
+    setTrendStandings(null);
+    const req =
+      base === "/api/public"
+        ? withReadModelRetry(() =>
+            api<StandingsResp>(`${base}/tournaments/${tid}/standings`),
+          )
+        : api<StandingsResp>(`${base}/tournaments/${tid}/standings`);
+    req
+      .then((res) => {
+        if (!on) return;
+        setTrendStandings(Array.isArray(res?.standings) ? res.standings : []);
+        setTrendLoading(false);
+      })
+      .catch((e) => {
+        if (!on) return;
+        setTrendError(e instanceof Error ? e.message : "加载失败");
+        setTrendLoading(false);
+      });
+    return () => {
+      on = false;
+    };
+  }, [tid, base]);
+
+  const trendGroups = useMemo(() => {
+    const groups: Array<{ key: string; label: string; rows: StandingRowDTO[] }> = [];
+    for (const stage of trendStandings ?? []) {
+      if (!stage.groups || stage.groups.length === 0) continue;
+      const stageLabel = stage.name || (stage.kind === "group" ? "小组赛" : "联赛");
+      for (const group of stage.groups) {
+        if (!group.rows || group.rows.length === 0) continue;
+        const label =
+          stage.groups.length > 1 ? `${stageLabel} · ${group.name}` : stageLabel;
+        groups.push({
+          key: `${stage.stageId}:${group.groupId ?? 0}`,
+          label,
+          rows: group.rows,
+        });
+      }
+    }
+    return groups;
+  }, [trendStandings]);
+
+  const hasAnyTrend = useMemo(
+    () =>
+      trendGroups.some((group) =>
+        group.rows.some((row) => (row.rankTrend?.length ?? 0) > 0),
+      ),
+    [trendGroups],
+  );
+
+  const defaultTrendGroup = useMemo(
+    () =>
+      trendGroups.find((group) =>
+        group.rows.some((row) => (row.rankTrend?.length ?? 0) > 0),
+      ) ??
+      trendGroups[0] ??
+      null,
+    [trendGroups],
+  );
+
+  const selectedGroup =
+    trendGroups.find((group) => group.key === selectedGroupKey) ?? defaultTrendGroup;
+
+  useEffect(() => {
+    if (
+      selectedGroupKey !== null &&
+      !trendGroups.some((group) => group.key === selectedGroupKey)
+    ) {
+      setSelectedGroupKey(null);
+    }
+  }, [trendGroups, selectedGroupKey]);
+
+  const trendSection = (
+    <section className="stats-rank-trend">
+      <h3>排名走势</h3>
+      {trendLoading ? (
+        <p className="muted">加载中…</p>
+      ) : trendError ? (
+        <p className="stats-empty">排名走势暂不可用</p>
+      ) : !hasAnyTrend || trendGroups.length === 0 ? (
+        <p className="stats-empty">暂无排名走势（首轮全部结束后生成）</p>
+      ) : (
+        <>
+          {trendGroups.length > 1 && (
+            <select
+              className="rank-trend-group-select"
+              aria-label="选择阶段或小组"
+              value={selectedGroup?.key ?? ""}
+              onChange={(e) => setSelectedGroupKey(e.target.value)}
+            >
+              {trendGroups.map((group) => (
+                <option key={group.key} value={group.key}>
+                  {group.label}
+                </option>
+              ))}
+            </select>
+          )}
+          {selectedGroup && (
+            <RankTrendErrorBoundary fallback={<RankTrendErrorFallback />}>
+              <Suspense fallback={<RankTrendFallback />}>
+                <RankTrendChart rows={selectedGroup.rows} />
+              </Suspense>
+            </RankTrendErrorBoundary>
+          )}
+        </>
+      )}
+    </section>
+  );
+
+  if (err)
+    return (
+      <div className="stats-tab">
+        <p className="error-msg" role="alert">{err}</p>
+        {trendSection}
+      </div>
+    );
   if (!data) return <p className="muted">加载中…</p>;
   if (data.progress.total === 0)
     return <p className="muted">还没有排比赛，开始比赛后这里就是仪表盘。</p>;
@@ -91,6 +259,8 @@ export function StatsDashboard({ tid, base }: { tid: number; base: string }) {
         <NumCard label="黄牌" num={cards.yellows} />
         <NumCard label="红牌" num={cards.reds} />
       </div>
+
+      {trendSection}
 
       <h3>趣味数据</h3>
       <div className="stat-grid">

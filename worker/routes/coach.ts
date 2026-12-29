@@ -29,7 +29,7 @@ import {
 } from "../lib/lineupProxy";
 import { loadPlayerMeta, trimPlayerMetaForPool } from "../lib/playerMeta";
 import { mediaUrl } from "../lib/media";
-import { getTiebreakers, readStandings, readTournamentForm, type StandRow } from "../lib/standings";
+import { getTiebreakers, readStandings, readStageRankTrends, readTournamentForm, type StandRow } from "../lib/standings";
 import { ordinal, positionGroupOf } from "../../shared/roster";
 import { BUILDUPS, FORMS, decodeFut25, decodeFut26 } from "../../shared/tactics";
 import type {
@@ -781,8 +781,15 @@ async function buildMeSeason(
       getTiebreakers(env.DB, entry.tournament_id),
       readTournamentForm(env.DB, entry.tournament_id),
     ]);
-    standings = await readStandings(env.DB, stageId, chain);
-    for (const row of standings) row.form = formMap.get(row.entryId) ?? [];
+    const [rows, trendByEntry] = await Promise.all([
+      readStandings(env.DB, stageId, chain),
+      readStageRankTrends(env.DB, entry.tournament_id, stageId),
+    ]);
+    standings = rows;
+    for (const row of standings) {
+      row.form = formMap.get(row.entryId) ?? [];
+      row.rankTrend = trendByEntry.get(row.entryId) ?? [];
+    }
   }
   const standingRow = standings.find((row) => row.entryId === entry.entry_id);
   const opponentRow =
@@ -811,6 +818,7 @@ async function buildMeSeason(
         rankLabel: ordinal(standingRow.rank),
         stageName,
         form: standingRow.form ?? [],
+        rankTrend: standingRow.rankTrend ?? [],
       }
     : (() => {
         const won = finished.filter((m) => m.result === "W").length;
@@ -837,6 +845,7 @@ async function buildMeSeason(
             .filter((r): r is "W" | "D" | "L" => r !== null)
             .slice(0, 5)
             .reverse(),
+          rankTrend: [],
         };
       })();
 

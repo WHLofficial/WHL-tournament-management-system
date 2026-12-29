@@ -262,7 +262,7 @@ describe("buildStandingsForOneStageStmts", () => {
     expect(sqlAll<{ pts: number }>(sqlite, "SELECT pts FROM standing WHERE stage_id = 71")).toEqual([{ pts: 99 }]);
   });
 
-  it("无报名且无榜行的空阶段、淘汰阶段都返回 []", async () => {
+  it("无报名且无榜行的空阶段返回 []；淘汰/资格赛阶段返回清理快照语句", async () => {
     const { sqlite, db } = createTestDb();
     sqlite
       .prepare("INSERT INTO user (id, name, email, password_hash, role) VALUES (1, '管理员', 'a@example.com', 'x', 'admin')")
@@ -279,7 +279,22 @@ describe("buildStandingsForOneStageStmts", () => {
     sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (500, 7, 10, 1)").run();
     addStage(sqlite, 76, "elim", 2);
     addMatch(sqlite, { id: 800, stageId: 76, home: 500, away: null, status: "finished", scoreHome: 3, scoreAway: 0 });
-    expect(await buildStandingsForOneStageStmts(db, 76)).toEqual([]);
+    // 淘汰/资格赛阶段没有积分榜，但重算必须顺带清理该阶段遗留的排名快照
+    sqlite
+      .prepare(
+        `INSERT INTO standing_rank_snapshot
+           (tournament_id, stage_id, group_key, stage_round, entry_id, team_id,
+            rank, played, won, drawn, lost, goals_for, goals_against, pts, points_deducted)
+         VALUES (7, 76, 0, 1, 500, 10, 1, 0, 0, 0, 0, 0, 0, 0, 0)`
+      )
+      .run();
+    const elimStmts = await buildStandingsForOneStageStmts(db, 76);
+    expect(elimStmts).toHaveLength(1);
+    await db.batch(elimStmts);
+    expect(count(sqlite, "SELECT COUNT(*) AS n FROM standing_rank_snapshot WHERE stage_id = 76")).toBe(0);
+
+    addStage(sqlite, 77, "qualifier", 3);
+    expect(await buildStandingsForOneStageStmts(db, 77)).toHaveLength(1);
   });
 });
 

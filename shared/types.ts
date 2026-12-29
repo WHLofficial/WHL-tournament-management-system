@@ -1501,6 +1501,7 @@ export interface CoachMeSeasonResp {
       rankLabel: string | null;
       stageName: string | null;
       form: ("W" | "D" | "L")[];
+      rankTrend: StandingTrendPointDTO[];
     };
     /** 默认赛事场次；赛季状态/摘要按此口径 */
     matches: CoachMeSeasonMatchDTO[];
@@ -1622,6 +1623,16 @@ export interface NextOpponentDTO {
   teamLogoUrl: string | null;
 }
 
+/** 积分榜逐轮排名趋势点（来自 standing_rank_snapshot）；无窗口映射时 displayRound 为 null */
+export interface StandingTrendPointDTO {
+  round: number;
+  displayRound: number | null;
+  rank: number;
+  played: number;
+  pts: number;
+  goalDiff: number;
+}
+
 export interface StandingRowDTO {
   entryId: number;
   teamId: number;
@@ -1645,6 +1656,8 @@ export interface StandingRowDTO {
   form?: FormLetter[];
   /** 下一场对手（接口响应时现算，不进读模型快照）；无下一场或对手未定时为 null */
   nextOpponent?: NextOpponentDTO | null;
+  /** 逐轮排名趋势（轮次升序）；无快照时为空数组 */
+  rankTrend?: StandingTrendPointDTO[];
   rank: number;
 }
 

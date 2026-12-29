@@ -518,11 +518,11 @@ describe("体检与一键重算", () => {
       "INSERT INTO rebuild_pending (stage_id, tournament_id, source) VALUES (70, 7, 'scoring'), (71, 7, 'carry')"
     );
 
-    // 指定阶段 71：复赛还没开打也没算过榜 ⇒ 这次没有可算的东西（语句 0 条），但账照销——
+    // 指定阶段 71：复赛还没开打也没算过榜 ⇒ 不写榜，但总会带 1 条清理该阶段旧快照的语句，账照销——
     // 它的欠账来源（带入写入）已被跳过规则判定为「无需重算」
     const partial = await post(env, "/api/admin/tournaments/7/rebuild-standings", { stageId: 71 });
     expect(partial.status).toBe(200);
-    expect(await partial.json()).toEqual({ ok: true, statements: 0, cleared: 1 });
+    expect(await partial.json()).toEqual({ ok: true, statements: 1, cleared: 1 });
     expect(pendingRows(sqlite).map((r) => r.stage_id)).toEqual([70]);
 
     // 全量：索性从头算一遍（预赛已完赛 ⇒ 有榜要写），清掉该赛事所有欠账

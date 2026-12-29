@@ -1,6 +1,7 @@
 // 右栏：赛季状态（排名/积分/四格）+ 最近五场/接下来五场 + 完整赛程入口。
-import { useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { Link } from "react-router";
+import { RankTrendErrorBoundary } from "../../components/RankTrendErrorBoundary";
 import {
   compactScoreText,
   matchPenText,
@@ -10,6 +11,47 @@ import {
   type Season,
   type SeasonMatch,
 } from "./pure";
+
+// Recharts 体积大，按需拆包：只有渲染单队排名走势卡时才加载图表 chunk。
+const RankTrendChart = lazy(() => import("../../components/RankTrendChart"));
+
+// 懒加载占位：结构与真实单队卡片一致，绘图区 176px 与传给图表的 height 一致，替换时不跳动。
+function SeasonRankTrendFallback() {
+  return (
+    <div
+      className="rank-trend-card rank-trend-card--single mt-rank-trend rank-trend-lazy"
+      aria-busy="true"
+    >
+      <div className="rank-trend-head">
+        <h4 className="rank-trend-title">排名走势</h4>
+      </div>
+      <div className="rank-trend-lazy-plot" style={{ height: 176 }} />
+      <div className="rank-trend-readout">加载中…</div>
+    </div>
+  );
+}
+
+// 图表 chunk 加载失败兜底：保持单队卡结构与 176px 绘图区高度，只在本卡内提示不可用。
+function SeasonRankTrendErrorFallback() {
+  return (
+    <section
+      className="rank-trend-card rank-trend-card--single mt-rank-trend rank-trend-error"
+      aria-label="排名走势"
+    >
+      <div className="rank-trend-head">
+        <h4 className="rank-trend-title">排名走势</h4>
+      </div>
+      <div
+        className="rank-trend-lazy-plot rank-trend-lazy-plot--error"
+        style={{ height: 176 }}
+        role="status"
+      >
+        排名走势暂不可用
+      </div>
+      <div className="rank-trend-readout" />
+    </section>
+  );
+}
 
 type Tab = "recent" | "next";
 
@@ -54,6 +96,21 @@ export function SeasonRail({
     : season?.nextMatches ?? [];
   const matches = tab === "recent" ? recentMatches : nextMatches;
   const emptyText = tab === "recent" ? "还没有已完赛" : "没有待开比赛";
+  // 稳定同一赛季/同一队的行引用，避免父组件重渲染时清掉图表的钉住/键盘状态。
+  const rankTrendRows = useMemo(
+    () =>
+      season
+        ? [
+            {
+              teamId: season.team.id,
+              teamName: season.team.name,
+              teamLogoUrl: season.team.logoUrl,
+              rankTrend: season.summary.rankTrend,
+            },
+          ]
+        : [],
+    [season],
+  );
 
   return (
     <div className="mt-rail">
@@ -130,6 +187,20 @@ export function SeasonRail({
           </>
         )}
       </section>
+
+      {season && !seasonErr && season.summary.rank != null && (
+        <RankTrendErrorBoundary fallback={<SeasonRankTrendErrorFallback />}>
+          <Suspense fallback={<SeasonRankTrendFallback />}>
+            <RankTrendChart
+              className="mt-rank-trend"
+              rows={rankTrendRows}
+              mode="single"
+              title="排名走势"
+              height={176}
+            />
+          </Suspense>
+        </RankTrendErrorBoundary>
+      )}
 
       <section className="card mt-card mt-form" aria-labelledby="mt-form-title">
         <div className="mt-card-head">
