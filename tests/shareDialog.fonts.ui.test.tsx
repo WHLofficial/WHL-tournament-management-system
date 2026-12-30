@@ -88,6 +88,8 @@ const restorers: Array<() => void> = [];
 afterEach(() => {
   unmountCurrent();
   for (const restore of restorers.splice(0).reverse()) restore();
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  document.body.style.overflow = "";
   vi.useRealTimers();
 });
 
@@ -98,13 +100,13 @@ const baseProps = {
 };
 
 function buttonByText(label: string): HTMLButtonElement | undefined {
-  return [...host!.querySelectorAll<HTMLButtonElement>("button")].find(
+  return [...document.querySelectorAll<HTMLButtonElement>("button")].find(
     (b) => b.textContent === label,
   );
 }
 
 function previewSrc(): string | null {
-  return host!.querySelector<HTMLImageElement>("img.share-canvas")?.getAttribute("src") ?? null;
+  return document.querySelector<HTMLImageElement>("img.share-canvas")?.getAttribute("src") ?? null;
 }
 
 type IdleWindow = Window & {
@@ -119,13 +121,13 @@ describe("ShareDialog 字体加载态、超时重绘与预热", () => {
 
     mount(<ShareDialog open {...baseProps} draw={draw} />);
 
-    const loading = host!.querySelector(".share-loading");
+    const loading = document.querySelector(".share-loading");
     expect(loading).not.toBeNull();
     expect(loading!.getAttribute("role")).toBe("status");
     expect(loading!.textContent).toContain("正在生成分享图");
     expect(buttonByText("保存图片")).toBeDefined();
     expect(buttonByText("保存图片")!.disabled).toBe(true);
-    expect(host!.querySelector("img.share-canvas")).toBeNull();
+    expect(document.querySelector("img.share-canvas")).toBeNull();
 
     await act(async () => {
       gate.resolve();
@@ -133,8 +135,8 @@ describe("ShareDialog 字体加载态、超时重绘与预热", () => {
     });
     await flush();
 
-    expect(host!.querySelector(".share-loading")).toBeNull();
-    expect(host!.querySelector("img.share-canvas")).not.toBeNull();
+    expect(document.querySelector(".share-loading")).toBeNull();
+    expect(document.querySelector("img.share-canvas")).not.toBeNull();
     expect(buttonByText("保存图片")!.disabled).toBe(false);
   });
 
@@ -273,7 +275,7 @@ describe("ShareDialog 字体加载态、超时重绘与预热", () => {
     });
     await flush();
     expect(draw).toHaveBeenCalledTimes(1);
-    expect(host!.querySelector("img.share-canvas")).toBeNull();
+    expect(document.querySelector("img.share-canvas")).toBeNull();
   });
 
   it("切换 redrawKey 后旧字体回执不触发额外重绘（只保留 redrawKey 的一次）", async () => {
