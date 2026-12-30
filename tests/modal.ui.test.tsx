@@ -764,7 +764,7 @@ describe("Esc 关闭", () => {
     expect(onRequestClose).toHaveBeenCalledWith("escape");
   });
 
-  it("长按 Escape（repeat=true）不重复关闭/不拦截；只关当前最顶层一次，不误关父层", () => {
+  it("长按 Escape（repeat=true）被吞掉但不重复关闭；不误关父层、不泄漏给页面处理器", () => {
     const onParentClose = vi.fn();
     const onChildClose = vi.fn();
     mount(
@@ -776,26 +776,47 @@ describe("Esc 关闭", () => {
       />,
     );
     setChildOpen(true);
+    const pageKeydown = vi.fn();
+    document.addEventListener("keydown", pageKeydown);
+    try {
+      const childBtn = document.getElementById("child-btn")!;
+      childBtn.focus();
 
-    const repeatedOnChild = keydown(document, "Escape", { repeat: true });
-    expect(repeatedOnChild.defaultPrevented).toBe(false);
-    expect(onChildClose).not.toHaveBeenCalled();
-    expect(onParentClose).not.toHaveBeenCalled();
+      const repeatedOnChild = keydown(childBtn, "Escape", { repeat: true });
+      expect(repeatedOnChild.defaultPrevented).toBe(true);
+      expect(pageKeydown).not.toHaveBeenCalled();
+      expect(onChildClose).not.toHaveBeenCalled();
+      expect(onParentClose).not.toHaveBeenCalled();
 
-    const first = keydown(document, "Escape");
-    expect(first.defaultPrevented).toBe(true);
-    expect(onChildClose).toHaveBeenCalledTimes(1);
-    expect(onParentClose).not.toHaveBeenCalled();
+      // 连续重复事件仍不关闭任何一层
+      const repeatedAgain = keydown(childBtn, "Escape", { repeat: true });
+      expect(repeatedAgain.defaultPrevented).toBe(true);
+      expect(pageKeydown).not.toHaveBeenCalled();
+      expect(onChildClose).not.toHaveBeenCalled();
 
-    setChildOpen(false);
-    const repeatedOnParent = keydown(document, "Escape", { repeat: true });
-    expect(repeatedOnParent.defaultPrevented).toBe(false);
-    expect(onParentClose).not.toHaveBeenCalled();
+      const first = keydown(childBtn, "Escape");
+      expect(first.defaultPrevented).toBe(true);
+      expect(pageKeydown).not.toHaveBeenCalled();
+      expect(onChildClose).toHaveBeenCalledTimes(1);
+      expect(onChildClose).toHaveBeenCalledWith("escape");
+      expect(onParentClose).not.toHaveBeenCalled();
 
-    const parentEsc = keydown(document, "Escape");
-    expect(parentEsc.defaultPrevented).toBe(true);
-    expect(onParentClose).toHaveBeenCalledTimes(1);
-    expect(onParentClose).toHaveBeenCalledWith("escape");
+      setChildOpen(false);
+      const parentBtn = document.getElementById("parent-btn")!;
+      parentBtn.focus();
+      const repeatedOnParent = keydown(parentBtn, "Escape", { repeat: true });
+      expect(repeatedOnParent.defaultPrevented).toBe(true);
+      expect(pageKeydown).not.toHaveBeenCalled();
+      expect(onParentClose).not.toHaveBeenCalled();
+
+      const parentEsc = keydown(parentBtn, "Escape");
+      expect(parentEsc.defaultPrevented).toBe(true);
+      expect(pageKeydown).not.toHaveBeenCalled();
+      expect(onParentClose).toHaveBeenCalledTimes(1);
+      expect(onParentClose).toHaveBeenCalledWith("escape");
+    } finally {
+      document.removeEventListener("keydown", pageKeydown);
+    }
   });
 
   it("Escape 事件已 defaultPrevented 时忽略（不回调）", () => {
@@ -1138,6 +1159,33 @@ describe("滚动锁", () => {
       expect(document.body.style.paddingRight).toBe("");
     } finally {
       restoreWidths();
+    }
+  });
+
+  it("滚动条宽度在设置 overflow=hidden 前读取（顺序敏感）：隐藏后才铺满的 clientWidth 仍能算出 gap", () => {
+    const prevWin = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const prevDoc = Object.getOwnPropertyDescriptor(document.documentElement, "clientWidth");
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
+    Object.defineProperty(document.documentElement, "clientWidth", {
+      configurable: true,
+      get: () => (document.body.style.overflow === "hidden" ? 1000 : 983),
+    });
+    try {
+      document.body.style.paddingRight = "";
+      mount(
+        <Modal dialogClassName="order-sensitive-panel" label="顺序敏感">
+          <button type="button">确定</button>
+        </Modal>,
+      );
+      expect(document.body.style.overflow).toBe("hidden");
+      expect(document.body.style.paddingRight).toBe("17px");
+      unmountNode();
+      expect(document.body.style.paddingRight).toBe("");
+    } finally {
+      if (prevWin) Object.defineProperty(window, "innerWidth", prevWin);
+      else delete (window as unknown as { innerWidth?: number }).innerWidth;
+      if (prevDoc) Object.defineProperty(document.documentElement, "clientWidth", prevDoc);
+      else delete (document.documentElement as unknown as { clientWidth?: number }).clientWidth;
     }
   });
 

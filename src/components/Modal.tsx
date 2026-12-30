@@ -115,11 +115,12 @@ function lockBodyScroll() {
   if (scrollLockCount === 0) {
     savedBodyOverflow = document.body.style.overflow;
     savedBodyPaddingRight = document.body.style.paddingRight;
-    document.body.style.overflow = "hidden";
-    // 滚动条消失会造成页面横向位移：仅在真实布局有可用宽度且确有滚动条 gap 时补偿，
-    // 并保留 body 原有 paddingRight；jsdom 默认 clientWidth=0 时保持原样。
+    // 必须在 overflow=hidden 之前读取：隐藏后滚动条已消失，clientWidth 会等于 innerWidth，gap 恒为 0。
+    // 仅在真实布局有可用宽度且确有滚动条 gap 时补偿，并保留 body 原有 paddingRight；
+    // jsdom 默认 clientWidth=0 时保持原样。
     const clientWidth = document.documentElement.clientWidth;
     const gap = window.innerWidth - clientWidth;
+    document.body.style.overflow = "hidden";
     if (clientWidth > 0 && window.innerWidth > 0 && gap > 0) {
       const current = parseFloat(savedBodyPaddingRight) || 0;
       document.body.style.paddingRight = `${current + gap}px`;
@@ -142,12 +143,13 @@ function unlockBodyScroll() {
 function onDocumentKeyDown(e: KeyboardEvent) {
   if (e.key !== "Escape") return;
   if (e.isComposing || e.keyCode === 229) return; // 输入法组合中的 Esc（含 Safari keyCode 229）只用于取消候选，不关闭弹层
-  if (e.repeat) return; // 长按 Esc 产生的重复事件不连续关闭多层
   if (e.defaultPrevented) return;
   const top = modalStack[modalStack.length - 1];
   if (!top) return;
   e.preventDefault();
   e.stopPropagation();
+  // 长按 Esc 的重复事件在有弹层时也要被吞掉，避免泄漏到页面级 Esc 处理器；但不重复触发关闭。
+  if (e.repeat) return;
   const props = top.propsRef.current;
   if (props.closeOnEsc && props.onRequestClose) props.onRequestClose("escape");
 }
