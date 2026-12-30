@@ -5,6 +5,7 @@ import { act } from "react";
 import type { ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ScheduleTab from "../src/pages/ScheduleTab";
+import { FeedbackProvider } from "../src/components/FeedbackProvider";
 import type {
   EntryDTO,
   StageDTO,
@@ -28,7 +29,6 @@ let roster: StageEntryDTO[] = [];
 let failEntryId: number | null = null;
 let failLoad = false;
 let nextRowId = 100;
-const confirmMock = vi.fn(() => true);
 
 function unmountCurrent() {
   const r = root;
@@ -48,7 +48,7 @@ function mount(node: ReactNode) {
   document.body.appendChild(host);
   root = createRoot(host);
   act(() => {
-    root!.render(node);
+    root!.render(<FeedbackProvider>{node}</FeedbackProvider>);
   });
 }
 
@@ -80,6 +80,18 @@ function buttonStartingWith(prefix: string): HTMLButtonElement {
     );
     throw new Error(`找不到按钮「${prefix}」，当前有：${all.join(" / ")}`);
   }
+  return found;
+}
+
+function dialog(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(".feedback-confirm-dialog");
+}
+
+function dialogButton(label: string): HTMLButtonElement {
+  const found = [
+    ...document.querySelectorAll<HTMLButtonElement>(".feedback-confirm-actions button"),
+  ].find((b) => (b.textContent ?? "").trim() === label);
+  if (!found) throw new Error(`确认框里找不到按钮「${label}」`);
   return found;
 }
 
@@ -215,14 +227,13 @@ beforeEach(() => {
   resetRoster();
   failEntryId = null;
   failLoad = false;
-  confirmMock.mockClear();
-  confirmMock.mockReturnValue(true);
-  vi.stubGlobal("confirm", confirmMock);
 });
 
 afterEach(() => {
   unmountCurrent();
-  vi.unstubAllGlobals();
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  for (const el of document.querySelectorAll("[data-whl-portal]")) el.remove();
+  document.body.style.overflow = "";
   vi.restoreAllMocks();
 });
 
@@ -286,9 +297,13 @@ describe("ScheduleTab 阶段名册面板", () => {
     expect(text()).toContain("已加入 4 / 4");
 
     await click(buttonStartingWith("清空名册"));
-    expect(confirmMock).toHaveBeenCalledWith(
+    const dlg = dialog();
+    expect(dlg).not.toBeNull();
+    expect(dlg!.querySelector(".feedback-confirm-message")?.textContent).toBe(
       "确定清空本阶段名册？manual/backfill 行会直接删除，其余来源会保留撤销记录。",
     );
+    expect(dialogButton("确认").classList.contains("btn-danger")).toBe(true);
+    await click(dialogButton("确认"));
     expect(apiCalls.filter((c) => c.method === "DELETE")).toHaveLength(4);
     expect(text()).toContain("已加入 0 / 4");
     expect(checkbox("甲队").checked).toBe(false);
@@ -297,10 +312,15 @@ describe("ScheduleTab 阶段名册面板", () => {
   it("清空名册取消确认时不发 DELETE", async () => {
     await renderTab();
     await click(buttonStartingWith("名册"));
-    confirmMock.mockReturnValue(false);
 
     await click(buttonStartingWith("清空名册"));
-    expect(confirmMock).toHaveBeenCalledTimes(1);
+    const dlg = dialog();
+    expect(dlg).not.toBeNull();
+    expect(dlg!.querySelector(".feedback-confirm-message")?.textContent).toBe(
+      "确定清空本阶段名册？manual/backfill 行会直接删除，其余来源会保留撤销记录。",
+    );
+    await click(dialogButton("取消"));
+    expect(dialog()).toBeNull();
     expect(apiCalls.filter((c) => c.method === "DELETE")).toHaveLength(0);
     expect(text()).toContain("已加入 1 / 4");
   });

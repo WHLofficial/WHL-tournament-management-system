@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { confirmAction, toast } from "../lib/feedback";
 import { stageTitle } from "../lib/stageTitle";
 import type {
   CarryConfig,
@@ -169,7 +170,7 @@ export default function ScheduleTab({
   }, [refetch]);
 
   const act = async (fn: () => Promise<void>, confirmText?: string) => {
-    if (confirmText && !window.confirm(confirmText)) return;
+    if (confirmText && !(await confirmAction(confirmText))) return;
     setBusy(true);
     setMessage(null);
     try {
@@ -893,9 +894,10 @@ function StageRosterPanel({
     }
     if (
       !join &&
-      !window.confirm(
-        "确定清空本阶段名册？manual/backfill 行会直接删除，其余来源会保留撤销记录。",
-      )
+      !(await confirmAction({
+        message: "确定清空本阶段名册？manual/backfill 行会直接删除，其余来源会保留撤销记录。",
+        tone: "danger",
+      }))
     ) {
       return;
     }
@@ -1454,18 +1456,20 @@ function StageConfigEditor({
             max={16}
             defaultValue={gcfg.group_count ?? 4}
             style={{ width: 64 }}
-            onBlur={(e) => {
-              const v = Math.min(16, Math.max(2, Math.round(Number(e.target.value) || 4)));
+            onBlur={async (e) => {
+              const input = e.currentTarget;
+              const v = Math.min(16, Math.max(2, Math.round(Number(input.value) || 4)));
               if (v === (gcfg.group_count ?? 4)) return;
               if (
-                !window.confirm(
-                  `改动组数将清空分组（未开打的场次一并清除）并需要重新抽签，确认改成 ${v} 组？`
-                )
+                !(await confirmAction({
+                  message: `改动组数将清空分组（未开打的场次一并清除）并需要重新抽签，确认改成 ${v} 组？`,
+                  tone: "danger",
+                }))
               ) {
-                e.target.value = String(gcfg.group_count ?? 4);
+                input.value = String(gcfg.group_count ?? 4);
                 return;
               }
-              patch({ group_count: v });
+              void patch({ group_count: v });
             }}
           />
         </label>
@@ -1833,7 +1837,7 @@ function AddStageForm({
         { method: "POST", body }
       );
       // 取人区间拼起来有空档：阶段已建好，只提示漏取的名次
-      if (created.warnings?.length) window.alert(created.warnings.join("\n"));
+      if (created.warnings?.length) toast(created.warnings.join("\n"), { tone: "info" });
       // 带入设置走独立端点（赛制参数的 PATCH 会按阶段类型刷给所有同类阶段）
       if (carryOn) {
         try {
@@ -1848,9 +1852,10 @@ function AddStageForm({
             },
           });
         } catch (e) {
-          // 阶段已经建出来了，表单要收起（否则再点一次会建重复阶段），错误只能用弹窗报
-          window.alert(
-            `阶段已建好，但带入设置没保存：${e instanceof Error ? e.message : "请到阶段上重新设置"}`
+          // 阶段已经建出来了，表单要收起（否则再点一次会建重复阶段），错误只能用提示报
+          toast(
+            `阶段已建好，但带入设置没保存：${e instanceof Error ? e.message : "请到阶段上重新设置"}`,
+            { tone: "error" },
           );
           setOpen(false);
           onAdded();

@@ -5,6 +5,7 @@ import { act } from "react";
 import type { ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ScheduleTab from "../src/pages/ScheduleTab";
+import { FeedbackProvider } from "../src/components/FeedbackProvider";
 import type {
   EntryDTO,
   MatchDTO,
@@ -80,6 +81,18 @@ function teamButton(name: string): HTMLButtonElement {
     (b) => (b.textContent ?? "").includes(name),
   );
   if (!found) throw new Error(`候选中找不到队伍「${name}」`);
+  return found;
+}
+
+function dialog(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(".feedback-confirm-dialog");
+}
+
+function dialogButton(label: string): HTMLButtonElement {
+  const found = [
+    ...document.querySelectorAll<HTMLButtonElement>(".feedback-confirm-actions button"),
+  ].find((b) => (b.textContent ?? "").trim() === label);
+  if (!found) throw new Error(`确认框里找不到按钮「${label}」`);
   return found;
 }
 
@@ -165,7 +178,11 @@ function detail(): TournamentDetailDTO {
 function renderTab(matches: MatchDTO[]) {
   prime(matches);
   reload = vi.fn();
-  mount(<ScheduleTab detail={detail()} reload={reload} />);
+  mount(
+    <FeedbackProvider>
+      <ScheduleTab detail={detail()} reload={reload} />
+    </FeedbackProvider>,
+  );
   return flush();
 }
 
@@ -173,13 +190,15 @@ function renderTab(matches: MatchDTO[]) {
 
 beforeEach(() => {
   apiCalls = [];
-  vi.stubGlobal("confirm", () => true);
+  window.sessionStorage.clear();
 });
 
 afterEach(() => {
   unmountCurrent();
   window.sessionStorage.clear();
-  vi.unstubAllGlobals();
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  for (const el of document.querySelectorAll("[data-whl-portal]")) el.remove();
+  document.body.style.overflow = "";
   vi.restoreAllMocks();
 });
 
@@ -282,6 +301,20 @@ describe("ScheduleTab 小组/循环排赛草稿态", () => {
     expect(text()).toContain("第 1 轮：丙队 vs 丁队");
 
     await click(button("放弃"));
+    const dlg = dialog();
+    expect(dlg).not.toBeNull();
+    expect(dlg!.querySelector(".feedback-confirm-message")?.textContent).toBe(
+      "放弃这些未保存的更改？",
+    );
+    expect(dialogButton("确认").classList.contains("btn-danger")).toBe(true);
+    // 取消不丢草稿
+    await click(dialogButton("取消"));
+    expect(dialog()).toBeNull();
+    expect(text()).toContain("新增 1 场");
+
+    await click(button("放弃"));
+    await click(dialogButton("确认"));
+    expect(dialog()).toBeNull();
     expect(text()).not.toContain("新增 1 场");
     expect(window.sessionStorage.getItem("whl.sched.draft.1.7")).toBe(null);
   });
