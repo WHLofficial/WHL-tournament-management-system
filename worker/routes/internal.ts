@@ -8,6 +8,7 @@ import { TEAM_RENAME_PATH, verifyTeamSyncSignature } from "../lib/clubSync";
 import { authRegisterTeam } from "../lib/authClient";
 import { auditStmt } from "../lib/audit";
 import { enqueueFeedRebuildForTeam } from "../lib/feed-control";
+import { enqueueReadModelRebuildSafe } from "../lib/read-model";
 
 const app = new Hono<AppEnv>();
 
@@ -158,6 +159,8 @@ app.post("/team-rename", async (c) => {
   }
 
   await enqueueFeedRebuildForTeam(c.env, id);
+  // 队名会进 standings/toplists/stats 的展示口径：改名成功后入队一次全局重建。
+  await enqueueReadModelRebuildSafe(c.env, "rebuild=active&kinds=standings,toplists,stats");
   console.log(`[internal] team-rename id=${id} name=${name}`);
   return c.json({ ok: true, renamed: true, id, name });
 });

@@ -4,7 +4,8 @@
 //   ① 签名金标准——与俱乐部平台的代调端共用同一组死值（secret / ts / raw / hex 逐字相同），
 //      本仓的 hmacHex 与独立算的 node:crypto 必须落在同一个 hex 上，端点也必须认这组头；
 //      路径是签名串的一部分：拿 team-upsert 的路径签出来的名字，team-rename 必须拒收；
-//   ② 正常改名——落库 + 审计留痕（actor 留 NULL、target_type='team'、记下原名新名）；
+//   ② 正常改名——落库 + 审计留痕（actor 留 NULL、target_type='team'、记下原名新名），
+//      成功后排一行 read-model 重建（standings/toplists/stats）；
 //   ③ 幂等——重推同名回 200 renamed:false，不写库也不留审计；
 //   ④ 拒绝矩阵——错签/过期/缺头/未配密钥/坏 JSON/坏 id/坏 name/撞名/不存在。
 //
@@ -34,6 +35,8 @@ function freshEnv(opts: { secret?: boolean } = {}) {
     KV: createTestKV() as unknown as KVNamespace,
     MEDIA: {} as never,
     ASSETS: {} as never,
+    // 有 COMPUTE 才会真的写 read-model 入队行；这里只需要真值，任何 DO RPC 都会立刻炸
+    COMPUTE: {} as never,
     ...(opts.secret !== false ? { TEAM_SYNC_SECRET: SECRET } : {}),
   };
   return { env, sqlite };
@@ -73,6 +76,12 @@ function inbound(
 }
 
 const auditRows = (sqlite: DatabaseSync) => sqlAll(sqlite, "SELECT * FROM audit_log ORDER BY id");
+
+const readModelJobs = (sqlite: DatabaseSync) =>
+  sqlAll<{ kind: string; payload: string; status: string }>(
+    sqlite,
+    "SELECT kind, payload, status FROM background_job WHERE kind = 'read-model' ORDER BY id",
+  );
 
 afterEach(() => {
   vi.useRealTimers();
@@ -129,6 +138,22 @@ describe("v5.2.0：入站机器端点 POST /api/internal/team-rename", () => {
     ]);
   });
 
+  it("改名成功入队一次 read-model 全局重建（standings/toplists/stats）", async () => {
+    const { env, sqlite } = freshEnv();
+    seedTeam(sqlite, 700, "旧队名");
+
+    const res = await inbound(env, { id: 700, name: "阿森纳" });
+    expect(res.status).toBe(200);
+
+    expect(readModelJobs(sqlite)).toEqual([
+      {
+        kind: "read-model",
+        payload: "rebuild=active&kinds=standings,toplists,stats",
+        status: "pending",
+      },
+    ]);
+  });
+
   it("队名两侧空白先裁后落库（与建档口径一致）", async () => {
     const { env, sqlite } = freshEnv();
     seedTeam(sqlite, 700, "旧队名");
@@ -149,6 +174,7 @@ describe("v5.2.0：入站机器端点 POST /api/internal/team-rename", () => {
 
     expect(sqlGet<{ name: string }>(sqlite, "SELECT name FROM team WHERE id = ?", 700)?.name).toBe("阿森纳");
     expect(auditRows(sqlite)).toEqual([]);
+    expect(readModelJobs(sqlite)).toEqual([]);
   });
 
   it("撞名：改成别队占着的名字回 409 并指名占用者，库里不动", async () => {
@@ -161,6 +187,7 @@ describe("v5.2.0：入站机器端点 POST /api/internal/team-rename", () => {
     expect(await res.json()).toEqual({ error: "conflict", message: "队名「B队」已被球队 #701 占用" });
     expect(sqlGet<{ name: string }>(sqlite, "SELECT name FROM team WHERE id = ?", 700)?.name).toBe("A队");
     expect(auditRows(sqlite)).toEqual([]);
+    expect(readModelJobs(sqlite)).toEqual([]);
   });
 
   it("404：球队不存在", async () => {
