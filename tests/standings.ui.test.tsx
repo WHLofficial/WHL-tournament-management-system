@@ -75,6 +75,8 @@ async function openSharePreset(container: HTMLElement, name: string) {
 
 afterEach(() => {
   unmountCurrent();
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  document.body.style.overflow = "";
   drawTableCardMock.mockReset();
   window.localStorage.clear();
 });
@@ -513,13 +515,13 @@ describe("StandingsTables 下轮列", () => {
     ]);
     expect(data.formCol).toBeUndefined();
     expect(data.badgeCol).toBeUndefined();
-    const dialog = host!.querySelector(".share-dialog")!;
+    const dialog = document.querySelector(".share-dialog")!;
     expect(dialog).not.toBeNull();
     expect(dialog.querySelector(".share-dialog-head h3")?.textContent).toBe("分享「A组积分榜」");
     await act(async () => {
       (dialog.querySelector("button.share-close") as HTMLButtonElement).click();
     });
-    expect(host!.querySelector(".share-dialog")).toBeNull();
+    expect(document.querySelector(".share-dialog")).toBeNull();
   });
 
   it("finished 阶段选「完整」：分享卡去掉下轮为 11 列 890，列设置「下轮」禁用且保持勾选", async () => {
@@ -553,12 +555,12 @@ describe("StandingsTables 下轮列", () => {
     expect(data.badges).toBeUndefined();
     expect(data.colWidths).toHaveLength(11);
 
-    const toggle = host!.querySelector(".share-columns-toggle") as HTMLButtonElement;
+    const toggle = document.querySelector(".share-columns-toggle") as HTMLButtonElement;
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     await act(async () => {
       toggle.click();
     });
-    const nextLabel = [...host!.querySelectorAll(".share-columns-item")].find(
+    const nextLabel = [...document.querySelectorAll(".share-columns-item")].find(
       (el) => el.textContent?.trim() === "下轮",
     ) as HTMLLabelElement | undefined;
     expect(nextLabel).toBeTruthy();
@@ -567,7 +569,9 @@ describe("StandingsTables 下轮列", () => {
     ) as HTMLInputElement;
     expect(nextCheckbox.disabled).toBe(true);
     expect(nextCheckbox.checked).toBe(true);
-    expect(host!.textContent).toContain("阶段已结束，下轮暂不显示");
+    expect(document.querySelector(".share-dialog")!.textContent).toContain(
+      "阶段已结束，下轮暂不显示",
+    );
   });
 
   it("多组阶段选「标准」：groups 各行按 8 列裁剪，zones 行色仍按组/行扁平对齐", async () => {
@@ -628,9 +632,9 @@ describe("StandingsTables 下轮列", () => {
     const st = stage({ groups: [{ groupId: 21, name: "A", rows: [row()] }] });
     mount(<StandingsTables standings={[st]} share={share} />);
     await openSharePreset(host!, "自定义列…");
-    expect(host!.querySelector(".share-columns-panel")).not.toBeNull();
+    expect(document.querySelector(".share-columns-panel")).not.toBeNull();
     const locked = ["#", "球队", "赛", "积分"];
-    const items = [...host!.querySelectorAll(".share-columns-item")] as HTMLLabelElement[];
+    const items = [...document.querySelectorAll(".share-columns-item")] as HTMLLabelElement[];
     expect(items).toHaveLength(12);
     for (const item of items) {
       const input = item.querySelector('input[type="checkbox"]') as HTMLInputElement;

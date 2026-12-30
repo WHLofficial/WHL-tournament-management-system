@@ -147,17 +147,17 @@ function setInputValue(el: HTMLInputElement, value: string) {
 }
 
 function q<T extends Element = HTMLElement>(selector: string): T {
-  const node = host!.querySelector<T>(selector);
+  const node = document.querySelector<T>(selector);
   if (!node) throw new Error(`missing selector: ${selector}`);
   return node;
 }
 
 function qa<T extends Element = HTMLElement>(selector: string): T[] {
-  return [...host!.querySelectorAll<T>(selector)];
+  return [...document.querySelectorAll<T>(selector)];
 }
 
 function maybe<T extends Element = HTMLElement>(selector: string): T | null {
-  return host!.querySelector<T>(selector);
+  return document.querySelector<T>(selector);
 }
 
 function shareButton(): HTMLButtonElement {
@@ -252,6 +252,8 @@ beforeEach(() => {
 
 afterEach(() => {
   unmountCurrent();
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  document.body.style.overflow = "";
   for (const fn of cleanups.splice(0)) fn();
   drawTableCardMock.mockReset();
 });
