@@ -9,6 +9,7 @@ import { titleForPath } from "./lib/pageTitle";
 import { NotFound } from "./pages/NotFound";
 import { lazyWithReload } from "./lib/lazyWithReload";
 import { RouteErrorBoundary } from "./components/RouteErrorBoundary";
+import { FeedbackProvider } from "./components/FeedbackProvider";
 
 // 所有路由页按需加载并带 chunk 失效恢复；Home 保持静态导入（首屏根路径不等 chunk）
 const PublicTournament = lazyWithReload(() => import("./pages/PublicTournament"));
@@ -63,7 +64,9 @@ const NewsPage = lazyWithReload(() => import("./pages/NewsPage"));
 export default function App() {
   return (
     <AuthProvider>
-      <AppShell />
+      <FeedbackProvider>
+        <AppShell />
+      </FeedbackProvider>
     </AuthProvider>
   );
 }

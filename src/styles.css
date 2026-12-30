@@ -9123,3 +9123,118 @@ button.injury-kpi-action:hover {
   .cal-editor-table input[type="number"] { width: 54px; }
   .cal-editor-row-actions .btn { margin-right: 2px; padding: 4px 6px; }
 }
+
+/* ---------- 全局反馈底座：Toast 与 Confirm（M5，批 3） ---------- */
+/* 通过 ModalPortal 挂到 body：z=300 高于 Modal 最高层（200），#root inert 时读屏仍可感知。 */
+.toast-viewport {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 300;
+  width: min(92vw, 480px);
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+.toast-region {
+  display: flex;
+  flex-direction: column;
+}
+.toast-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 10px 12px 10px 16px;
+  border-radius: 8px;
+  background: var(--pitch-deep);
+  color: #fff;
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-line;
+  box-shadow: 0 10px 30px rgba(6, 18, 12, 0.25);
+  pointer-events: auto;
+}
+.toast-item--info {
+  background: var(--pitch-deep);
+  color: #fff;
+}
+.toast-item--error {
+  background: var(--live-text);
+  color: #fff;
+}
+.toast-message {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.toast-close {
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+  padding: 2px 5px;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.toast-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+.toast-close:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+
+.feedback-confirm-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.feedback-confirm-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(8, 20, 14, 0.48);
+}
+.feedback-confirm-dialog {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 440px);
+  max-height: 88vh;
+  overflow: auto;
+  padding: 20px 22px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 24px 60px rgba(6, 18, 12, 0.25);
+}
+.feedback-confirm-title {
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 20px;
+  line-height: 1.3;
+  color: var(--ink);
+  font-synthesis-weight: none;
+}
+.feedback-confirm-message {
+  margin: 0 0 18px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--ink);
+  white-space: pre-line;
+}
+.feedback-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}

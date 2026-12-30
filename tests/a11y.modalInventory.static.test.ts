@@ -40,6 +40,8 @@ const MODAL_USE_COUNTS: Record<string, number> = {
   // 5 个条件弹层（confirm/issues/legacy/versions/plans）+ 窄屏 seg-drawer
   "src/pages/season/SeasonSchedulePage.tsx": 6,
   "src/pages/season/BoardView.tsx": 4,
+  // 反馈底座确认框（alertdialog）；Task 6 移除 SeasonSchedulePage 自定义 confirm 后总数回到 19
+  "src/components/FeedbackProvider.tsx": 1,
 };
 
 describe("Modal 唯一入口静态守卫", () => {
@@ -63,14 +65,14 @@ describe("Modal 唯一入口静态守卫", () => {
     expect(modal).toMatch(/role=\{role\}/);
   });
 
-  it("11 个迁移文件仍经统一 Modal 渲染，共 19 处", () => {
+  it("12 个迁移文件仍经统一 Modal 渲染，共 20 处（含 FeedbackProvider 的 alertdialog）", () => {
     let total = 0;
     for (const [file, expected] of Object.entries(MODAL_USE_COUNTS)) {
       const actual = count(read(file), /<Modal\b/g);
       expect(actual, file).toBe(expected);
       total += actual;
     }
-    expect(total).toBe(19);
+    expect(total).toBe(20);
     const modalFiles = TSX_FILES.filter((file) => file !== MODAL_FILE && /<Modal\b/.test(read(file))).sort();
     expect(modalFiles).toEqual(Object.keys(MODAL_USE_COUNTS).sort());
   });
