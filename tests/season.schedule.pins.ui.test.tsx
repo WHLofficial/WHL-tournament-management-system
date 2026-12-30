@@ -600,7 +600,7 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     await mountPage();
     await click(pageButton("生成新排法"));
 
-    const cards = [...host!.querySelectorAll(".cand")];
+    const cards = [...document.querySelectorAll(".cand")];
     expect(cards).toHaveLength(3);
     expect(cards[0].textContent).toContain("已钉 2 场");
     expect(cards[1].textContent).not.toContain("已钉");

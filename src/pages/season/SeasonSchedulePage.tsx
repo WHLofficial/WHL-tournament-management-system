@@ -24,6 +24,7 @@ import { ExplainPanel, PinDialog } from "./BoardView";
 import { SeasonRulesDrawer } from "./SeasonRulesDrawer";
 import { SeasonStatusBar } from "./SeasonStatusBar";
 import { CalendarEditor } from "./CalendarEditor";
+import { Modal } from "../../components/Modal";
 import "./scheduleRedesign.css";
 
 const WD = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"] as const;
@@ -355,33 +356,6 @@ export function SeasonSchedulePage() {
   const workBusy = busy || localBusy;
   const settled = admin.current?.status === "settled";
 
-  // Esc 关闭最上层的应用内弹层（确认框优先，避免被下层弹层遮住后无键盘出口）。
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (confirmReq) {
-        confirmReq.resolve(false);
-        setConfirmReq(null);
-      } else if (plansOpen) {
-        setPlansOpen(false);
-      } else if (versionsOpen) {
-        setVersionsOpen(false);
-      } else if (legacyOpen) {
-        setLegacyOpen(false);
-      } else if (issuesOpen) {
-        setIssuesOpen(false);
-      } else if (rulesOpen) {
-        setRulesOpen(false);
-      } else if (pinTarget) {
-        setPinTarget(null);
-      } else if (explainTarget != null) {
-        setExplainTarget(null);
-        explainSeq.current++;
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [confirmReq, plansOpen, versionsOpen, legacyOpen, issuesOpen, rulesOpen, pinTarget, explainTarget]);
   const confirmLeaveEditor = async (): Promise<boolean> => {
     if (!calendarEditorOpen || !editorDirty) return true;
     return ask("赛历有未保存修改，确定离开？");
@@ -432,9 +406,14 @@ export function SeasonSchedulePage() {
   }, [seasonId]);
 
   // 浏览器前进/后退或外部链接改了 ?segment= 时，同步抽屉选中。
+  // 记录上一次已消费的 segment 参数：关闭抽屉会同时清空选中和参数，而路由更新走 transition，
+  // 在参数尚未移除的中间渲染里若按旧参数重新选中，会把刚关上的抽屉又打开。
+  const lastSegmentParam = useRef<string | null>(null);
   useEffect(() => {
     if (!overview || !selectedInitialized) return;
     const raw = searchParams.get("segment");
+    if (raw === lastSegmentParam.current) return;
+    lastSegmentParam.current = raw;
     if (raw == null) return;
     const id = Number(raw);
     if (!Number.isInteger(id) || selectedId === id) return;
@@ -800,362 +779,8 @@ export function SeasonSchedulePage() {
       </main>
     );
   }
-  const headerUI = (
+  const segDrawerBody = selectedSeg && segRound ? (
     <>
-    <nav className="crumbs" aria-label="面包屑">
-      <Link to="/admin">管理台</Link>
-      <span className="crumb-sep">/</span>
-      <Link to="/admin/seasons">赛季</Link>
-      <span className="crumb-sep">/</span>
-      <strong>{overview.season.name}</strong>
-      <span className="crumb-sep">/</span>
-      <span>赛季排期</span>
-    </nav>
-
-    <header className="page-head">
-      <div>
-        <p className="eyebrow">排期工作台</p>
-        <h1>赛季排期</h1>
-        <p className="lede">
-          {overview.segments.length === 0
-            ? `${overview.season.name} 还没有轮次安排，先去赛历里创建窗口。`
-            : `把 ${overview.season.weeks} 周、${editorRows.length} 项赛事、${descTotals.matches} 场比赛放进同一张赛历：先体检，再生成，最后公布。`}
-        </p>
-      </div>
-      <div className="head-side">
-        <div className="status-row">
-          {latestRevision ? (
-            <span className={`status-pill${latestRevision.status === "published" ? "" : " draft"}`}>
-              <span className="dot" />
-              {revisionStatusText(latestRevision.status)} · 第 {latestRevision.revision} 版
-            </span>
-          ) : (
-            <span className="status-pill draft"><span className="dot" />草稿 · 尚未保存版本</span>
-          )}
-          <span className="status-meta">SEASON {seasonNumber}</span>
-        </div>
-        <div className="head-actions">
-          {!settled && (
-            <button className="btn" type="button" onClick={openCalendarEditor} disabled={workBusy}>编辑赛历</button>
-          )}
-          <button className="btn" type="button" onClick={openRules}>规则与约束</button>
-          <button className="btn" type="button" onClick={() => setVersionsOpen(true)}>版本记录 {overview.revisions.length}</button>
-          <button className="btn" type="button" onClick={() => window.print()}><Icon name="print" />导出赛历图</button>
-          <button className="btn" type="button" onClick={openPlans} disabled={workBusy}><Icon name="plus" />生成新排法</button>
-          {showPublish && (
-            <button
-              className="btn primary"
-              type="button"
-              disabled={publishDisabled}
-              title={publishTitle}
-              onClick={() => latestRevision && void publishRevision(latestRevision)}
-            >
-              公布第 {latestRevision.revision} 版
-            </button>
-          )}
-        </div>
-      </div>
-    </header>
-
-    <SeasonStatusBar
-      current={admin.current}
-      seasons={admin.seasons}
-      onSelect={(id) => {
-        void (async () => {
-          if (!(await confirmLeaveEditor())) return;
-          setEditorDirty(false);
-          navigate(`/admin/seasons/${id}/schedule`);
-        })();
-      }}
-      onSync={onSync}
-      syncing={admin.syncing}
-      error={syncError}
-    />
-
-
-    </>
-  );
-
-
-  const noSegments = overview.segments.length === 0;
-  const activeWeek = selectedSeg?.week ?? range.from;
-  const weeks = Array.from({ length: overview.season.weeks }, (_, i) => i + 1);
-  const byWeek = new Map<number, SegmentDto[]>();
-  for (const seg of visibleSegments) {
-    const list = byWeek.get(seg.week) ?? [];
-    list.push(seg);
-    byWeek.set(seg.week, list);
-  }
-
-  return (
-    <main id="main-content" tabIndex={-1} className="sp-page">
-      <Sprite />
-      <div className="page">
-        {headerUI}
-
-        {noSegments ? (
-          <section className="panel" style={{ padding: 28 }}>
-            <h2 style={{ fontFamily: "var(--font-display)", marginTop: 0 }}>本赛季还没有轮次安排</h2>
-            <p className="muted">先在赛季赛事里建立轮次窗口，再回来排期。</p>
-            <Link className="btn primary" to="/admin/seasons">去赛季列表</Link>
-          </section>
-        ) : (
-          <>
-        <section className="health" aria-label="排期体检摘要">
-          <div className={`health-cell${hardTotal === 0 ? " ok" : ""}`}>
-            <div className="health-label"><Icon name={hardTotal === 0 ? "check" : "alert"} />待解决硬冲突</div>
-            <div className="health-val">{hardTotal}<small>处</small></div>
-            <div className="health-sub">{hardTotal === 0 ? "提交与公布不被阻塞" : "提交与公布前需要先解决"}</div>
-            {actionableViolations.length > 0 && (
-              <button className="health-link" type="button" onClick={() => setIssuesOpen(true)}>查看明细</button>
-            )}
-          </div>
-          <div className={`health-cell${softTotal === 0 ? " ok" : ""}`}>
-            <div className="health-label"><Icon name={softTotal === 0 ? "check" : "alert"} />待处理软建议</div>
-            <div className="health-val">{softTotal}<small>处</small></div>
-            <div className="health-sub">64 小时内非两连主提示</div>
-          </div>
-          <div className="health-cell legacy">
-            <div className="health-label"><Icon name="clock" />历史遗留</div>
-            <div className="health-val">
-              {legacyTotal} <small>处</small>
-              {legacyTotal > 0 && (
-                <button className="health-link" type="button" onClick={() => setLegacyOpen(true)}>查看明细</button>
-              )}
-            </div>
-            <div className="health-sub">{legacyTotal === 0 ? "没有已完赛的历史冲突" : "已完赛场次，不再阻塞公布"}</div>
-          </div>
-          <div className="health-cell">
-            <div className="health-label"><Icon name="cal" />已排场次</div>
-            <div className="health-val">
-              {overview.counts.scheduled} <small>/ {overview.counts.matches} 场</small>
-            </div>
-            <div className="health-sub">{descTotals.segments} 个排期段 · {descTotals.locked} 个窗口已锁定</div>
-          </div>
-        </section>
-
-        {reportTotal > 0 && (
-          <p className="muted" style={{ margin: "0 0 12px" }} role="status">
-            另有 {reportTotal} 条备用报告（≥72 小时提示），不阻塞提交与公布。
-          </p>
-        )}
-
-        <section className="ruler-card" aria-label="赛季周次导航">
-          <div className="ruler-title">
-            <strong>赛季周次</strong>
-            <span>点周次跳到对应周段</span>
-          </div>
-          <div className="ruler-scroll">
-            <div className="ruler">
-              {weeks.map((w) => {
-                const ph = phaseOf(w);
-                return (
-                  <button
-                    key={w}
-                    type="button"
-                    className={`week-btn ${ph.tone}${weekHasLegacy.has(w) ? " has-legacy" : ""}${weekLocked.has(w) ? " locked" : ""}`}
-                    aria-pressed={activeWeek === w}
-                    aria-label={`第 ${w} 周 ${ph.name}${weekLocked.has(w) ? " 已锁定" : ""}`}
-                    onClick={() => {
-                      setRangeKey(rangeForWeek(w).key);
-                      const first = overview.segments
-                        .filter((s) => s.week === w)
-                        .sort((a, b) => COMP_ORDER[a.competition] - COMP_ORDER[b.competition] || a.dayStart - b.dayStart)[0];
-                      if (first) selectSegment(first);
-                    }}
-                  >
-                    <span>{w}</span>
-                    {weekHasLegacy.has(w) && <span className="legacy-dot" aria-hidden="true" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          <div className="ruler-legend" aria-label="图例">
-            <span className="rleg"><i className="sw-summer" />夏季</span>
-            <span className="rleg"><i className="sw-winter" />冬季</span>
-            <span className="rleg"><i className="sw-dot" />遗留</span>
-            <span className="rleg"><i className="sw-lock" />锁定</span>
-          </div>
-        </section>
-
-        <div className={`workspace${selectedSeg ? "" : " drawer-closed"}`}>
-          <section className="panel" aria-label="赛历工作区">
-            <div className="cal-toolbar">
-              <div className="cal-title">
-                <h2>赛季赛历</h2>
-                <span>{`第 ${range.from}–${range.to} 周 · ${range.to - range.from + 1} 周`}</span>
-              </div>
-              <div className="toolbar-right">
-                <div className="seg-control" role="group" aria-label="视图">
-                  <button type="button" aria-pressed={view === "calendar"} onClick={() => changeView("calendar")}><Icon name="cal" />赛历</button>
-                  <button type="button" aria-pressed={view === "board"} onClick={() => changeView("board")}><Icon name="list" />宽屏总览</button>
-                </div>
-                <label className="field-select">
-                  <span className="sr-only">赛事筛选</span>
-                  <select value={compFilter} onChange={(e) => setCompFilter(e.target.value as typeof compFilter)}>
-                    <option value="all">全部赛事</option>
-                    <option value="top">顶级联赛</option>
-                    <option value="sub">次级联赛</option>
-                    <option value="cup">冠军杯</option>
-                  </select>
-                </label>
-              </div>
-            </div>
-
-            <div className="range-bar">
-              <div className="range-tabs" role="tablist" aria-label="周段范围">
-                {RANGES.map((r) => (
-                  <button
-                    key={r.key}
-                    type="button"
-                    role="tab"
-                    className="range-tab"
-                    aria-selected={range.key === r.key}
-                    onClick={() => setRangeKey(r.key)}
-                  >
-                    {r.label}
-                  </button>
-                ))}
-              </div>
-              <div className="cal-legend" aria-label="赛事图例">
-                <span className="cl"><i className="c-top" />顶级</span>
-                <span className="cl"><i className="c-sub" />次级</span>
-                <span className="cl"><i className="c-cup" />冠军杯</span>
-                <span className="cl"><i className="c-lock" />锁定</span>
-                <span className="cl"><i className="c-legacy" />遗留</span>
-              </div>
-            </div>
-
-            {view === "calendar" ? (
-              <div className="cal-scroll">
-                <div className="cal-grid">
-                  <div className="day-head">
-                    <span className="dh-week">周次</span>
-                    {["周一", "周二", "周三", "周四", "周五", "周六", "周日"].map((d) => (
-                      <span className="dh-day" key={d}>{d}</span>
-                    ))}
-                  </div>
-                  {Array.from({ length: range.to - range.from + 1 }, (_, i) => range.from + i).map((w) => {
-                    const ph = phaseOf(w);
-                    const segs = (byWeek.get(w) ?? [])
-                      .slice()
-                      .sort((a, b) => COMP_ORDER[a.competition] - COMP_ORDER[b.competition] || a.dayStart - b.dayStart || a.id - b.id);
-                    return (
-                      <div className={`week-row${activeWeek === w ? " selected-week" : ""}`} data-week={w} key={w}>
-                        <div className="week-label">
-                          <span className="wl-num">第 {w} 周</span>
-                          <span className="wl-phase">{ph.name}</span>
-                        </div>
-                        <div className="week-grid">
-                          {segs.length === 0 ? (
-                            <div className="week-empty">本周没有排期段</div>
-                          ) : (
-                            segs.map((seg, idx) => {
-                              const legacyN = segLegacyCount(seg);
-                              const locked = !!seg.lockedAt;
-                              return (
-                                <div key={seg.id} style={{ gridColumn: `${seg.dayStart} / ${seg.dayEnd + 1}`, gridRow: idx + 1, minWidth: 0 }}>
-                                  <button
-                                    type="button"
-                                    className={`seg-tile comp-${seg.competition}${locked ? " locked" : ""}`}
-                                    data-seg={seg.id}
-                                    aria-pressed={selectedId === seg.id}
-                                    title={`${segTitle(overview, seg)}${locked ? "（已锁定）" : ""}`}
-                                    onClick={() => selectSegment(seg)}
-                                  >
-                                    <span className="t-top">
-                                      <span className="t-comp">{COMP_SHORT[seg.competition]}</span>
-                                      <span className="t-name">{segShortRound(overview, seg)}</span>
-                                      {locked && <Icon name="lock" />}
-                                    </span>
-                                    <span className="t-bottom">
-                                      <span className="t-mono">{seg.matchCount} 场 · 周{WD[seg.dayStart]}{seg.dayStart !== seg.dayEnd ? `–${WD[seg.dayEnd]}` : ""}</span>
-                                      {legacyN > 0 && <span className="t-flag"><Icon name="alert" />遗留</span>}
-                                    </span>
-                                  </button>
-                                </div>
-                              );
-                            })
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              <div className="board-panel">
-                <p className="board-hint">
-                  宽屏总览：一屏对照赛事与周次，点任意排期段在右侧查看详情与操作。
-                  <button className="link-btn" type="button" style={{ marginLeft: 8 }} onClick={() => changeView("calendar")}>切回赛历</button>
-                </p>
-                <div className="board-scroll">
-                  <div
-                    className="board-grid"
-                    style={{ gridTemplateColumns: `104px repeat(${range.to - range.from + 1}, minmax(146px, 1fr))` }}
-                  >
-                    <div className="b-head b-week">赛事 / 周次</div>
-                    {Array.from({ length: range.to - range.from + 1 }, (_, i) => range.from + i).map((w) => (
-                      <div className="b-head b-week" key={w}>
-                        第 {w} 周
-                        <span style={{ display: "block", fontWeight: 400, color: "var(--muted)", fontFamily: "var(--font-sans)", letterSpacing: 0 }}>{phaseOf(w).name}</span>
-                      </div>
-                    ))}
-                    {(["top", "sub", "cup"] as const)
-                      .filter((c) => compFilter === "all" || compFilter === c)
-                      .map((comp) => {
-                        const color = comp === "top" ? "#0e7a46" : comp === "sub" ? "#3f6b8a" : "#a5731f";
-                        return (
-                          <div key={comp} style={{ display: "contents" }}>
-                            <div className="b-row-label"><i style={{ background: color }} />{COMP_LABEL[comp]}</div>
-                            {Array.from({ length: range.to - range.from + 1 }, (_, i) => range.from + i).map((w) => {
-                              const segs = (byWeek.get(w) ?? []).filter((s) => s.competition === comp);
-                              return (
-                                <div className={`b-cell${segs.length === 0 ? " b-empty-cell" : ""}`} key={`${comp}-${w}`}>
-                                  {segs.length === 0 ? (
-                                    <span className="b-none">—</span>
-                                  ) : (
-                                    segs.map((seg) => {
-                                      const legacyN = segLegacyCount(seg);
-                                      const locked = !!seg.lockedAt;
-                                      return (
-                                        <button
-                                          key={seg.id}
-                                          type="button"
-                                          className={`seg-tile comp-${seg.competition}${locked ? " locked" : ""}`}
-                                          data-seg={seg.id}
-                                          aria-pressed={selectedId === seg.id}
-                                          title={`${segTitle(overview, seg)}${locked ? "（已锁定）" : ""}`}
-                                          onClick={() => selectSegment(seg)}
-                                        >
-                                          <span className="t-top">
-                                            <span className="t-comp">{COMP_SHORT[seg.competition]}</span>
-                                            <span className="t-name">{segShortRound(overview, seg)}</span>
-                                            {locked && <Icon name="lock" />}
-                                          </span>
-                                          <span className="t-bottom">
-                                            <span className="t-mono">{seg.matchCount} 场 · 周{WD[seg.dayStart]}{seg.dayStart !== seg.dayEnd ? `–${WD[seg.dayEnd]}` : ""}</span>
-                                            {legacyN > 0 && <span className="t-flag"><Icon name="alert" />遗留</span>}
-                                          </span>
-                                        </button>
-                                      );
-                                    })
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        );
-                      })}
-                  </div>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {selectedSeg && segRound && (
-            <aside className="seg-drawer" aria-label="排期段详情">
               <div className="drawer-head">
                 <div className="drawer-topline">
                   <span>第 {selectedSeg.week} 周 · {phaseOf(selectedSeg.week).name} · {WD[selectedSeg.dayStart]}{selectedSeg.dayStart !== selectedSeg.dayEnd ? `至${WD[selectedSeg.dayEnd]}` : ""}</span>
@@ -1551,6 +1176,366 @@ export function SeasonSchedulePage() {
                   </p>
                 )}
               </div>
+    </>
+  ) : null;
+
+  const headerUI = (
+    <>
+    <nav className="crumbs" aria-label="面包屑">
+      <Link to="/admin">管理台</Link>
+      <span className="crumb-sep">/</span>
+      <Link to="/admin/seasons">赛季</Link>
+      <span className="crumb-sep">/</span>
+      <strong>{overview.season.name}</strong>
+      <span className="crumb-sep">/</span>
+      <span>赛季排期</span>
+    </nav>
+
+    <header className="page-head">
+      <div>
+        <p className="eyebrow">排期工作台</p>
+        <h1>赛季排期</h1>
+        <p className="lede">
+          {overview.segments.length === 0
+            ? `${overview.season.name} 还没有轮次安排，先去赛历里创建窗口。`
+            : `把 ${overview.season.weeks} 周、${editorRows.length} 项赛事、${descTotals.matches} 场比赛放进同一张赛历：先体检，再生成，最后公布。`}
+        </p>
+      </div>
+      <div className="head-side">
+        <div className="status-row">
+          {latestRevision ? (
+            <span className={`status-pill${latestRevision.status === "published" ? "" : " draft"}`}>
+              <span className="dot" />
+              {revisionStatusText(latestRevision.status)} · 第 {latestRevision.revision} 版
+            </span>
+          ) : (
+            <span className="status-pill draft"><span className="dot" />草稿 · 尚未保存版本</span>
+          )}
+          <span className="status-meta">SEASON {seasonNumber}</span>
+        </div>
+        <div className="head-actions">
+          {!settled && (
+            <button className="btn" type="button" onClick={openCalendarEditor} disabled={workBusy}>编辑赛历</button>
+          )}
+          <button className="btn" type="button" onClick={openRules}>规则与约束</button>
+          <button className="btn" type="button" onClick={() => setVersionsOpen(true)}>版本记录 {overview.revisions.length}</button>
+          <button className="btn" type="button" onClick={() => window.print()}><Icon name="print" />导出赛历图</button>
+          <button className="btn" type="button" onClick={openPlans} disabled={workBusy}><Icon name="plus" />生成新排法</button>
+          {showPublish && (
+            <button
+              className="btn primary"
+              type="button"
+              disabled={publishDisabled}
+              title={publishTitle}
+              onClick={() => latestRevision && void publishRevision(latestRevision)}
+            >
+              公布第 {latestRevision.revision} 版
+            </button>
+          )}
+        </div>
+      </div>
+    </header>
+
+    <SeasonStatusBar
+      current={admin.current}
+      seasons={admin.seasons}
+      onSelect={(id) => {
+        void (async () => {
+          if (!(await confirmLeaveEditor())) return;
+          setEditorDirty(false);
+          navigate(`/admin/seasons/${id}/schedule`);
+        })();
+      }}
+      onSync={onSync}
+      syncing={admin.syncing}
+      error={syncError}
+    />
+
+
+    </>
+  );
+
+
+  const noSegments = overview.segments.length === 0;
+  const activeWeek = selectedSeg?.week ?? range.from;
+  const weeks = Array.from({ length: overview.season.weeks }, (_, i) => i + 1);
+  const byWeek = new Map<number, SegmentDto[]>();
+  for (const seg of visibleSegments) {
+    const list = byWeek.get(seg.week) ?? [];
+    list.push(seg);
+    byWeek.set(seg.week, list);
+  }
+
+  return (
+    <main id="main-content" tabIndex={-1} className="sp-page">
+      <Sprite />
+      <div className="page">
+        {headerUI}
+
+        {noSegments ? (
+          <section className="panel" style={{ padding: 28 }}>
+            <h2 style={{ fontFamily: "var(--font-display)", marginTop: 0 }}>本赛季还没有轮次安排</h2>
+            <p className="muted">先在赛季赛事里建立轮次窗口，再回来排期。</p>
+            <Link className="btn primary" to="/admin/seasons">去赛季列表</Link>
+          </section>
+        ) : (
+          <>
+        <section className="health" aria-label="排期体检摘要">
+          <div className={`health-cell${hardTotal === 0 ? " ok" : ""}`}>
+            <div className="health-label"><Icon name={hardTotal === 0 ? "check" : "alert"} />待解决硬冲突</div>
+            <div className="health-val">{hardTotal}<small>处</small></div>
+            <div className="health-sub">{hardTotal === 0 ? "提交与公布不被阻塞" : "提交与公布前需要先解决"}</div>
+            {actionableViolations.length > 0 && (
+              <button className="health-link" type="button" onClick={() => setIssuesOpen(true)}>查看明细</button>
+            )}
+          </div>
+          <div className={`health-cell${softTotal === 0 ? " ok" : ""}`}>
+            <div className="health-label"><Icon name={softTotal === 0 ? "check" : "alert"} />待处理软建议</div>
+            <div className="health-val">{softTotal}<small>处</small></div>
+            <div className="health-sub">64 小时内非两连主提示</div>
+          </div>
+          <div className="health-cell legacy">
+            <div className="health-label"><Icon name="clock" />历史遗留</div>
+            <div className="health-val">
+              {legacyTotal} <small>处</small>
+              {legacyTotal > 0 && (
+                <button className="health-link" type="button" onClick={() => setLegacyOpen(true)}>查看明细</button>
+              )}
+            </div>
+            <div className="health-sub">{legacyTotal === 0 ? "没有已完赛的历史冲突" : "已完赛场次，不再阻塞公布"}</div>
+          </div>
+          <div className="health-cell">
+            <div className="health-label"><Icon name="cal" />已排场次</div>
+            <div className="health-val">
+              {overview.counts.scheduled} <small>/ {overview.counts.matches} 场</small>
+            </div>
+            <div className="health-sub">{descTotals.segments} 个排期段 · {descTotals.locked} 个窗口已锁定</div>
+          </div>
+        </section>
+
+        {reportTotal > 0 && (
+          <p className="muted" style={{ margin: "0 0 12px" }} role="status">
+            另有 {reportTotal} 条备用报告（≥72 小时提示），不阻塞提交与公布。
+          </p>
+        )}
+
+        <section className="ruler-card" aria-label="赛季周次导航">
+          <div className="ruler-title">
+            <strong>赛季周次</strong>
+            <span>点周次跳到对应周段</span>
+          </div>
+          <div className="ruler-scroll">
+            <div className="ruler">
+              {weeks.map((w) => {
+                const ph = phaseOf(w);
+                return (
+                  <button
+                    key={w}
+                    type="button"
+                    className={`week-btn ${ph.tone}${weekHasLegacy.has(w) ? " has-legacy" : ""}${weekLocked.has(w) ? " locked" : ""}`}
+                    aria-pressed={activeWeek === w}
+                    aria-label={`第 ${w} 周 ${ph.name}${weekLocked.has(w) ? " 已锁定" : ""}`}
+                    onClick={() => {
+                      setRangeKey(rangeForWeek(w).key);
+                      const first = overview.segments
+                        .filter((s) => s.week === w)
+                        .sort((a, b) => COMP_ORDER[a.competition] - COMP_ORDER[b.competition] || a.dayStart - b.dayStart)[0];
+                      if (first) selectSegment(first);
+                    }}
+                  >
+                    <span>{w}</span>
+                    {weekHasLegacy.has(w) && <span className="legacy-dot" aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="ruler-legend" aria-label="图例">
+            <span className="rleg"><i className="sw-summer" />夏季</span>
+            <span className="rleg"><i className="sw-winter" />冬季</span>
+            <span className="rleg"><i className="sw-dot" />遗留</span>
+            <span className="rleg"><i className="sw-lock" />锁定</span>
+          </div>
+        </section>
+
+        <div className={`workspace${selectedSeg ? "" : " drawer-closed"}`}>
+          <section className="panel" aria-label="赛历工作区">
+            <div className="cal-toolbar">
+              <div className="cal-title">
+                <h2>赛季赛历</h2>
+                <span>{`第 ${range.from}–${range.to} 周 · ${range.to - range.from + 1} 周`}</span>
+              </div>
+              <div className="toolbar-right">
+                <div className="seg-control" role="group" aria-label="视图">
+                  <button type="button" aria-pressed={view === "calendar"} onClick={() => changeView("calendar")}><Icon name="cal" />赛历</button>
+                  <button type="button" aria-pressed={view === "board"} onClick={() => changeView("board")}><Icon name="list" />宽屏总览</button>
+                </div>
+                <label className="field-select">
+                  <span className="sr-only">赛事筛选</span>
+                  <select value={compFilter} onChange={(e) => setCompFilter(e.target.value as typeof compFilter)}>
+                    <option value="all">全部赛事</option>
+                    <option value="top">顶级联赛</option>
+                    <option value="sub">次级联赛</option>
+                    <option value="cup">冠军杯</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div className="range-bar">
+              <div className="range-tabs" role="tablist" aria-label="周段范围">
+                {RANGES.map((r) => (
+                  <button
+                    key={r.key}
+                    type="button"
+                    role="tab"
+                    className="range-tab"
+                    aria-selected={range.key === r.key}
+                    onClick={() => setRangeKey(r.key)}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+              <div className="cal-legend" aria-label="赛事图例">
+                <span className="cl"><i className="c-top" />顶级</span>
+                <span className="cl"><i className="c-sub" />次级</span>
+                <span className="cl"><i className="c-cup" />冠军杯</span>
+                <span className="cl"><i className="c-lock" />锁定</span>
+                <span className="cl"><i className="c-legacy" />遗留</span>
+              </div>
+            </div>
+
+            {view === "calendar" ? (
+              <div className="cal-scroll">
+                <div className="cal-grid">
+                  <div className="day-head">
+                    <span className="dh-week">周次</span>
+                    {["周一", "周二", "周三", "周四", "周五", "周六", "周日"].map((d) => (
+                      <span className="dh-day" key={d}>{d}</span>
+                    ))}
+                  </div>
+                  {Array.from({ length: range.to - range.from + 1 }, (_, i) => range.from + i).map((w) => {
+                    const ph = phaseOf(w);
+                    const segs = (byWeek.get(w) ?? [])
+                      .slice()
+                      .sort((a, b) => COMP_ORDER[a.competition] - COMP_ORDER[b.competition] || a.dayStart - b.dayStart || a.id - b.id);
+                    return (
+                      <div className={`week-row${activeWeek === w ? " selected-week" : ""}`} data-week={w} key={w}>
+                        <div className="week-label">
+                          <span className="wl-num">第 {w} 周</span>
+                          <span className="wl-phase">{ph.name}</span>
+                        </div>
+                        <div className="week-grid">
+                          {segs.length === 0 ? (
+                            <div className="week-empty">本周没有排期段</div>
+                          ) : (
+                            segs.map((seg, idx) => {
+                              const legacyN = segLegacyCount(seg);
+                              const locked = !!seg.lockedAt;
+                              return (
+                                <div key={seg.id} style={{ gridColumn: `${seg.dayStart} / ${seg.dayEnd + 1}`, gridRow: idx + 1, minWidth: 0 }}>
+                                  <button
+                                    type="button"
+                                    className={`seg-tile comp-${seg.competition}${locked ? " locked" : ""}`}
+                                    data-seg={seg.id}
+                                    aria-pressed={selectedId === seg.id}
+                                    title={`${segTitle(overview, seg)}${locked ? "（已锁定）" : ""}`}
+                                    onClick={() => selectSegment(seg)}
+                                  >
+                                    <span className="t-top">
+                                      <span className="t-comp">{COMP_SHORT[seg.competition]}</span>
+                                      <span className="t-name">{segShortRound(overview, seg)}</span>
+                                      {locked && <Icon name="lock" />}
+                                    </span>
+                                    <span className="t-bottom">
+                                      <span className="t-mono">{seg.matchCount} 场 · 周{WD[seg.dayStart]}{seg.dayStart !== seg.dayEnd ? `–${WD[seg.dayEnd]}` : ""}</span>
+                                      {legacyN > 0 && <span className="t-flag"><Icon name="alert" />遗留</span>}
+                                    </span>
+                                  </button>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="board-panel">
+                <p className="board-hint">
+                  宽屏总览：一屏对照赛事与周次，点任意排期段在右侧查看详情与操作。
+                  <button className="link-btn" type="button" style={{ marginLeft: 8 }} onClick={() => changeView("calendar")}>切回赛历</button>
+                </p>
+                <div className="board-scroll">
+                  <div
+                    className="board-grid"
+                    style={{ gridTemplateColumns: `104px repeat(${range.to - range.from + 1}, minmax(146px, 1fr))` }}
+                  >
+                    <div className="b-head b-week">赛事 / 周次</div>
+                    {Array.from({ length: range.to - range.from + 1 }, (_, i) => range.from + i).map((w) => (
+                      <div className="b-head b-week" key={w}>
+                        第 {w} 周
+                        <span style={{ display: "block", fontWeight: 400, color: "var(--muted)", fontFamily: "var(--font-sans)", letterSpacing: 0 }}>{phaseOf(w).name}</span>
+                      </div>
+                    ))}
+                    {(["top", "sub", "cup"] as const)
+                      .filter((c) => compFilter === "all" || compFilter === c)
+                      .map((comp) => {
+                        const color = comp === "top" ? "#0e7a46" : comp === "sub" ? "#3f6b8a" : "#a5731f";
+                        return (
+                          <div key={comp} style={{ display: "contents" }}>
+                            <div className="b-row-label"><i style={{ background: color }} />{COMP_LABEL[comp]}</div>
+                            {Array.from({ length: range.to - range.from + 1 }, (_, i) => range.from + i).map((w) => {
+                              const segs = (byWeek.get(w) ?? []).filter((s) => s.competition === comp);
+                              return (
+                                <div className={`b-cell${segs.length === 0 ? " b-empty-cell" : ""}`} key={`${comp}-${w}`}>
+                                  {segs.length === 0 ? (
+                                    <span className="b-none">—</span>
+                                  ) : (
+                                    segs.map((seg) => {
+                                      const legacyN = segLegacyCount(seg);
+                                      const locked = !!seg.lockedAt;
+                                      return (
+                                        <button
+                                          key={seg.id}
+                                          type="button"
+                                          className={`seg-tile comp-${seg.competition}${locked ? " locked" : ""}`}
+                                          data-seg={seg.id}
+                                          aria-pressed={selectedId === seg.id}
+                                          title={`${segTitle(overview, seg)}${locked ? "（已锁定）" : ""}`}
+                                          onClick={() => selectSegment(seg)}
+                                        >
+                                          <span className="t-top">
+                                            <span className="t-comp">{COMP_SHORT[seg.competition]}</span>
+                                            <span className="t-name">{segShortRound(overview, seg)}</span>
+                                            {locked && <Icon name="lock" />}
+                                          </span>
+                                          <span className="t-bottom">
+                                            <span className="t-mono">{seg.matchCount} 场 · 周{WD[seg.dayStart]}{seg.dayStart !== seg.dayEnd ? `–${WD[seg.dayEnd]}` : ""}</span>
+                                            {legacyN > 0 && <span className="t-flag"><Icon name="alert" />遗留</span>}
+                                          </span>
+                                        </button>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {!narrow && segDrawerBody && (
+            <aside className="seg-drawer" aria-label="排期段详情">
+              {segDrawerBody}
             </aside>
           )}
         </div>
@@ -1560,24 +1545,44 @@ export function SeasonSchedulePage() {
 
         <p className="page-foot">排期工作台 · {overview.season.name} · 数据以服务端返回为准</p>
 
-        {selectedSeg && narrow && <div className="drawer-backdrop show" onClick={closeDrawer} aria-hidden="true" />}
+        {narrow && segDrawerBody && (
+          <Modal
+            label="排期段详情"
+            scopeClassName="sp-page"
+            layerClassName="drawer-layer"
+            backdropClassName="drawer-backdrop show"
+            dialogClassName="seg-drawer modal-open"
+            closeOnEsc
+            closeOnBackdrop
+            onRequestClose={closeDrawer}
+            initialFocus="panel"
+          >
+            {segDrawerBody}
+          </Modal>
+        )}
 
         {confirmReq && (
-          <div className="modal confirm" role="dialog" aria-modal="true" aria-labelledby="sp-confirm-title">
-            <div className="modal-backdrop" onClick={() => resolveConfirm(false)} />
-            <div className="modal-dialog narrow">
-              <div className="modal-head">
-                <div><h2 id="sp-confirm-title">确认操作</h2></div>
-              </div>
-              <div className="modal-body">
-                <p className="confirm-text">{confirmReq.message}</p>
-              </div>
-              <div className="modal-foot">
-                <button className="btn" type="button" onClick={() => resolveConfirm(false)}>取消</button>
-                <button className="btn primary" type="button" onClick={() => resolveConfirm(true)}>确认</button>
-              </div>
+          <Modal
+            labelledBy="sp-confirm-title"
+            scopeClassName="sp-page"
+            layerClassName="modal confirm"
+            backdropClassName="modal-backdrop"
+            dialogClassName="modal-dialog narrow"
+            closeOnEsc
+            closeOnBackdrop
+            onRequestClose={() => resolveConfirm(false)}
+          >
+            <div className="modal-head">
+              <div><h2 id="sp-confirm-title">确认操作</h2></div>
             </div>
-          </div>
+            <div className="modal-body">
+              <p className="confirm-text">{confirmReq.message}</p>
+            </div>
+            <div className="modal-foot">
+              <button className="btn" type="button" onClick={() => resolveConfirm(false)}>取消</button>
+              <button className="btn primary" type="button" onClick={() => resolveConfirm(true)}>确认</button>
+            </div>
+          </Modal>
         )}
 
         <SeasonRulesDrawer
@@ -1593,10 +1598,17 @@ export function SeasonSchedulePage() {
         />
 
         {issuesOpen && (
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="sp-issues-title">
-            <div className="modal-backdrop" onClick={() => setIssuesOpen(false)} />
-            <div className="modal-dialog mid">
-              <div className="modal-head">
+          <Modal
+            labelledBy="sp-issues-title"
+            scopeClassName="sp-page"
+            layerClassName="modal"
+            backdropClassName="modal-backdrop"
+            dialogClassName="modal-dialog mid"
+            closeOnEsc
+            closeOnBackdrop
+            onRequestClose={() => setIssuesOpen(false)}
+          >
+            <div className="modal-head">
                 <div>
                   <h2 id="sp-issues-title">待解决告警 · {actionableViolations.length} 处</h2>
                   <p>包含还没挂到任何排期段的场次或容量提示；这些告警会阻塞提交与公布。</p>
@@ -1648,15 +1660,21 @@ export function SeasonSchedulePage() {
               <div className="modal-foot">
                 <button className="btn" type="button" onClick={() => setIssuesOpen(false)}>关闭</button>
               </div>
-            </div>
-          </div>
+          </Modal>
         )}
 
         {legacyOpen && (
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="sp-legacy-title">
-            <div className="modal-backdrop" onClick={() => setLegacyOpen(false)} />
-            <div className="modal-dialog mid">
-              <div className="modal-head">
+          <Modal
+            labelledBy="sp-legacy-title"
+            scopeClassName="sp-page"
+            layerClassName="modal"
+            backdropClassName="modal-backdrop"
+            dialogClassName="modal-dialog mid"
+            closeOnEsc
+            closeOnBackdrop
+            onRequestClose={() => setLegacyOpen(false)}
+          >
+            <div className="modal-head">
                 <div>
                   <h2 id="sp-legacy-title">历史遗留 · {legacyTotal} 处</h2>
                   <p>这些提示来自已完赛的场次，不会再被改动，因此只展示、不阻塞提交与公布。</p>
@@ -1694,15 +1712,21 @@ export function SeasonSchedulePage() {
               <div className="modal-foot">
                 <button className="btn" type="button" onClick={() => setLegacyOpen(false)}>关闭</button>
               </div>
-            </div>
-          </div>
+          </Modal>
         )}
 
         {versionsOpen && (
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="sp-versions-title">
-            <div className="modal-backdrop" onClick={() => setVersionsOpen(false)} />
-            <div className="modal-dialog wide">
-              <div className="modal-head">
+          <Modal
+            labelledBy="sp-versions-title"
+            scopeClassName="sp-page"
+            layerClassName="modal"
+            backdropClassName="modal-backdrop"
+            dialogClassName="modal-dialog wide"
+            closeOnEsc
+            closeOnBackdrop
+            onRequestClose={() => setVersionsOpen(false)}
+          >
+            <div className="modal-head">
                 <div>
                   <h2 id="sp-versions-title">版本记录 · {overview.revisions.length} 个版本</h2>
                   <p>每次提交、改期和回滚都会留档；公布后窗口会锁定。</p>
@@ -1761,15 +1785,21 @@ export function SeasonSchedulePage() {
               <div className="modal-foot">
                 <button className="btn" type="button" onClick={() => setVersionsOpen(false)}>关闭</button>
               </div>
-            </div>
-          </div>
+          </Modal>
         )}
 
         {plansOpen && (
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="sp-plans-title">
-            <div className="modal-backdrop" onClick={() => setPlansOpen(false)} />
-            <div className="modal-dialog wide">
-              <div className="modal-head">
+          <Modal
+            labelledBy="sp-plans-title"
+            scopeClassName="sp-page"
+            layerClassName="modal"
+            backdropClassName="modal-backdrop"
+            dialogClassName="modal-dialog wide"
+            closeOnEsc
+            closeOnBackdrop
+            onRequestClose={() => setPlansOpen(false)}
+          >
+            <div className="modal-head">
                 <div>
                   <h2 id="sp-plans-title">生成新排法</h2>
                   <p>基于当前锁定窗口和历史结果生成三套不同策略的排法；在相同条件下每次结果可复现。</p>
@@ -1864,8 +1894,7 @@ export function SeasonSchedulePage() {
                   用这套排法
                 </button>
               </div>
-            </div>
-          </div>
+          </Modal>
         )}
 
         {pinTarget && pinSeg && (

@@ -630,6 +630,44 @@ describe("赛季工作台与赛历编辑器", () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it("集成：赛历编辑器未保存时，确认弹层开着按 Esc 只关确认框（resolve false），编辑器保持打开", async () => {
+    server.windows[10] = {
+      season: { id: 10, name: "S10", weeks: 31, status: "preparing" },
+      tournaments: [
+        {
+          tournamentId: 21,
+          tournamentName: "S10 | 顶级联赛",
+          competitionType: "league_premier",
+          windows: [win({ id: 1, round: 1 })],
+        },
+      ],
+    };
+    await mountPage(10);
+    await openEditor();
+    await setInputEl(row(1).querySelector<HTMLInputElement>(".cal-editor-week")!, "5");
+
+    // 遮罩触发 ask 确认：页面 confirm 弹层迁入 Portal（sp-page 作用域），编辑器仍在
+    await backdropMouseDown();
+    const confirm = q(".modal.confirm");
+    expect(confirm.textContent).toContain("有未保存的窗口改动，确定关闭？");
+    expect(confirm.closest("[data-whl-modal-layer]")?.classList.contains("sp-page")).toBe(true);
+    expect(document.querySelector(".calendar-editor")).toBeTruthy();
+
+    // 确认框开着按 Esc：Modal 捕获阶段只关最上层确认框，ask 返回 false，编辑器保持打开
+    await pressEscape();
+    expect(document.querySelector(".modal.confirm")).toBeNull();
+    expect(document.querySelector(".calendar-editor")).toBeTruthy();
+
+    // 再按 Esc：此时最上层是编辑器，重新走 ask 弹出确认框
+    await pressEscape();
+    expect(document.querySelector(".modal.confirm")).toBeTruthy();
+    expect(document.querySelector(".calendar-editor")).toBeTruthy();
+    // 取消确认 → 仍在编辑器
+    await click([...q(".modal.confirm").querySelectorAll("button")].find((b) => b.textContent?.trim() === "取消")!);
+    expect(document.querySelector(".modal.confirm")).toBeNull();
+    expect(document.querySelector(".calendar-editor")).toBeTruthy();
+  });
+
   it("克隆预览取同类型最小 id（不是最新），并给出复制/跳过条数", async () => {
     server.tournaments = [
       tournament({
