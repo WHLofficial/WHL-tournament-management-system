@@ -49,6 +49,15 @@ export async function countUnsyncedPlayers(db: D1Database, tournamentId: number)
   return row?.n ?? 0;
 }
 
+// D1 单条查询最多 100 个绑定参数；留余量给 tournamentId/时间窗等参数
+const SNAPSHOT_IN_CHUNK = 90;
+
+function chunkIds<T>(ids: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < ids.length; i += size) out.push(ids.slice(i, i + size));
+  return out;
+}
+
 /** 构建快照 payload。失败抛错，调用方据此拒绝归档（快照不能半截写进去）。 */
 export async function buildSnapshot(
   db: D1Database,
@@ -105,41 +114,78 @@ export async function buildSnapshot(
     .all<{ pid: number }>();
   const playerIds = (players.results ?? []).map((r) => r.pid);
 
-  const outPlayers: SnapshotPlayer[] = [];
-  for (const playerId of playerIds) {
-    const p = await db
-      .prepare("SELECT name FROM player WHERE id = ?")
-      .bind(playerId)
-      .first<{ name: string }>();
-    // 球员行理论上不会缺（事件外键挂着）；缺了就跳过，不让归档整体失败
-    if (!p) continue;
+  // 批量预取：按 90 人分块，避免 3×N 次逐球员查询（同时保证单条绑定参数 <= 100）
+  const nameMap = new Map<number, string>();
+  const histByPlayer = new Map<number, Map<number, string>>(); // playerId -> teamId -> 最早 joined_at
+  const eventByPlayer = new Map<number, Map<number, string>>(); // playerId -> teamId -> 最早事件时间
+  const record = (outer: Map<number, Map<number, string>>, pid: number, teamId: number, at: string) => {
+    let m = outer.get(pid);
+    if (!m) {
+      m = new Map();
+      outer.set(pid, m);
+    }
+    const cur = m.get(teamId);
+    if (cur === undefined || at < cur) m.set(teamId, at);
+  };
+
+  for (const chunk of chunkIds(playerIds, SNAPSHOT_IN_CHUNK)) {
+    const inList = chunk.map(() => "?").join(",");
+
+    const names = await db
+      .prepare(`SELECT id, name FROM player WHERE id IN (${inList})`)
+      .bind(...chunk)
+      .all<{ id: number; name: string }>();
+    for (const r of names.results ?? []) nameMap.set(r.id, r.name);
 
     // 履历里与赛事时间窗有交集的参赛队：joined_at <= end 且 (未关窗 或 left_at >= start)
     const hist = await db
       .prepare(
-        `SELECT h.team_id, MIN(h.joined_at) AS joined_at
-         FROM player_team_history h
-         WHERE h.player_id = ?
-           AND h.joined_at <= ?
-           AND (h.left_at IS NULL OR h.left_at >= ?)
-         GROUP BY h.team_id`
+        `SELECT player_id, team_id, MIN(joined_at) AS joined_at
+         FROM player_team_history
+         WHERE player_id IN (${inList})
+           AND joined_at <= ?
+           AND (left_at IS NULL OR left_at >= ?)
+         GROUP BY player_id, team_id`
       )
-      .bind(playerId, end, start)
-      .all<{ team_id: number; joined_at: string }>();
+      .bind(...chunk, end, start)
+      .all<{ player_id: number; team_id: number; joined_at: string }>();
+    for (const r of hist.results ?? []) record(histByPlayer, r.player_id, r.team_id, r.joined_at);
 
-    // 该球员在这届赛事里留下过事件的队（兜底履历缺口）
-    const eventTeams = await db
+    // 该球员在这届赛事里留下过事件的队（兜底履历缺口）：射手与助攻分两条查
+    const scored = await db
       .prepare(
-        `SELECT e.team_id, MIN(me.created_at) AS first_at
+        `SELECT me.player_id AS pid, e.team_id, MIN(me.created_at) AS first_at
          FROM match_event me
          JOIN match m ON m.id = me.match_id
          JOIN stage s ON s.id = m.stage_id
          JOIN entry e ON e.id = me.entry_id
-         WHERE s.tournament_id = ? AND (me.player_id = ? OR me.assist_player_id = ?)
-         GROUP BY e.team_id`
+         WHERE s.tournament_id = ? AND me.player_id IN (${inList})
+         GROUP BY me.player_id, e.team_id`
       )
-      .bind(tournamentId, playerId, playerId)
-      .all<{ team_id: number; first_at: string }>();
+      .bind(tournamentId, ...chunk)
+      .all<{ pid: number; team_id: number; first_at: string }>();
+    for (const r of scored.results ?? []) record(eventByPlayer, r.pid, r.team_id, r.first_at);
+
+    const assisted = await db
+      .prepare(
+        `SELECT me.assist_player_id AS pid, e.team_id, MIN(me.created_at) AS first_at
+         FROM match_event me
+         JOIN match m ON m.id = me.match_id
+         JOIN stage s ON s.id = m.stage_id
+         JOIN entry e ON e.id = me.entry_id
+         WHERE s.tournament_id = ? AND me.assist_player_id IN (${inList})
+         GROUP BY me.assist_player_id, e.team_id`
+      )
+      .bind(tournamentId, ...chunk)
+      .all<{ pid: number; team_id: number; first_at: string }>();
+    for (const r of assisted.results ?? []) record(eventByPlayer, r.pid, r.team_id, r.first_at);
+  }
+
+  const outPlayers: SnapshotPlayer[] = [];
+  for (const playerId of playerIds) {
+    const playerName = nameMap.get(playerId);
+    // 球员行理论上不会缺（事件外键挂着）；缺了就跳过，不让归档整体失败
+    if (playerName === undefined) continue;
 
     const firstSeen = new Map<number, string>();
     const seen = (teamId: number, at: string) => {
@@ -147,13 +193,13 @@ export async function buildSnapshot(
       const cur = firstSeen.get(teamId);
       if (cur === undefined || at < cur) firstSeen.set(teamId, at);
     };
-    for (const h of hist.results ?? []) seen(h.team_id, h.joined_at);
-    for (const e of eventTeams.results ?? []) seen(e.team_id, e.first_at);
+    for (const [teamId, at] of histByPlayer.get(playerId) ?? []) seen(teamId, at);
+    for (const [teamId, at] of eventByPlayer.get(playerId) ?? []) seen(teamId, at);
 
     const teams = [...firstSeen.entries()]
       .sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : a[0] - b[0]))
       .map(([teamId]) => ({ teamId, teamName: teamNames.get(teamId)! }));
-    outPlayers.push({ playerId, playerName: p.name, teams });
+    outPlayers.push({ playerId, playerName, teams });
   }
 
   return {

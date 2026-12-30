@@ -116,6 +116,57 @@ describe("buildSnapshot：待过哪些参赛队", () => {
     ]);
   });
 
+  it("101 个有事件球员：按 90 人分块批量查询（prepare 次数 <= 14）", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    applyMigrations(sqlite);
+    sqlite
+      .prepare("INSERT INTO user (id, name, email, password_hash, role, locked, must_change_pw) VALUES (1, '管理员', '', 'x', 'admin', 0, 0)")
+      .run();
+    sqlite.prepare("INSERT INTO team (id, org_id, name, created_at) VALUES (10, 1, '红队', '2026-01-01T00:00:00Z')").run();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (7, 1, '联赛', 'round_robin', 'running', 1, '2026-01-01T00:00:00Z')"
+      )
+      .run();
+    sqlite.prepare("INSERT INTO stage (id, tournament_id, kind, sort_order) VALUES (70, 7, 'round_robin', 1)").run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (500, 7, 10, 1)").run();
+    sqlite
+      .prepare(
+        "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, score_home, score_away, status, finished_at) VALUES (800, 70, 1, 1, 500, NULL, 1, 0, 'finished', '2026-03-01T10:00:00Z')"
+      )
+      .run();
+
+    const insPlayer = sqlite.prepare("INSERT INTO player (id, name, created_at) VALUES (?, ?, '2026-01-01T00:00:00Z')");
+    const insHist = sqlite.prepare(
+      "INSERT INTO player_team_history (player_id, team_id, joined_at, source) VALUES (?, 10, '2026-02-01T00:00:00Z', 'seed')"
+    );
+    const insEvent = sqlite.prepare(
+      "INSERT INTO match_event (id, match_id, entry_id, player_id, type, minute, created_by, created_at) VALUES (?, 800, 500, ?, 'goal', 1, 1, '2026-03-01T10:00:00Z')"
+    );
+    for (let i = 0; i < 101; i++) {
+      const pid = 1000 + i;
+      insPlayer.run(pid, `球员${i}`);
+      insHist.run(pid);
+      insEvent.run(5000 + i, pid);
+    }
+
+    const real = createTestD1(sqlite);
+    let prepares = 0;
+    const counting = {
+      prepare(sql: string) {
+        prepares++;
+        return real.prepare(sql);
+      },
+    } as unknown as D1Database;
+
+    const snap = await buildSnapshot(counting, 7);
+
+    expect(snap.players).toHaveLength(101);
+    expect(snap.players.every((p) => p.teams.length === 1 && p.teams[0].teamId === 10)).toBe(true);
+    // 固定 4（赛事/参赛队/时间窗/球员列表）+ 2 个 90 人块 × 4 = 12，留 14 的余量
+    expect(prepares).toBeLessThanOrEqual(14);
+  });
+
   it("countUnsyncedPlayers：只数有事件且履历未回填的人", async () => {
     const { sqlite } = freshEnv();
     const db = createTestD1(sqlite);
