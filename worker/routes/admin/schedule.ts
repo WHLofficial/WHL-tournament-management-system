@@ -65,6 +65,7 @@ import {
 } from "../../lib/qualifierBracket";
 import type { QualifierShape } from "../../lib/qualifier";
 import { stageRosterSyncStmts } from "../../lib/stageRosterSync";
+import type { AutofillHint } from "../../lib/autofillHints";
 
 const app = new Hono<AppEnv>();
 // 赛程编排 ≡ 旧 requireAdmin（tour.match.manage，行为等价）
@@ -2624,11 +2625,8 @@ export async function takeRangePool(
 
 // 赛程页读路径提示：描述该阶段的名次取人是否就绪，只读不写（不调用 buildAutoFillPlan）。
 // null = 没有取人规则、目标名册已与来源一致，或目标阶段是淘汰赛，不需要提示。
-export type AutofillHintState = "waiting" | "ready" | "stale" | "blocked";
-export interface AutofillHint {
-  state: AutofillHintState;
-  message: string;
-}
+// 提示类型与批量版 describeAutofills 共用，保持原导出名不变。
+export type { AutofillHint, AutofillHintState } from "../../lib/autofillHints";
 
 export async function describeAutofill(
   env: { DB: D1Database },
