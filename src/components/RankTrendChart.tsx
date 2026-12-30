@@ -525,12 +525,12 @@ export default function RankTrendChart({
         <caption>{title}数据</caption>
         <thead>
           <tr>
-            <th>球队</th>
-            <th>轮次</th>
-            <th>名次</th>
-            <th>积分</th>
-            <th>净胜</th>
-            <th>已赛</th>
+            <th scope="col">球队</th>
+            <th scope="col">轮次</th>
+            <th scope="col">名次</th>
+            <th scope="col">积分</th>
+            <th scope="col">净胜</th>
+            <th scope="col">已赛</th>
           </tr>
         </thead>
         <tbody>

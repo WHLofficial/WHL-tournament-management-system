@@ -815,12 +815,12 @@ export function CalendarEditor({
           <table className="cal-editor-table">
             <thead>
               <tr>
-                <th>轮次</th>
-                <th>回合</th>
-                <th>周次</th>
-                <th>起止天</th>
-                <th>状态</th>
-                <th>操作</th>
+                <th scope="col">轮次</th>
+                <th scope="col">回合</th>
+                <th scope="col">周次</th>
+                <th scope="col">起止天</th>
+                <th scope="col">状态</th>
+                <th scope="col">操作</th>
               </tr>
             </thead>
             <tbody>

@@ -472,11 +472,11 @@ function EntriesTab({ detail, reload }: { detail: TournamentDetailDTO; reload: (
         <table className="table">
           <thead>
             <tr>
-              <th>#</th>
-              <th>球队</th>
-              <th>名单人数</th>
-              {isSuper && <th>扣分</th>}
-              {editable && <th></th>}
+              <th scope="col">#</th>
+              <th scope="col">球队</th>
+              <th scope="col">名单人数</th>
+              {isSuper && <th scope="col">扣分</th>}
+              {editable && <th scope="col"></th>}
             </tr>
           </thead>
           <tbody>

@@ -208,11 +208,11 @@ export function TeamDetailPage() {
           <table className="table">
             <thead>
               <tr>
-                <th>球员</th>
-                <th>伤情</th>
-                <th>受伤那一场</th>
-                <th>缺阵</th>
-                <th></th>
+                <th scope="col">球员</th>
+                <th scope="col">伤情</th>
+                <th scope="col">受伤那一场</th>
+                <th scope="col">缺阵</th>
+                <th scope="col"></th>
               </tr>
             </thead>
             <tbody>
@@ -294,9 +294,9 @@ export function TeamDetailPage() {
           <table className="table">
             <thead>
               <tr>
-                <th>生成时间</th>
-                <th>过期时间</th>
-                <th>状态</th>
+                <th scope="col">生成时间</th>
+                <th scope="col">过期时间</th>
+                <th scope="col">状态</th>
               </tr>
             </thead>
             <tbody>
@@ -316,9 +316,9 @@ export function TeamDetailPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>昵称</th>
-                  <th>绑定时间</th>
-                  <th></th>
+                  <th scope="col">昵称</th>
+                  <th scope="col">绑定时间</th>
+                  <th scope="col"></th>
                 </tr>
               </thead>
               <tbody>
@@ -351,8 +351,8 @@ export function TeamDetailPage() {
           <table className="table">
             <thead>
               <tr>
-                <th>号码</th>
-                <th>姓名</th>
+                <th scope="col">号码</th>
+                <th scope="col">姓名</th>
               </tr>
             </thead>
             <tbody>

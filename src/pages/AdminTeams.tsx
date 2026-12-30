@@ -170,11 +170,11 @@ export function AdminTeams() {
         <table className="table">
           <thead>
             <tr>
-              <th>游戏 ID</th>
-              <th>球队</th>
-              <th>名单</th>
-              <th>已报名赛事</th>
-              <th></th>
+              <th scope="col">游戏 ID</th>
+              <th scope="col">球队</th>
+              <th scope="col">名单</th>
+              <th scope="col">已报名赛事</th>
+              <th scope="col"></th>
             </tr>
           </thead>
           <tbody>

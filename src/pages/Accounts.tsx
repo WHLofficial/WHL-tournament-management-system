@@ -294,12 +294,12 @@ export function Accounts() {
           <table className="table">
             <thead>
               <tr>
-                <th>昵称</th>
-                <th>邮箱</th>
-                <th>角色</th>
-                <th>绑定球队</th>
-                <th>状态</th>
-                <th>操作</th>
+                <th scope="col">昵称</th>
+                <th scope="col">邮箱</th>
+                <th scope="col">角色</th>
+                <th scope="col">绑定球队</th>
+                <th scope="col">状态</th>
+                <th scope="col">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -473,11 +473,11 @@ export function Accounts() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>登录 IP</th>
-                    <th>登录时间</th>
-                    <th>最后活跃</th>
-                    <th>过期时间</th>
-                    <th>操作</th>
+                    <th scope="col">登录 IP</th>
+                    <th scope="col">登录时间</th>
+                    <th scope="col">最后活跃</th>
+                    <th scope="col">过期时间</th>
+                    <th scope="col">操作</th>
                   </tr>
                 </thead>
                 <tbody>

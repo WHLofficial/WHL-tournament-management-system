@@ -163,10 +163,10 @@ export function AdminCodes() {
           <table className="table">
             <thead>
               <tr>
-                <th>生成时间</th>
-                <th>已用 / 上限</th>
-                <th>过期时间</th>
-                <th>状态</th>
+                <th scope="col">生成时间</th>
+                <th scope="col">已用 / 上限</th>
+                <th scope="col">过期时间</th>
+                <th scope="col">状态</th>
               </tr>
             </thead>
             <tbody>

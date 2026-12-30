@@ -248,12 +248,12 @@ export function AdminTournaments() {
         <table className="table">
           <thead>
             <tr>
-              <th>赛事</th>
-              <th>赛季</th>
-              <th>类型</th>
-              <th>赛制</th>
-              <th>状态</th>
-              <th>报名数</th>
+              <th scope="col">赛事</th>
+              <th scope="col">赛季</th>
+              <th scope="col">类型</th>
+              <th scope="col">赛制</th>
+              <th scope="col">状态</th>
+              <th scope="col">报名数</th>
             </tr>
           </thead>
           <tbody>

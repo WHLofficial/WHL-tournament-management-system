@@ -153,11 +153,11 @@ export function AuditLog() {
           <table className="table">
             <thead>
               <tr>
-                <th>时间</th>
-                <th>事件</th>
-                <th>账号</th>
-                <th>IP</th>
-                <th>详情</th>
+                <th scope="col">时间</th>
+                <th scope="col">事件</th>
+                <th scope="col">账号</th>
+                <th scope="col">IP</th>
+                <th scope="col">详情</th>
               </tr>
             </thead>
             <tbody>
