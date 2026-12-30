@@ -129,7 +129,7 @@ export function AdminTournaments() {
   return (
     <Page>
       <div className="page-head">
-        <h2>赛事管理</h2>
+        <h1>赛事管理</h1>
         <Link className="btn btn-ghost" to="/admin/teams">
           球队库
         </Link>

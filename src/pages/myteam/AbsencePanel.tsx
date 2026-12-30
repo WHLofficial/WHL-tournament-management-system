@@ -53,9 +53,9 @@ export function AbsencePanel({
   return (
     <section className="card mt-card" id="absence-panel" aria-labelledby="absence-panel-title">
       <div className="mt-card-head">
-        <h3 id="absence-panel-title" tabIndex={-1}>
+        <h2 id="absence-panel-title" tabIndex={-1}>
           缺阵
-        </h3>
+        </h2>
         <span className="muted">{note}</span>
       </div>
 

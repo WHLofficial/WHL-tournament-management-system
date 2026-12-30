@@ -228,9 +228,9 @@ export function TournamentManage() {
             {/* 赛季排期已升为一级页（IA 迁移 §7.1）；/admin/seasons 会重定向到当前赛季 */}
             <Link to="/admin/seasons">赛季排期 →</Link>
           </p>
-          <h2>
+          <h1>
             {t.name} <span className={`status-badge st-${t.status}`}>{STATUS_LABEL[t.status]}</span>
-          </h2>
+          </h1>
           <p className="muted">
             {FORMAT_LABEL[t.format]} · {t.entryCount} 支球队
           </p>

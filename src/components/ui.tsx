@@ -82,7 +82,7 @@ export function AuthForm({ title, children }: { title: string; children: ReactNo
   return (
     <Page>
       <div className="card auth-card">
-        <h2>{title}</h2>
+        <h1>{title}</h1>
         {children}
       </div>
     </Page>

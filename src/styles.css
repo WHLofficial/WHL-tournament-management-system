@@ -135,7 +135,9 @@ body {
    13–16px 的卡片小标题与反白头条标题保持黑体——实测小字号衬线发虚、反白显细。 */
 h1,
 .art-title,
+.page-head h1,
 .page-head h2,
+.whl-masthead h1,
 .whl-masthead h2 {
   font-family: var(--font-display);
   font-weight: 600;
@@ -247,6 +249,13 @@ h1,
   max-width: 380px;
   margin: 48px auto;
   border-top: 3px solid var(--pitch);
+}
+/* 登录/注册页标题改用 h1（M3）：视觉沿用原 h2 的正文字体、字号、字重与边距 */
+.auth-card h1 {
+  margin: 0.83em 0;
+  font-family: var(--font-sans);
+  font-size: 1.5em;
+  font-weight: 700;
 }
 label.field {
   display: block;
@@ -566,8 +575,24 @@ button.btn.ghost:hover:not(:disabled) {
   gap: 16px;
   margin-bottom: 16px;
 }
+.page-head h1,
 .page-head h2 {
   margin: 4px 0;
+}
+/* 页面主标题改用 h1（M3）：沿用原 h2 的字号，不改动全局 h1 规则 */
+.page-head h1 {
+  font-size: 1.5em;
+}
+/* 快讯档案 / 周报页报头标题改用 h1（M3）：沿用 portal.css 中 .whl-masthead h2 的报头样式 */
+.whl-masthead h1 {
+  margin: 0;
+  font-size: 24px;
+  letter-spacing: 6px;
+  color: var(--pitch-deep);
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .whl-masthead h1 { font-size: 19px; letter-spacing: 4px; }
 }
 .btn-row {
   display: flex;
@@ -1911,6 +1936,7 @@ button.add-stage {
 }
 .md-title {
   margin: 10px 0;
+  font-family: var(--font-sans);
   font-size: 15px;
   color: var(--muted);
   font-weight: 600;
@@ -6998,12 +7024,14 @@ button.add-stage {
   gap: 12px;
   margin-bottom: 12px;
 }
-.mt-card-head h3 { margin: 0; font-size: 16px; min-width: 0; }
+.mt-card-head h2 { margin: 0; font-size: 16px; min-width: 0; }
 .mt-card-head .muted { font-size: 12px; text-align: right; }
 .mt-empty { padding: 8px 0 4px; }
 .mt-empty strong { display: block; margin-bottom: 4px; }
 .mt-empty p { margin: 0; font-size: 13px; }
 .mt-error-title { margin-top: 0; }
+/* 未绑定/观众账号提示卡标题由 h3 改为 h2（M3）：保持原 h3 的默认字号与间距 */
+.mt-state-title { margin: 1em 0; font-size: 1.17em; }
 
 /* ---------- 下一场 ---------- */
 .mt-sr-only {

@@ -89,7 +89,7 @@ export default function NewsPage() {
     <main id="main-content" tabIndex={-1} className="container">
       <article className="art">
         <div className="whl-masthead">
-          <h2>快讯档案</h2>
+          <h1>快讯档案</h1>
           <span className="whl-masthead-date">WHL 头版 · 全部动态</span>
           <Link className="whl-masthead-all" to="/weekly">
             周报 →

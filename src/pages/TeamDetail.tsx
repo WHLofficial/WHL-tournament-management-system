@@ -157,7 +157,7 @@ export function TeamDetailPage() {
           <p className="muted">
             <Link to="/admin/teams">← 球队库</Link>
           </p>
-          <h2>{data.team.name}</h2>
+          <h1>{data.team.name}</h1>
         </div>
       </div>
 

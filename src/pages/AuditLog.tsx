@@ -92,7 +92,7 @@ export function AuditLog() {
           <p className="muted">
             <Link to="/admin">← 赛事管理</Link>
           </p>
-          <h2>审计日志</h2>
+          <h1>审计日志</h1>
         </div>
       </div>
 

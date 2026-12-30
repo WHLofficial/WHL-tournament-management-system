@@ -276,6 +276,7 @@ export function SeasonScheduleEntry() {
   }, [navigate]);
   return (
     <main id="main-content" tabIndex={-1} className="container">
+      <h1>赛季排期</h1>
       <p className="muted">{error ? `读取当前赛季失败：${error}` : "正在打开当前赛季…"}</p>
     </main>
   );

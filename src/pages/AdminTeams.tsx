@@ -107,7 +107,7 @@ export function AdminTeams() {
           <p className="muted">
             <Link to="/admin">← 赛事管理</Link>
           </p>
-          <h2>球队库</h2>
+          <h1>球队库</h1>
         </div>
       </div>
 

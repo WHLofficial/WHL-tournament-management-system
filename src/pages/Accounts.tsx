@@ -238,7 +238,7 @@ export function Accounts() {
           <p className="muted">
             <Link to="/admin">← 赛事管理</Link>
           </p>
-          <h2>账号管理</h2>
+          <h1>账号管理</h1>
         </div>
       </div>
 

@@ -202,7 +202,7 @@ describe("A8 管理端路由主内容地标", () => {
     );
     const main = await waitForMain((m) => m.textContent?.includes("测试杯") ?? false);
     expectMainLandmark(main, "container");
-    expect(main.querySelector("h2")?.textContent).toContain("测试杯");
+    expect(main.querySelector("h1")?.textContent).toContain("测试杯");
   });
 
   it("/admin/seasons/:id/schedule 加载分支渲染 main#main-content", async () => {

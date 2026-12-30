@@ -87,7 +87,7 @@ export function AdminCodes() {
   return (
     <Page>
       <div className="page-head">
-        <h2>注册码</h2>
+        <h1>注册码</h1>
       </div>
       <p className="hint">
         注册码选填：有码注册可直接绑队；开关打开后没码也能注册，会建「观众」账号（锁定绑队，需在账号管理解锁）。

@@ -67,14 +67,14 @@ export default function MyTeam() {
         </div>
         {user?.locked ? (
           <div className="card">
-            <h3>观众账号</h3>
+            <h2 className="mt-state-title">观众账号</h2>
             <p className="muted">
               你的账号是观众号，暂时不能绑定球队。请联系管理员解锁，解锁后凭球队认证码绑队。
             </p>
           </div>
         ) : (
           <div className="card">
-            <h3>绑定球队</h3>
+            <h2 className="mt-state-title">绑定球队</h2>
             <p className="muted">
               还没加入球队。找管理员要一个 8 位认证码，在下面输入就能绑定。
             </p>
