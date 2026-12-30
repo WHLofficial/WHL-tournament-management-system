@@ -2,8 +2,9 @@
 // 表格按赛事分组；行内编辑只发改动字段（PATCH），锁定/已有排期的行禁止改删并说明原因。
 // 三种批量入口：从上一赛季复制（按赛事类型映射）、按轮次范围批量生成、逐条新增。
 // 窗口键（赛事/stream/轮次/回合）创建后不可变：要改键只能删了重建，所以行内不提供这些输入。
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CompetitionType, SeasonStatus, TournamentDTO } from "../../../shared/types";
+import { Modal } from "../../components/Modal";
 import { api } from "../../api";
 import {
   COMPETITION_TYPE_TEXT,
@@ -134,7 +135,6 @@ export function CalendarEditor({
   const [cloneFromId, setCloneFromId] = useState("");
   const [cloneSource, setCloneSource] = useState<SeasonWindowsDto | null>(null);
   const [cloneLoading, setCloneLoading] = useState(false);
-  const drawerRef = useRef<HTMLElement | null>(null);
 
   const settled = season.status === "settled";
 
@@ -269,19 +269,6 @@ export function CalendarEditor({
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [dirty]);
-
-  // 抽屉打开时把焦点拉进来（basic focus target）；背景此时已被遮罩挡住
-  useEffect(() => {
-    drawerRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") requestClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  });
 
   async function withBusy(fn: () => Promise<void>) {
     setBusy(true);
@@ -566,20 +553,20 @@ export function CalendarEditor({
   );
 
   return (
-    <>
-      {/* 全屏遮罩：挡住背后状态条/工具栏，点击等同请求关闭（dirty 时仍要 confirm） */}
-      <div className="calendar-editor-backdrop" aria-hidden="true" onClick={requestClose} />
-      <aside
-        className="calendar-editor"
-        role="dialog"
-        aria-modal="true"
-        aria-label="编辑赛历"
-        tabIndex={-1}
-        ref={drawerRef}
-      >
+    <Modal
+      labelledBy="calendar-editor-title"
+      scopeClassName="sp-page"
+      backdropClassName="calendar-editor-backdrop"
+      dialogClassName="calendar-editor"
+      closeOnEsc
+      closeOnBackdrop
+      onRequestClose={() => {
+        void requestClose();
+      }}
+    >
       <header className="cal-editor-head">
         <div>
-          <h2>编辑赛历</h2>
+          <h2 id="calendar-editor-title">编辑赛历</h2>
           <p className="muted">
             {season.name} · 共 {season.weeks} 周 · 窗口只定「第几周、周几到周几」，场次时刻仍由排法决定
           </p>
@@ -913,7 +900,6 @@ export function CalendarEditor({
           </table>
         </section>
       ))}
-      </aside>
-    </>
+    </Modal>
   );
 }
