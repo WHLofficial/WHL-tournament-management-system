@@ -7,10 +7,13 @@ import { DatabaseSync } from "node:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createTestDb, createTestD1, sqlAll, sqlGet } from "./d1";
+import type { StageRosterState } from "../shared/types";
 import {
   ensureInitialStageEntries,
   listStageEntries,
+  listStageEntriesForStages,
   stageRosterState,
+  stageRosterStates,
 } from "../worker/lib/stageEntry";
 
 const dir = fileURLToPath(new URL("../migrations/", import.meta.url));
@@ -431,5 +434,145 @@ describe("stageEntry 读取层", () => {
     const { db } = createTestDb();
     expect(await listStageEntries(db, 1)).toEqual([]);
     expect(await stageRosterState(db, 1)).toBe("empty");
+  });
+});
+
+describe("listStageEntriesForStages 批量名册", () => {
+  it("逐阶段结果与 listStageEntries 完全一致（含空阶段与 withdrawn 排序）", async () => {
+    const { sqlite, db } = migratedDb();
+    sqlite.prepare("UPDATE stage_entry SET status = 'withdrawn' WHERE stage_id = 70 AND entry_id = 500").run();
+    const ids = [70, 71, 72, 73];
+    const batch = await listStageEntriesForStages(db, ids);
+    expect([...batch.keys()].sort((a, b) => a - b)).toEqual(ids);
+    for (const id of ids) {
+      expect(batch.get(id)).toEqual(await listStageEntries(db, id));
+    }
+    expect(batch.get(73)).toEqual([]);
+  });
+
+  it("stageIds 去重，不存在的阶段也返回空数组", async () => {
+    const { db } = migratedDb();
+    const batch = await listStageEntriesForStages(db, [70, 70, 999]);
+    expect([...batch.keys()].sort((a, b) => a - b)).toEqual([70, 999]);
+    expect(batch.get(999)).toEqual([]);
+    expect(batch.get(70)).toEqual(await listStageEntries(db, 70));
+  });
+
+  it("超过 50 个阶段时分块查询并保留每个阶段的条目", async () => {
+    const { db } = migratedDb();
+    let prepares = 0;
+    const counting = {
+      prepare(sql: string) {
+        prepares++;
+        return (db as unknown as { prepare: (s: string) => unknown }).prepare(sql);
+      },
+    } as unknown as Parameters<typeof listStageEntriesForStages>[0];
+    const ids = [...Array.from({ length: 50 }, (_, i) => 1000 + i), 70];
+    const batch = await listStageEntriesForStages(counting, ids);
+    expect(prepares).toBe(2);
+    expect(batch.size).toBe(51);
+    for (const id of ids) {
+      if (id === 70) continue;
+      expect(batch.get(id)).toEqual([]);
+    }
+    expect(batch.get(70)).toEqual(await listStageEntries(db, 70));
+  });
+
+  it("空 stageIds 返回空 map", async () => {
+    const { db } = migratedDb();
+    expect((await listStageEntriesForStages(db, [])).size).toBe(0);
+  });
+});
+
+describe("stageRosterStates 批量名册健康度", () => {
+  const STAGES_7 = [
+    { id: 70, sort_order: 1 },
+    { id: 71, sort_order: 2 },
+    { id: 72, sort_order: 3 },
+    { id: 73, sort_order: 4 },
+  ];
+
+  // 逐阶段与单阶段版本比对，返回批量结果供进一步断言。
+  async function expectMatchesSingle(
+    db: D1Database,
+    tournamentId: number,
+    stages: { id: number; sort_order: number }[],
+  ): Promise<Map<number, StageRosterState>> {
+    const batch = await stageRosterStates(db, tournamentId, stages);
+    expect([...batch.keys()].sort((a, b) => a - b)).toEqual(stages.map((s) => s.id).sort((a, b) => a - b));
+    for (const s of stages) {
+      expect(batch.get(s.id)).toBe(await stageRosterState(db, s.id));
+    }
+    return batch;
+  }
+
+  it("ok 与 empty 场景逐阶段与 stageRosterState 一致", async () => {
+    const { db } = migratedDb();
+    const batch = await expectMatchesSingle(db, 7, STAGES_7);
+    expect([70, 71, 72].map((id) => batch.get(id))).toEqual(["ok", "ok", "ok"]);
+    expect(batch.get(73)).toBe("empty");
+  });
+
+  it("首阶段缺报名队（含 0 行名册）→ missing_initial，与单阶段一致", async () => {
+    const { sqlite, db } = migratedDb();
+    sqlite.prepare("DELETE FROM stage_entry WHERE stage_id = 70 AND entry_id = 500").run();
+    const batch = await expectMatchesSingle(db, 7, STAGES_7);
+    expect(batch.get(70)).toBe("missing_initial");
+
+    sqlite.prepare("DELETE FROM stage_entry WHERE stage_id = 70").run();
+    const empty = await expectMatchesSingle(db, 7, STAGES_7);
+    expect(empty.get(70)).toBe("missing_initial");
+  });
+
+  it("场次主/客队引用名册外 entry → matches_outside_roster，与单阶段一致", async () => {
+    const { sqlite, db } = migratedDb();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by) VALUES (8, 1, '邀请赛', 'round_robin', 'running', 1)",
+      )
+      .run();
+    sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (599, 8, 10, 1)").run();
+    sqlite.prepare("UPDATE match SET home_entry_id = 599 WHERE id = 800").run();
+    let batch = await expectMatchesSingle(db, 7, STAGES_7);
+    expect(batch.get(70)).toBe("matches_outside_roster");
+
+    sqlite.prepare("UPDATE match SET home_entry_id = 500, away_entry_id = 599 WHERE id = 800").run();
+    batch = await expectMatchesSingle(db, 7, STAGES_7);
+    expect(batch.get(70)).toBe("matches_outside_roster");
+  });
+
+  it("后续阶段全部 withdrawn → empty，不误报 matches_outside_roster", async () => {
+    const { sqlite, db } = migratedDb();
+    sqlite.prepare("UPDATE stage_entry SET status = 'withdrawn' WHERE stage_id = 71").run();
+    const batch = await expectMatchesSingle(db, 7, STAGES_7);
+    expect(batch.get(71)).toBe("empty");
+  });
+
+  it("最早幸存阶段（sort_order=2）仍按首阶段判定，缺行 → missing_initial", async () => {
+    const { sqlite, db } = migratedFrom(noSortOneDb());
+    sqlite.prepare("DELETE FROM stage_entry WHERE stage_id = 100 AND entry_id = 602").run();
+    const stages = [{ id: 100, sort_order: 2 }];
+    const batch = await expectMatchesSingle(db, 10, stages);
+    expect(batch.get(100)).toBe("missing_initial");
+  });
+
+  it("多阶段混合：missing / outside / ok / empty 一次调用全部正确", async () => {
+    const { sqlite, db } = migratedDb();
+    // 70 首阶段缺 500 → missing_initial；71 缺 502 但仍有 active 503，场次 810 引用了名册外 502 → outside；
+    // 72 名册齐全无场次 → ok；73 无任何名册行 → empty。
+    sqlite.prepare("DELETE FROM stage_entry WHERE stage_id = 70 AND entry_id = 500").run();
+    sqlite.prepare("DELETE FROM stage_entry WHERE stage_id = 71 AND entry_id = 502").run();
+    const batch = await expectMatchesSingle(db, 7, STAGES_7);
+    expect([...batch.entries()].sort((a, b) => a[0] - b[0])).toEqual([
+      [70, "missing_initial"],
+      [71, "matches_outside_roster"],
+      [72, "ok"],
+      [73, "empty"],
+    ]);
+  });
+
+  it("空 stages 返回空 map", async () => {
+    const { db } = migratedDb();
+    expect((await stageRosterStates(db, 7, [])).size).toBe(0);
   });
 });

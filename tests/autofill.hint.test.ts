@@ -1,10 +1,12 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import { applyMigrations, createTestD1, createTestKV } from "./d1";
-import { buildStandingsChainStmts } from "../worker/lib/standings";
+import { buildStandingsChainStmts, getTiebreakers } from "../worker/lib/standings";
 import { runStageRebuildGuard } from "../worker/lib/rebuild-guard";
-import { describeAutofill } from "../worker/routes/admin/schedule";
+import { buildAutoFillPlan, describeAutofill } from "../worker/routes/admin/schedule";
+import { describeAutofills, type AutofillStage } from "../worker/lib/autofillHints";
+import type { TiebreakerKey } from "../shared/types";
 
 const ISO = "2026-03-01T00:00:00Z";
 const AUTH = { Cookie: "whl_session=tok-admin", "Content-Type": "application/json" };
@@ -184,5 +186,322 @@ describe("describeAutofill", () => {
     const hint = await describeAutofill(env as { DB: D1Database }, 9, 91);
     expect(hint?.state).toBe("waiting");
     expect(hint?.message).toContain("还差 1 场");
+  });
+});
+
+function loadStages(sqlite: DatabaseSync): AutofillStage[] {
+  return sqlite
+    .prepare(
+      "SELECT id, name, kind, sort_order, config_json FROM stage WHERE tournament_id = 9 ORDER BY sort_order, id"
+    )
+    .all() as unknown as AutofillStage[];
+}
+
+// 批量结果必须与原逐阶段 describeAutofill 完全一致（含 null 不产出）。
+async function expectBatchMatchesSingle(
+  env: Env,
+  sqlite: DatabaseSync,
+  chain?: TiebreakerKey[]
+) {
+  const stages = loadStages(sqlite);
+  const db = env.DB as D1Database;
+  const hints = await describeAutofills({ DB: db }, 9, stages, chain);
+  for (const s of stages) {
+    const single = await describeAutofill({ DB: db }, 9, s.id);
+    expect(hints.get(s.id) ?? null).toEqual(single);
+  }
+  return hints;
+}
+
+function flipMatch903vs904(sqlite: DatabaseSync) {
+  const flip = sqlite
+    .prepare(
+      "SELECT id FROM match WHERE stage_id = 90 AND home_entry_id = 903 AND away_entry_id = 904"
+    )
+    .get() as { id: number };
+  sqlite
+    .prepare("UPDATE match SET winner_entry_id = 904, score_home = 0, score_away = 1 WHERE id = ?")
+    .run(flip.id);
+}
+
+describe("describeAutofills", () => {
+  it("waiting：与 describeAutofill 一致", async () => {
+    const { env, sqlite } = s9Env();
+    sqlite.prepare("UPDATE match SET status = 'pending' WHERE id = 9000").run();
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.get(91)).toEqual({ state: "waiting", message: "待「预赛」收官（还差 1 场）" });
+    expect(hints.get(92)).toEqual({ state: "waiting", message: "待「预赛」收官（还差 1 场）" });
+    expect(hints.has(90)).toBe(false);
+  });
+
+  it("ready：与 describeAutofill 一致", async () => {
+    const { env, sqlite } = s9Env();
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.get(91)).toEqual({
+      state: "ready",
+      message: "来源已收官，可取 4 队，点「自动生成赛程」",
+    });
+    expect(hints.get(92)).toEqual({
+      state: "ready",
+      message: "来源已收官，可取 4 队，点「自动生成赛程」",
+    });
+    expect(hints.has(90)).toBe(false);
+  });
+
+  it("名册已一致：不产出（null）", async () => {
+    const { env, sqlite } = s9Env();
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const plan = await buildAutoFillPlan(env as { DB: D1Database }, 9, 90);
+    await (env.DB as D1Database).batch(plan.stmts);
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.has(91)).toBe(false);
+    expect(hints.has(92)).toBe(false);
+    expect(hints.has(90)).toBe(false);
+  });
+
+  it("stale：目标已有开打场次（手动重算）与名册待重建", async () => {
+    const { env, sqlite } = s9Env();
+    await guardRejudge(env);
+    flipMatch903vs904(sqlite);
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    sqlite
+      .prepare(
+        "UPDATE match SET status = 'live' WHERE id = (SELECT MIN(id) FROM match WHERE stage_id = 91)"
+      )
+      .run();
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.get(91)).toEqual({
+      state: "stale",
+      message: "来源赛果已变，但已有开打/已排期场次，需手动重算",
+    });
+    expect(hints.get(92)).toEqual({ state: "stale", message: "来源赛果已变，名册待重建" });
+  });
+
+  it("stale：目标已有已排期场次（手动重算）", async () => {
+    const { env, sqlite } = s9Env();
+    await guardRejudge(env);
+    flipMatch903vs904(sqlite);
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    sqlite
+      .prepare(
+        "UPDATE match SET kickoff_week = 1 WHERE id = (SELECT MIN(id) FROM match WHERE stage_id = 91)"
+      )
+      .run();
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.get(91)).toEqual({
+      state: "stale",
+      message: "来源赛果已变，但已有开打/已排期场次，需手动重算",
+    });
+    expect(hints.get(92)).toEqual({ state: "stale", message: "来源赛果已变，名册待重建" });
+  });
+
+  it("blocked：来源阶段还没有赛程", async () => {
+    const { env, sqlite } = s9Env();
+    sqlite.prepare("DELETE FROM match WHERE stage_id = 90").run();
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.get(91)).toEqual({ state: "blocked", message: "来源阶段还没有赛程" });
+    expect(hints.get(92)).toEqual({ state: "blocked", message: "来源阶段还没有赛程" });
+  });
+
+  it("blocked：区间越界", async () => {
+    const { env, sqlite } = s9Env();
+    sqlite
+      .prepare("UPDATE stage SET config_json = ? WHERE id = 92")
+      .run(JSON.stringify({ source: { from: 9, to: 10, fromStage: 90 } }));
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.get(92)?.state).toBe("blocked");
+    expect(hints.get(92)?.message).toContain("取不到第 9");
+    expect(hints.get(91)?.state).toBe("ready");
+  });
+
+  it("blocked：可取队伍不足 2 支", async () => {
+    const { env, sqlite } = s9Env();
+    sqlite
+      .prepare("UPDATE stage SET config_json = ? WHERE id = 92")
+      .run(JSON.stringify({ source: { from: 1, to: 1, fromStage: 90 } }));
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.get(92)).toEqual({
+      state: "blocked",
+      message: "来源阶段可取队伍不足 2 支，无法生成赛程",
+    });
+  });
+
+  it("blocked：来源阶段还没有积分榜数据", async () => {
+    const { env, sqlite } = s9Env();
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    sqlite.prepare("DELETE FROM standing WHERE stage_id = 90").run();
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.get(91)).toEqual({
+      state: "blocked",
+      message: "来源阶段还没有积分榜数据，先生成并完赛它的赛程",
+    });
+  });
+
+  it("blocked：名次区间不合法", async () => {
+    const { env, sqlite } = s9Env();
+    sqlite
+      .prepare("UPDATE stage SET config_json = ? WHERE id = 92")
+      .run(JSON.stringify({ source: { from: 0, to: 2, fromStage: 90 } }));
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.get(92)).toEqual({ state: "blocked", message: "名次区间不合法" });
+  });
+
+  it("blocked：取人来源阶段不存在", async () => {
+    const { env, sqlite } = s9Env();
+    sqlite
+      .prepare("UPDATE stage SET config_json = ? WHERE id = 92")
+      .run(JSON.stringify({ source: { from: 5, to: 8, fromStage: 999 } }));
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.get(92)).toEqual({ state: "blocked", message: "取人来源阶段不存在" });
+  });
+
+  it("blocked：取人来源是淘汰赛", async () => {
+    const { env, sqlite } = s9Env();
+    sqlite
+      .prepare(
+        "INSERT INTO stage (id, tournament_id, kind, sort_order, name, config_json) VALUES (89, 9, 'elim', 0, '淘汰来源', '{}')"
+      )
+      .run();
+    sqlite
+      .prepare("UPDATE stage SET config_json = ? WHERE id = 91")
+      .run(JSON.stringify({ source: { from: 1, to: 4, fromStage: 89 } }));
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.get(91)).toEqual({
+      state: "blocked",
+      message: "取人来源不能是淘汰赛阶段（淘汰赛没有名次）",
+    });
+    expect(hints.has(89)).toBe(false);
+    expect(hints.get(92)?.state).toBe("ready");
+  });
+
+  it("blocked：首阶段不能配置取人规则", async () => {
+    const { env, sqlite } = s9Env();
+    sqlite
+      .prepare("UPDATE stage SET config_json = ? WHERE id = 90")
+      .run(JSON.stringify({ source: { from: 1, to: 4 } }));
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.get(90)).toEqual({
+      state: "blocked",
+      message: "该阶段是第一阶段，不能配置取人规则",
+    });
+    expect(hints.get(91)?.state).toBe("ready");
+  });
+
+  it("目标阶段是淘汰赛：不提示", async () => {
+    const { env, sqlite } = s9Env();
+    sqlite
+      .prepare(
+        "INSERT INTO stage (id, tournament_id, kind, sort_order, name, config_json) VALUES (93, 9, 'elim', 4, '附加赛', ?)"
+      )
+      .run(JSON.stringify({ source: { from: 2, to: 3, fromStage: 91 } }));
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.has(93)).toBe(false);
+  });
+
+  it("无 source 或 from/take 都为空：不提示", async () => {
+    const { env, sqlite } = s9Env();
+    sqlite
+      .prepare(
+        "INSERT INTO stage (id, tournament_id, kind, sort_order, name, config_json) VALUES (94, 9, 'round_robin', 4, '空来源', ?)"
+      )
+      .run(JSON.stringify({ source: { from: null, take: null } }));
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const hints = await expectBatchMatchesSingle(env, sqlite, chain);
+    expect(hints.has(90)).toBe(false);
+    expect(hints.has(94)).toBe(false);
+  });
+
+  it("同一来源被多个目标阶段引用：readStandings 只调用一次，查询批量", async () => {
+    const { env, sqlite } = s9Env();
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const stages = loadStages(sqlite);
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const sqls: string[] = [];
+    const base = env.DB as D1Database;
+    const countingDb = {
+      prepare(sql: string) {
+        sqls.push(sql);
+        return base.prepare(sql);
+      },
+    } as unknown as D1Database;
+
+    const hints = await describeAutofills({ DB: countingDb }, 9, stages, chain);
+    expect(hints.get(91)?.state).toBe("ready");
+    expect(hints.get(92)?.state).toBe("ready");
+    // 91 与 92 共用来源 90：standing 查询只有一次（readStandings 只调一次）
+    expect(sqls.filter((s) => /from standing\b/i.test(s))).toHaveLength(1);
+    // 来源状态一次 GROUP BY stage_id, status
+    expect(sqls.filter((s) => /group by stage_id, status/i.test(s))).toHaveLength(1);
+    // 来源状态 1 + readStandings 完赛场次 1 + 目标状态 1
+    expect(sqls.filter((s) => /from match/i.test(s))).toHaveLength(3);
+    // 传入 chain 时不再读 tournament 同分规则
+    expect(sqls.filter((s) => /from tournament/i.test(s))).toHaveLength(0);
+  });
+
+  it("未传 chain：同分规则只读一次，结果与 describeAutofill 一致", async () => {
+    const { env, sqlite } = s9Env();
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const stages = loadStages(sqlite);
+    const sqls: string[] = [];
+    const base = env.DB as D1Database;
+    const countingDb = {
+      prepare(sql: string) {
+        sqls.push(sql);
+        return base.prepare(sql);
+      },
+    } as unknown as D1Database;
+
+    const hints = await describeAutofills({ DB: countingDb }, 9, stages);
+    expect(sqls.filter((s) => /from tournament/i.test(s))).toHaveLength(1);
+    for (const s of stages) {
+      expect(hints.get(s.id) ?? null).toEqual(await describeAutofill({ DB: base }, 9, s.id));
+    }
+  });
+
+  it("DB 异常：依赖该来源的阶段返回取人失败，并 console.error", async () => {
+    const { env, sqlite } = s9Env();
+    await (env.DB as D1Database).batch(await buildStandingsChainStmts(env.DB as D1Database, 90));
+    const stages = loadStages(sqlite);
+    const chain = await getTiebreakers(env.DB as D1Database, 9);
+    const base = env.DB as D1Database;
+    const failingDb = {
+      prepare(sql: string) {
+        if (/from standing\b/i.test(sql)) throw new Error("standing db down");
+        return base.prepare(sql);
+      },
+    } as unknown as D1Database;
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const hints = await describeAutofills({ DB: failingDb }, 9, stages, chain);
+      expect(hints.get(91)).toEqual({ state: "blocked", message: "取人失败，请稍后重试" });
+      expect(hints.get(92)).toEqual({ state: "blocked", message: "取人失败，请稍后重试" });
+      expect(hints.has(90)).toBe(false);
+      expect(errSpy).toHaveBeenCalled();
+      expect(await describeAutofill({ DB: failingDb }, 9, 91)).toEqual(hints.get(91));
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });
