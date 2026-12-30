@@ -46,7 +46,7 @@
 
 .sp-page .page-head {display:flex;justify-content:space-between;align-items:flex-end;gap:24px;flex-wrap:wrap;margin-bottom:18px}
 .sp-page .eyebrow {font-size:12px;letter-spacing:.1em;font-weight:600;color:var(--pitch);margin:0 0 6px}
-.sp-page h1 {font-family:var(--font-display);font-weight:600;font-size:34px;line-height:1.15;letter-spacing:-.01em;margin:0 0 8px;font-synthesis-weight:none}
+.sp-page h1, .sp-page .page-head h1 {font-family:var(--font-display);font-weight:600;font-size:34px;line-height:1.15;letter-spacing:-.01em;margin:0 0 8px;font-synthesis-weight:none}
 .sp-page .lede {margin:0;color:var(--muted);font-size:14px;max-width:62ch}
 .sp-page .head-side {display:flex;flex-direction:column;align-items:flex-end;gap:12px}
 .sp-page .status-row {display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
@@ -431,7 +431,7 @@
 .sp-page .modal-foot {padding:12px 16px}
 }
 @media (max-width:640px){
-.sp-page h1 {font-size:28px}
+.sp-page h1, .sp-page .page-head h1 {font-size:28px}
 .sp-page .head-side {align-items:flex-start}
 .sp-page .status-row, .sp-page .head-actions {justify-content:flex-start}
 .sp-page .page-head {align-items:flex-start}

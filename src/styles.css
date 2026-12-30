@@ -575,13 +575,14 @@ button.btn.ghost:hover:not(:disabled) {
   gap: 16px;
   margin-bottom: 16px;
 }
-.page-head h1:not(.mt-h1),
+.page-head h1:not(:where(.mt-h1)),
 .page-head h2 {
   margin: 4px 0;
 }
 /* 页面主标题改用 h1（M3）：沿用原 h2 的字号，不改动全局 h1 规则；
-   排除带独立样式的 .mt-h1（我的球队未绑定/观众账号态），避免覆盖其 32px 字号与间距 */
-.page-head h1:not(.mt-h1) {
+   用 :where() 排除带独立样式的 .mt-h1（我的球队未绑定/观众账号态）且保持零额外优先级，
+   避免压过 .sp-page .page-head h1 等页面级标题规则 */
+.page-head h1:not(:where(.mt-h1)) {
   font-size: 1.5em;
 }
 /* 快讯档案 / 周报页报头标题改用 h1（M3）：沿用 portal.css 中 .whl-masthead h2 的报头样式 */
