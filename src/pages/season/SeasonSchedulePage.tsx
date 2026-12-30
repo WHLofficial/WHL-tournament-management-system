@@ -24,7 +24,7 @@ import { ExplainPanel, PinDialog } from "./BoardView";
 import { SeasonRulesDrawer } from "./SeasonRulesDrawer";
 import { SeasonStatusBar } from "./SeasonStatusBar";
 import { CalendarEditor } from "./CalendarEditor";
-import { Modal } from "../../components/Modal";
+import { Modal, ModalPortal } from "../../components/Modal";
 import "./scheduleRedesign.css";
 
 const WD = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"] as const;
@@ -1954,9 +1954,11 @@ export function SeasonSchedulePage() {
           />
         )}
 
-        <div className={`toast${toast ? " show" : ""}`} role="status" aria-live="polite">
-          {toast}
-        </div>
+        <ModalPortal scopeClassName="sp-page">
+          <div className={`toast${toast ? " show" : ""}`} role="status" aria-live="polite">
+            {toast}
+          </div>
+        </ModalPortal>
       </div>
     </main>
   );

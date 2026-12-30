@@ -315,6 +315,7 @@ function unmountCurrent() {
   host = null;
   // 兜底清掉测试中断时残留的 Portal 层与滚动锁
   for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  for (const el of document.querySelectorAll("[data-whl-portal]")) el.remove();
   document.body.style.overflow = "";
 }
 
@@ -593,7 +594,7 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(patch?.method).toBe("PATCH");
     expect(patch?.body).toEqual({ week: 1, day: 7, time: "18:00" });
     expect(apiCalls.filter((c) => c.path === "/api/admin/seasons/1/schedule").length).toBeGreaterThanOrEqual(2);
-    expect(host!.querySelector(".toast")?.textContent).toContain("已改期到 周日 18:00");
+    expect(docQ(".toast")?.textContent).toContain("已改期到 周日 18:00");
   });
 
   it("生成新排法：三套候选、指标与策略说明；用这套 → 自定义确认 → commit key/hash 并刷新", async () => {
@@ -621,7 +622,7 @@ describe("赛季排期页 · 重做工作台", () => {
     await confirmModal();
     const commitCall = apiCalls.find((c) => c.path.endsWith("/commit"));
     expect(commitCall?.body).toEqual({ key: "A", hash: HASH_A });
-    expect(host!.querySelector(".toast")?.textContent).toContain("已应用方案 A");
+    expect(docQ(".toast")?.textContent).toContain("已应用方案 A");
   });
 
   it("公布：整季硬冲突时禁用；无硬冲突经自定义确认后 POST publish 并刷新", async () => {
@@ -648,7 +649,50 @@ describe("赛季排期页 · 重做工作台", () => {
     await confirmModal();
     const call = apiCalls.find((c) => c.path.endsWith("/publish"));
     expect(call?.body).toEqual({ revision: 2 });
-    expect(host!.querySelector(".toast")?.textContent).toContain("已公布 r2");
+    expect(docQ(".toast")?.textContent).toContain("已公布 r2");
+  });
+
+  it("toast 经 Portal 渲染在 #root 之外：Modal 打开使 #root inert 时仍可读，live region 持续挂载", async () => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      const base = overviewFixture();
+      if (path === "/api/admin/seasons/1/schedule") {
+        return {
+          ...base,
+          violations: base.violations.filter((v) => v.level === "report"),
+          revisions: [{ ...base.revisions[0], status: "committed" }, base.revisions[1]],
+        };
+      }
+      if (path === "/api/admin/seasons/1/schedule/publish") return publishFixture();
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+    mountPage();
+    host!.id = "root";
+    await flush();
+    await flush();
+
+    const liveRegion = () => document.querySelector<HTMLElement>("[data-whl-portal] .toast");
+    const initial = liveRegion()!;
+    expect(initial).toBeTruthy();
+    expect(initial.getAttribute("role")).toBe("status");
+    expect(initial.getAttribute("aria-live")).toBe("polite");
+    expect(initial.textContent).toBe("");
+    expect(host!.contains(initial)).toBe(false);
+    expect(initial.closest("#root")).toBeNull();
+    expect(initial.parentElement?.hasAttribute("data-whl-portal")).toBe(true);
+    expect(initial.parentElement?.classList.contains("sp-page")).toBe(true);
+
+    await click(button("公布第 2 版"));
+    expect(host!.hasAttribute("inert")).toBe(true);
+    const whileOpen = liveRegion()!;
+    expect(whileOpen).toBe(initial);
+    expect(whileOpen.closest("[inert]")).toBeNull();
+    expect(host!.contains(whileOpen)).toBe(false);
+
+    await confirmModal();
+    expect(host!.hasAttribute("inert")).toBe(false);
+    expect(liveRegion()!.textContent).toContain("已公布 r2");
+    expect(host!.contains(liveRegion()!)).toBe(false);
   });
 
   it("公布禁用：整季硬冲突时 disabled 且 title 给出原因", async () => {

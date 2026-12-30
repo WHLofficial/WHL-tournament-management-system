@@ -126,6 +126,7 @@ function unlockBodyScroll() {
 
 function onDocumentKeyDown(e: KeyboardEvent) {
   if (e.key !== "Escape") return;
+  if (e.isComposing) return; // 输入法组合中的 Esc 只用于取消候选，不关闭弹层
   if (e.defaultPrevented) return;
   const top = modalStack[modalStack.length - 1];
   if (!top) return;
@@ -148,6 +149,24 @@ function isFocusable(el: HTMLElement): boolean {
 
 function focusablesIn(dialog: HTMLElement): HTMLElement[] {
   return Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(isFocusable);
+}
+
+// 轻量 Portal 容器：把常驻 live region / toast 挂到 #root 之外，
+// 避免 Modal 打开时 #root 被 inert 连带移出无障碍树。
+// 刻意不使用 data-whl-modal-layer：不参与模态栈、不作为背景 inert 目标。
+export function ModalPortal({
+  scopeClassName,
+  children,
+}: {
+  scopeClassName?: string;
+  children: ReactNode;
+}) {
+  return createPortal(
+    <div data-whl-portal="" className={scopeClassName}>
+      {children}
+    </div>,
+    document.body,
+  );
 }
 
 export function Modal(props: ModalProps) {

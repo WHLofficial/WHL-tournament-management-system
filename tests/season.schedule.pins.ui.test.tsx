@@ -241,6 +241,7 @@ function unmountCurrent(): void {
   host = null;
   // 兜底清掉测试中断时残留的 Portal 层与滚动锁
   for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  for (const el of document.querySelectorAll("[data-whl-portal]")) el.remove();
   document.body.style.overflow = "";
 }
 
@@ -626,7 +627,7 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     await click([...dialog()!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "保存钉子")!);
 
     expect(dialog()!.textContent).toContain("钉子冲突：第 2 天 18:00 档超出容量 2/1");
-    expect(host!.querySelector(".toast")?.textContent).toContain("钉子冲突：第 2 天 18:00 档超出容量 2/1");
+    expect(document.querySelector(".toast")?.textContent).toContain("钉子冲突：第 2 天 18:00 档超出容量 2/1");
   });
 
   it("候选排法备注：「已钉 N 场」只出现在有钉子的候选上（缺键也当 0）", async () => {

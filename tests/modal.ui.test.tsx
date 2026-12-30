@@ -6,7 +6,7 @@ import { StrictMode, createRef, useState, type ReactNode } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Modal, type ModalDismissReason, type ModalProps } from "../src/components/Modal";
+import { Modal, ModalPortal, type ModalDismissReason, type ModalProps } from "../src/components/Modal";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -39,6 +39,7 @@ afterEach(() => {
   host = null;
   setChildOpenState = null;
   for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  for (const el of document.querySelectorAll("[data-whl-portal]")) el.remove();
   document.getElementById("root")?.remove();
   document.body.style.overflow = "";
 });
@@ -483,6 +484,35 @@ describe("Esc 关闭", () => {
     expect(reachedInner).toBe(false);
   });
 
+  it("输入法组合中的 Escape（isComposing）被忽略不关闭；普通 Escape 仍关闭", () => {
+    const onRequestClose = vi.fn();
+    mount(
+      <Modal dialogClassName="ime-esc-panel" label="输入法" onRequestClose={onRequestClose}>
+        <input id="ime-input" />
+      </Modal>,
+    );
+    const input = document.getElementById("ime-input")!;
+    input.focus();
+
+    const composing = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+      isComposing: true,
+    });
+    expect(composing.isComposing).toBe(true);
+    act(() => {
+      input.dispatchEvent(composing);
+    });
+    expect(onRequestClose).not.toHaveBeenCalled();
+    expect(composing.defaultPrevented).toBe(false);
+
+    const normal = keydown(input, "Escape");
+    expect(normal.defaultPrevented).toBe(true);
+    expect(onRequestClose).toHaveBeenCalledTimes(1);
+    expect(onRequestClose).toHaveBeenCalledWith("escape");
+  });
+
   it("Escape 事件已 defaultPrevented 时忽略（不回调）", () => {
     const onRequestClose = vi.fn();
     mount(
@@ -696,6 +726,36 @@ describe("遮罩请求关闭", () => {
     const layerEl = document.querySelector<HTMLElement>(".plain-layer")!;
     mouseEvent(layerEl, "mousedown", 0);
     expect(onRequestClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("ModalPortal 通用 Portal 容器", () => {
+  it("渲染到 body 的 [data-whl-portal]：不在挂载宿主内、不参与模态栈/背景 inert，scopeClassName 落在容器", () => {
+    const rootEl = createRootHost();
+    mount(
+      <>
+        <ModalPortal scopeClassName="sp-page">
+          <div id="portal-child" role="status" aria-live="polite">
+            提示
+          </div>
+        </ModalPortal>
+        <Modal dialogClassName="portal-modal-panel" label="弹层">
+          <p>内容</p>
+        </Modal>
+      </>,
+    );
+    const portal = document.querySelector<HTMLElement>("[data-whl-portal]")!;
+    expect(portal).toBeTruthy();
+    expect(portal.parentElement).toBe(document.body);
+    expect(portal.classList.contains("sp-page")).toBe(true);
+    expect(host!.contains(portal)).toBe(false);
+    expect(host!.querySelector("#portal-child")).toBeNull();
+    expect(portal.querySelector("#portal-child")?.textContent).toBe("提示");
+    // 不参与模态栈：不标 modal layer，也不被背景 inert 波及
+    expect(portal.hasAttribute("data-whl-modal-layer")).toBe(false);
+    expect(rootEl.hasAttribute("inert")).toBe(true);
+    expect(portal.hasAttribute("inert")).toBe(false);
+    expect(document.querySelectorAll("[data-whl-modal-layer]")).toHaveLength(1);
   });
 });
 
