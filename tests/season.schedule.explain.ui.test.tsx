@@ -110,6 +110,9 @@ function unmountCurrent(): void {
   }
   host?.remove();
   host = null;
+  // 兜底清掉测试中断时残留的 Portal 层与滚动锁
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  document.body.style.overflow = "";
 }
 
 async function flush(): Promise<void> {
@@ -128,6 +131,7 @@ async function click(el: Element): Promise<void> {
 async function mountPage(): Promise<void> {
   unmountCurrent();
   host = document.createElement("div");
+  host.id = "root";
   document.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
@@ -146,6 +150,7 @@ async function mountPage(): Promise<void> {
 async function mountInspector(placements: OverviewDto["placements"]): Promise<void> {
   unmountCurrent();
   host = document.createElement("div");
+  host.id = "root";
   document.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
@@ -171,7 +176,22 @@ async function mountInspector(placements: OverviewDto["placements"]): Promise<vo
   await flush();
 }
 
-const dialog = (): HTMLElement | null => host!.querySelector('[role="dialog"]');
+/** 弹层迁入 Portal（document.body）后，用 document 查询 */
+const dialog = (): HTMLElement | null => document.querySelector('[role="dialog"]');
+
+async function pressEscape(): Promise<void> {
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await flush();
+}
+
+async function backdropMouseDown(backdrop: Element): Promise<void> {
+  await act(async () => {
+    backdrop.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+  });
+  await flush();
+}
 
 /** inspector 里某个场次的行（按 #matchId 定位） */
 function rowOf(matchId: number): HTMLElement {
@@ -213,6 +233,7 @@ beforeEach(() => {
 
 afterEach(() => {
   unmountCurrent();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -334,5 +355,95 @@ describe("赛季排期 · 解释（宽屏总览 inspector）", () => {
     expect(stale.disabled).toBe(true);
     expect(stale.getAttribute("title")).toContain("没有有效落点");
     expect(rowButton(9101, "解释").disabled).toBe(false);
+  });
+
+  it("解释弹层迁入统一 Modal：Portal/sp-page、aria-modal、遮罩不关闭、Esc 关闭并归还焦点", async () => {
+    await mountPage();
+    await click(host!.querySelector('[data-seg="301"]')!);
+    const trigger = rowButton(9101, "解释");
+    trigger.focus();
+    await click(trigger);
+
+    const sheet = document.querySelector<HTMLElement>(".explain-sheet")!;
+    expect(sheet).toBeTruthy();
+    expect(sheet.getAttribute("role")).toBe("dialog");
+    expect(sheet.getAttribute("aria-modal")).toBe("true");
+    expect(sheet.getAttribute("aria-label")).toBe("解释 #9101");
+    expect(sheet.classList.contains("season-sheet")).toBe(true);
+    const layer = sheet.closest<HTMLElement>("[data-whl-modal-layer]")!;
+    expect(layer).toBeTruthy();
+    expect(layer.classList.contains("sp-page")).toBe(true);
+    expect(sheet.parentElement?.classList.contains("season-modal-backdrop")).toBe(true);
+    expect(layer.parentElement).toBe(document.body);
+    expect(sheet.closest("#root")).toBeNull();
+    expect(host!.querySelector(".explain-sheet")).toBeNull();
+    expect(document.activeElement).toBe(sheet);
+
+    // closeOnBackdrop 默认 false：遮罩 mousedown 不关闭
+    await backdropMouseDown(sheet.parentElement!);
+    expect(document.querySelector(".explain-sheet")).toBeTruthy();
+
+    // Esc 关闭，焦点归还「解释」触发按钮
+    await pressEscape();
+    expect(document.querySelector(".explain-sheet")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("窄屏抽屉里打开解释：解释层叠在抽屉 Modal 之上，Esc 只关解释层、抽屉保持打开", async () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        matches: query.includes("max-width: 1080px"),
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      })),
+    );
+    await mountPage();
+    await click([...host!.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "开局 1–10")!);
+    await click(host!.querySelector('[data-seg="301"]')!);
+
+    const drawer = document.querySelector<HTMLElement>(".seg-drawer")!;
+    expect(drawer).toBeTruthy();
+    expect(drawer.getAttribute("role")).toBe("dialog");
+    const row = [...drawer.querySelectorAll<HTMLElement>(".match-row[data-match-id]")].find(
+      (r) => r.dataset.matchId === "9101",
+    )!;
+    const explainBtn = [...row.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "解释")!;
+    await click(explainBtn);
+
+    const sheet = document.querySelector<HTMLElement>(".explain-sheet")!;
+    expect(sheet).toBeTruthy();
+    expect(sheet.getAttribute("aria-modal")).toBe("true");
+    expect(sheet.getAttribute("aria-label")).toBe("解释 #9101");
+    expect(sheet.closest("#root")).toBeNull();
+    const layers = [...document.querySelectorAll<HTMLElement>("[data-whl-modal-layer]")];
+    expect(layers).toHaveLength(2);
+    const explainLayer = sheet.closest<HTMLElement>("[data-whl-modal-layer]")!;
+    const drawerLayer = drawer.closest<HTMLElement>("[data-whl-modal-layer]")!;
+    expect(explainLayer).not.toBe(drawerLayer);
+    expect(layers[layers.length - 1]).toBe(explainLayer);
+    expect(document.getElementById("root")!.hasAttribute("inert")).toBe(true);
+    expect(drawerLayer.hasAttribute("inert")).toBe(true);
+    expect(explainLayer.hasAttribute("inert")).toBe(false);
+
+    // Esc 只关解释层，抽屉保持打开
+    await pressEscape();
+    expect(document.querySelector(".explain-sheet")).toBeNull();
+    const stillOpen = document.querySelector<HTMLElement>(".seg-drawer");
+    expect(stillOpen).toBeTruthy();
+    expect(stillOpen!.getAttribute("role")).toBe("dialog");
+    expect(drawerLayer.hasAttribute("inert")).toBe(false);
+    expect(document.getElementById("root")!.hasAttribute("inert")).toBe(true);
+
+    // 再按 Esc 关闭抽屉
+    await pressEscape();
+    expect(document.querySelector(".seg-drawer")).toBeNull();
+    expect(document.querySelectorAll("[data-whl-modal-layer]")).toHaveLength(0);
+    expect(document.getElementById("root")!.hasAttribute("inert")).toBe(false);
   });
 });

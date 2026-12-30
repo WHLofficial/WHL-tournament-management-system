@@ -6,10 +6,11 @@
 // 时间输入 / 按钮置灰 / 档位下拉 / 换日重选 / 换日清空 / 锁定置灰 /
 // 不可钉且解释禁用。placement 9007 落在 215 上（override=true）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
+import { PinDialog } from "../src/pages/season/BoardView";
 import { ApiError } from "../src/api";
 import type { OverviewDto } from "../src/pages/season/data";
 
@@ -238,6 +239,9 @@ function unmountCurrent(): void {
   }
   host?.remove();
   host = null;
+  // 兜底清掉测试中断时残留的 Portal 层与滚动锁
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  document.body.style.overflow = "";
 }
 
 async function flush(): Promise<void> {
@@ -256,6 +260,7 @@ async function click(el: Element): Promise<void> {
 async function mountPage(): Promise<void> {
   unmountCurrent();
   host = document.createElement("div");
+  host.id = "root";
   document.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
@@ -271,7 +276,34 @@ async function mountPage(): Promise<void> {
   await flush();
 }
 
-const dialog = (): HTMLElement | null => host!.querySelector('[role="dialog"]');
+async function mountNode(node: ReactNode): Promise<void> {
+  unmountCurrent();
+  host = document.createElement("div");
+  host.id = "root";
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => {
+    root?.render(node);
+  });
+  await flush();
+}
+
+/** 弹层迁入 Portal（document.body）后，用 document 查询 */
+const dialog = (): HTMLElement | null => document.querySelector('[role="dialog"]');
+
+async function pressEscape(): Promise<void> {
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await flush();
+}
+
+async function backdropMouseDown(backdrop: Element): Promise<void> {
+  await act(async () => {
+    backdrop.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+  });
+  await flush();
+}
 
 function saveButton(): HTMLButtonElement {
   const found = [...dialog()!.querySelectorAll("button")].find(
@@ -361,6 +393,7 @@ beforeEach(() => {
 
 afterEach(() => {
   unmountCurrent();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -605,5 +638,137 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     expect(cards[0].textContent).toContain("已钉 2 场");
     expect(cards[1].textContent).not.toContain("已钉");
     expect(cards[2].textContent).not.toContain("已钉");
+  });
+
+  it("钉住弹层迁入统一 Modal：Portal/sp-page、aria-modal、遮罩不关闭、Esc 关闭并归还焦点", async () => {
+    await mountPage();
+    await click(host!.querySelector('[data-seg="201"]')!);
+    const trigger = rowButton(9001, "钉住");
+    trigger.focus();
+    await click(trigger);
+
+    const sheet = document.querySelector<HTMLElement>(".pin-sheet")!;
+    expect(sheet).toBeTruthy();
+    expect(sheet.getAttribute("role")).toBe("dialog");
+    expect(sheet.getAttribute("aria-modal")).toBe("true");
+    expect(sheet.getAttribute("aria-label")).toBe("钉住 #9001");
+    expect(sheet.classList.contains("season-sheet")).toBe(true);
+    const layer = sheet.closest<HTMLElement>("[data-whl-modal-layer]")!;
+    expect(layer).toBeTruthy();
+    expect(layer.classList.contains("sp-page")).toBe(true);
+    expect(sheet.parentElement?.classList.contains("season-modal-backdrop")).toBe(true);
+    expect(layer.parentElement).toBe(document.body);
+    expect(sheet.closest("#root")).toBeNull();
+    expect(host!.querySelector(".pin-sheet")).toBeNull();
+    expect(document.activeElement).toBe(sheet);
+
+    // closeOnBackdrop 默认 false：遮罩 mousedown 不关闭
+    await backdropMouseDown(sheet.parentElement!);
+    expect(document.querySelector(".pin-sheet")).toBeTruthy();
+
+    // Esc 关闭，焦点归还触发按钮
+    await pressEscape();
+    expect(document.querySelector(".pin-sheet")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("PinDialog busy：Esc 不关闭、关闭按钮 disabled；非 busy Esc 关闭", async () => {
+    const seg = overviewFixture().segments[0];
+    const placement = overviewFixture().placements[0];
+    const onClose = vi.fn();
+    await mountNode(
+      <PinDialog
+        matchId={9001}
+        seg={seg}
+        placement={placement}
+        busy
+        error={null}
+        onConfirm={() => {}}
+        onClose={onClose}
+      />,
+    );
+
+    const sheet = document.querySelector<HTMLElement>(".pin-sheet")!;
+    expect(sheet).toBeTruthy();
+    const closeBtn = sheet.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')!;
+    expect(closeBtn.disabled).toBe(true);
+    await pressEscape();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.querySelector(".pin-sheet")).toBeTruthy();
+
+    // 非 busy：Esc 触发 onClose
+    const onCloseIdle = vi.fn();
+    await mountNode(
+      <PinDialog
+        matchId={9001}
+        seg={seg}
+        placement={placement}
+        busy={false}
+        error={null}
+        onConfirm={() => {}}
+        onClose={onCloseIdle}
+      />,
+    );
+    await pressEscape();
+    expect(onCloseIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it("窄屏抽屉里打开钉住：钉子弹层叠在抽屉 Modal 之上，Esc 只关钉子层、抽屉保持打开", async () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        matches: query.includes("max-width: 1080px"),
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      })),
+    );
+    await mountPage();
+    await click(pageButton("开局 1–10"));
+    await click(host!.querySelector('[data-seg="201"]')!);
+
+    const drawer = document.querySelector<HTMLElement>(".seg-drawer")!;
+    expect(drawer).toBeTruthy();
+    expect(drawer.getAttribute("role")).toBe("dialog");
+    const row = [...drawer.querySelectorAll<HTMLElement>(".match-row[data-match-id]")].find(
+      (r) => r.dataset.matchId === "9001",
+    )!;
+    const pinBtn = [...row.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "钉住")!;
+    await click(pinBtn);
+
+    const sheet = document.querySelector<HTMLElement>(".pin-sheet")!;
+    expect(sheet).toBeTruthy();
+    expect(sheet.getAttribute("aria-modal")).toBe("true");
+    expect(sheet.getAttribute("aria-label")).toBe("钉住 #9001");
+    expect(sheet.closest("#root")).toBeNull();
+    const layers = [...document.querySelectorAll<HTMLElement>("[data-whl-modal-layer]")];
+    expect(layers).toHaveLength(2);
+    const pinLayer = sheet.closest<HTMLElement>("[data-whl-modal-layer]")!;
+    const drawerLayer = drawer.closest<HTMLElement>("[data-whl-modal-layer]")!;
+    expect(pinLayer).not.toBe(drawerLayer);
+    expect(layers[layers.length - 1]).toBe(pinLayer);
+    // 栈顶是钉子弹层：背景 #root 与下层抽屉层 inert，顶层不 inert
+    expect(document.getElementById("root")!.hasAttribute("inert")).toBe(true);
+    expect(drawerLayer.hasAttribute("inert")).toBe(true);
+    expect(pinLayer.hasAttribute("inert")).toBe(false);
+
+    // Esc 只关钉子层，抽屉保持打开
+    await pressEscape();
+    expect(document.querySelector(".pin-sheet")).toBeNull();
+    const stillOpen = document.querySelector<HTMLElement>(".seg-drawer");
+    expect(stillOpen).toBeTruthy();
+    expect(stillOpen!.getAttribute("role")).toBe("dialog");
+    expect(drawerLayer.hasAttribute("inert")).toBe(false);
+    expect(document.getElementById("root")!.hasAttribute("inert")).toBe(true);
+
+    // 再按 Esc 关闭抽屉
+    await pressEscape();
+    expect(document.querySelector(".seg-drawer")).toBeNull();
+    expect(document.querySelectorAll("[data-whl-modal-layer]")).toHaveLength(0);
+    expect(document.getElementById("root")!.hasAttribute("inert")).toBe(false);
   });
 });

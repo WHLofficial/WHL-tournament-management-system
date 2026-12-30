@@ -29,6 +29,7 @@ import {
 } from "./data";
 import { kickoffText, weekdayCn } from "../../lib/kickoff";
 import { dayRangeText, phaseOf, type CalLane } from "./CalendarView";
+import { Modal } from "../../components/Modal";
 
 export type BoardOps = {
   genPreview: () => Promise<void>;
@@ -149,7 +150,7 @@ export function BoardView({
   }, [sel.segId]);
 
   // 键盘（设计稿 §5）：方向键在矩阵内移动选中（左右 = 段序前后，上下 = 同周换赛事 lane），
-  // Esc 清掉选中；冲突弹层开着时 Esc 只关弹层。
+  // Esc 清掉选中；弹层内的 Esc 由统一 Modal 处理。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // 弹层/输入框里不接管键盘：否则方向键会同时移动背景矩阵、Esc 会抢输入框的关闭行为。
@@ -157,8 +158,7 @@ export function BoardView({
       if (target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable='true']")) return;
       if (document.querySelector('[role="dialog"]')) return;
       if (e.key === "Escape") {
-        if (conflictsOpen) setConflictsOpen(false);
-        else setSel({ segId: null, week: null });
+        setSel({ segId: null, week: null });
         return;
       }
       if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
@@ -183,7 +183,7 @@ export function BoardView({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [conflictsOpen, orderedSegs, lanes, segmentsByWeekLane, sel.segId]);
+  }, [orderedSegs, lanes, segmentsByWeekLane, sel.segId]);
 
   const scrollToWeekCol = (week: number) => {
     document.getElementById(`sb-wh-${week}`)?.scrollIntoView?.({ block: "nearest", inline: "center" });
@@ -466,55 +466,57 @@ export function BoardView({
 
       {/* —— 全部冲突弹层：按周定位 + reason + 必须解决/建议调整带「应用建议」 —— */}
       {conflictsOpen && (
-        <div
-          className="season-modal-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setConflictsOpen(false);
-          }}
+        <Modal
+          label="全季时间冲突"
+          scopeClassName="sp-page"
+          layerClassName="season-modal-backdrop"
+          layerIsBackdrop
+          dialogClassName="season-sheet"
+          closeOnEsc
+          closeOnBackdrop
+          onRequestClose={() => setConflictsOpen(false)}
         >
-          <div className="season-sheet" role="dialog" aria-modal="true" aria-label="全季时间冲突">
-            <div className="season-sheet-head">
-              <div>
-                <h2>全季时间冲突 · {overview.violations.length} 处</h2>
-                <p>按周列出问题场次；必须解决 / 建议调整可以让引擎只重排那一段。</p>
-              </div>
-              <button type="button" className="season-close" aria-label="关闭" onClick={() => setConflictsOpen(false)}>
-                ×
-              </button>
+          <div className="season-sheet-head">
+            <div>
+              <h2>全季时间冲突 · {overview.violations.length} 处</h2>
+              <p>按周列出问题场次；必须解决 / 建议调整可以让引擎只重排那一段。</p>
             </div>
-            <div className="season-sheet-body">
-              <div className="sb-conflict-list">
-                {overview.violations.map((v, i) => {
-                  const seg = v.segmentId != null ? overview.segments.find((s) => s.id === v.segmentId) : null;
-                  const canFix = seg != null && v.level !== "report" && seg.lockedAt == null;
-                  return (
-                    <div key={`${v.matchId}-${i}`} className={`sb-conflict-row ${v.level}`}>
-                      <span className="week">{seg ? `第 ${seg.week} 周` : "未挂段"}</span>
-                      <div>
-                        <div className="match">{violationLine(v)}</div>
-                      </div>
-                      <div className="fix">
-                        {canFix && seg && (
-                          <button
-                            type="button"
-                            className="btn small"
-                            disabled={busy}
-                            onClick={() =>
-                              void ops.applySuggestion(seg.id, segLabel(seg, segmentRoundDisplay(overview, seg).round))
-                            }
-                          >
-                            应用建议
-                          </button>
-                        )}
-                      </div>
+            <button type="button" className="season-close" aria-label="关闭" onClick={() => setConflictsOpen(false)}>
+              ×
+            </button>
+          </div>
+          <div className="season-sheet-body">
+            <div className="sb-conflict-list">
+              {overview.violations.map((v, i) => {
+                const seg = v.segmentId != null ? overview.segments.find((s) => s.id === v.segmentId) : null;
+                const canFix = seg != null && v.level !== "report" && seg.lockedAt == null;
+                return (
+                  <div key={`${v.matchId}-${i}`} className={`sb-conflict-row ${v.level}`}>
+                    <span className="week">{seg ? `第 ${seg.week} 周` : "未挂段"}</span>
+                    <div>
+                      <div className="match">{violationLine(v)}</div>
                     </div>
-                  );
-                })}
-                {overview.violations.length === 0 && <p className="sb-hint">这一季目前没有时间冲突。</p>}
-              </div>
+                    <div className="fix">
+                      {canFix && seg && (
+                        <button
+                          type="button"
+                          className="btn small"
+                          disabled={busy}
+                          onClick={() =>
+                            void ops.applySuggestion(seg.id, segLabel(seg, segmentRoundDisplay(overview, seg).round))
+                          }
+                        >
+                          应用建议
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              {overview.violations.length === 0 && <p className="sb-hint">这一季目前没有时间冲突。</p>}
             </div>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );
@@ -792,115 +794,109 @@ export function PinDialog({
   const poolKnown = seg.pool != null;
   const times = segmentPoolTimes(seg, day);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [busy, onClose]);
-
   const pickDay = (next: number) => {
     setDay(next);
     setTime(pinDefaultTime(seg, next, placement));
   };
 
   return (
-    <div className="season-modal-backdrop">
-      <section
-        className="season-sheet pin-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`钉住 ${subject}`}
-      >
-        <div className="season-sheet-head">
-          <div>
-            <h2>钉住 {subject}</h2>
-            <p>
-              钉子只把场次固定到该段的一天一档；窗口归属仍由赛历决定，已开打 / 已公布的场次不能钉。
-            </p>
-          </div>
-          <button type="button" className="season-close" aria-label="关闭" onClick={onClose} disabled={busy}>
-            ×
-          </button>
+    <Modal
+      label={`钉住 ${subject}`}
+      scopeClassName="sp-page"
+      layerClassName="season-modal-backdrop"
+      dialogClassName="season-sheet pin-sheet"
+      closeOnEsc
+      onRequestClose={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <div className="season-sheet-head">
+        <div>
+          <h2>钉住 {subject}</h2>
+          <p>
+            钉子只把场次固定到该段的一天一档；窗口归属仍由赛历决定，已开打 / 已公布的场次不能钉。
+          </p>
         </div>
-        <div className="season-sheet-body pin-form">
-          <label className="pin-field">
-            <span>日期</span>
+        <button type="button" className="season-close" aria-label="关闭" onClick={onClose} disabled={busy}>
+          ×
+        </button>
+      </div>
+      <div className="season-sheet-body pin-form">
+        <label className="pin-field">
+          <span>日期</span>
+          <select
+            aria-label="钉子日期"
+            value={String(day)}
+            onChange={(e) => pickDay(Number(e.target.value))}
+            disabled={busy}
+          >
+            {days.map((d) => (
+              <option key={d} value={d}>
+                周{weekdayCn(d)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="pin-field">
+          <span>开球档位</span>
+          {poolKnown ? (
             <select
-              aria-label="钉子日期"
-              value={String(day)}
-              onChange={(e) => pickDay(Number(e.target.value))}
-              disabled={busy}
+              aria-label="开球档位"
+              value={time}
+              onChange={(e) => setTime(e.target.value)}
+              disabled={busy || times.length === 0}
             >
-              {days.map((d) => (
-                <option key={d} value={d}>
-                  周{weekdayCn(d)}
-                </option>
-              ))}
+              {times.length === 0 ? (
+                <option value="">当天没有档位</option>
+              ) : (
+                times.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))
+              )}
             </select>
-          </label>
-          <label className="pin-field">
-            <span>开球档位</span>
-            {poolKnown ? (
-              <select
-                aria-label="开球档位"
-                value={time}
-                onChange={(e) => setTime(e.target.value)}
-                disabled={busy || times.length === 0}
-              >
-                {times.length === 0 ? (
-                  <option value="">当天没有档位</option>
-                ) : (
-                  times.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))
-                )}
-              </select>
-            ) : (
-              <input
-                aria-label="开球档位"
-                type="time"
-                step={60}
-                value={time}
-                onChange={(e) => setTime(e.target.value)}
-                disabled={busy}
-              />
-            )}
-          </label>
-          <label className="pin-field">
-            <span>备注（可选）</span>
+          ) : (
             <input
-              aria-label="备注"
-              value={note}
-              maxLength={200}
-              onChange={(e) => setNote(e.target.value)}
+              aria-label="开球档位"
+              type="time"
+              step={60}
+              value={time}
+              onChange={(e) => setTime(e.target.value)}
               disabled={busy}
             />
-          </label>
-          {error && (
-            <p className="pin-error" role="alert">
-              {error}
-            </p>
           )}
-          <div className="pin-actions">
-            <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={busy || time === ""}
-              onClick={() => onConfirm({ day, time, note: note.trim() || null })}
-            >
-              保存钉子
-            </button>
-          </div>
+        </label>
+        <label className="pin-field">
+          <span>备注（可选）</span>
+          <input
+            aria-label="备注"
+            value={note}
+            maxLength={200}
+            onChange={(e) => setNote(e.target.value)}
+            disabled={busy}
+          />
+        </label>
+        {error && (
+          <p className="pin-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="pin-actions">
+          <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={busy || time === ""}
+            onClick={() => onConfirm({ day, time, note: note.trim() || null })}
+          >
+            保存钉子
+          </button>
         </div>
-      </section>
-    </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -935,13 +931,6 @@ export function ExplainPanel({
 }) {
   const [picked, setPicked] = useState<string | null>(null);
   useEffect(() => setPicked(null), [data]);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
   const pickedAlt =
     data?.alternatives.find((a) => `${a.segmentId}:${a.day}:${a.time}` === picked) ?? null;
   const worstLevel: SeasonViolationDto["level"] = data?.blockers.some((v) => v.level === "hard")
@@ -951,94 +940,94 @@ export function ExplainPanel({
       : "report";
 
   return (
-    <div className="season-modal-backdrop">
-      <section
-        className="season-sheet explain-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`解释 ${matchLabel ?? `#${matchId}`}`}
-      >
-        <div className="season-sheet-head">
-          <div>
-            <h2>解释 {matchLabel ?? `#${matchId}`}</h2>
-            <p>按当前落位重排这一场，只看会撞什么、同段别处怎么样；不会改排期。</p>
-          </div>
-          <button type="button" className="season-close" aria-label="关闭" onClick={onClose}>
-            ×
-          </button>
+    <Modal
+      label={`解释 ${matchLabel ?? `#${matchId}`}`}
+      scopeClassName="sp-page"
+      layerClassName="season-modal-backdrop"
+      dialogClassName="season-sheet explain-sheet"
+      closeOnEsc
+      onRequestClose={onClose}
+    >
+      <div className="season-sheet-head">
+        <div>
+          <h2>解释 {matchLabel ?? `#${matchId}`}</h2>
+          <p>按当前落位重排这一场，只看会撞什么、同段别处怎么样；不会改排期。</p>
         </div>
-        <div className="season-sheet-body">
-          {loading && <p className="sb-muted">正在解释…</p>}
-          {error && (
-            <p className="pin-error" role="alert">
-              {error}
-            </p>
-          )}
-          {data && (
-            <>
-              <div className="sb-ins-section">
-                <div className="sb-sec-head">
-                  <h3>当前落位的冲突</h3>
-                </div>
-                {data.blockers.length === 0 ? (
-                  <p className="sb-muted">当前落位没有直接冲突。</p>
-                ) : (
-                  <div className={`sb-conflict-box ${worstLevel}`}>
-                    {data.blockers.map((v, i) => (
-                      <p key={`${v.level}-${v.matchId}-${i}`}>
-                        <strong>
-                          {EXPLAIN_LEVEL_TEXT[v.level]}
-                          {v.matchId > 0
-                            ? v.matchId === matchId
-                              ? ` · ${matchLabel ?? `#${v.matchId}`}`
-                              : ` · 与 ${violationSubject(v)}`
-                            : " · 池容量"}
-                        </strong>
-                        <br />
-                        <span className="why">{v.reason}</span>
-                      </p>
-                    ))}
-                  </div>
-                )}
+        <button type="button" className="season-close" aria-label="关闭" onClick={onClose}>
+          ×
+        </button>
+      </div>
+      <div className="season-sheet-body">
+        {loading && <p className="sb-muted">正在解释…</p>}
+        {error && (
+          <p className="pin-error" role="alert">
+            {error}
+          </p>
+        )}
+        {data && (
+          <>
+            <div className="sb-ins-section">
+              <div className="sb-sec-head">
+                <h3>当前落位的冲突</h3>
               </div>
-              <div className="sb-ins-section">
-                <div className="sb-sec-head">
-                  <h3>同段其它时刻</h3>
+              {data.blockers.length === 0 ? (
+                <p className="sb-muted">当前落位没有直接冲突。</p>
+              ) : (
+                <div className={`sb-conflict-box ${worstLevel}`}>
+                  {data.blockers.map((v, i) => (
+                    <p key={`${v.level}-${v.matchId}-${i}`}>
+                      <strong>
+                        {EXPLAIN_LEVEL_TEXT[v.level]}
+                        {v.matchId > 0
+                          ? v.matchId === matchId
+                            ? ` · ${matchLabel ?? `#${v.matchId}`}`
+                            : ` · 与 ${violationSubject(v)}`
+                          : " · 池容量"}
+                      </strong>
+                      <br />
+                      <span className="why">{v.reason}</span>
+                    </p>
+                  ))}
                 </div>
-                {data.locked ? (
-                  <p className="sb-muted">已公布，不能挪。</p>
-                ) : data.alternatives.length === 0 ? (
-                  <p className="sb-muted">同段没有别的档位可参考。</p>
-                ) : (
-                  <div className="sb-explain-alts">
-                    {data.alternatives.map((a) => {
-                      const key = `${a.segmentId}:${a.day}:${a.time}`;
-                      return (
-                        <button
-                          key={key}
-                          type="button"
-                          className={`sb-explain-alt${picked === key ? " picked" : ""}`}
-                          onClick={() => setPicked(key)}
-                        >
-                          第{a.day}天 {a.time}（硬 {a.counts.hard} / 软 {a.counts.soft} / 报告 {a.counts.report}）
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-              {pickedAlt && !data.locked && (
-                <p className="sb-explain-pick">
-                  已选第{pickedAlt.day}天 {pickedAlt.time}：硬 {pickedAlt.counts.hard} / 软{" "}
-                  {pickedAlt.counts.soft} / 报告 {pickedAlt.counts.report}
-                  （只作参考，不会自动改排期）
-                </p>
               )}
-            </>
-          )}
-        </div>
-      </section>
-    </div>
+            </div>
+            <div className="sb-ins-section">
+              <div className="sb-sec-head">
+                <h3>同段其它时刻</h3>
+              </div>
+              {data.locked ? (
+                <p className="sb-muted">已公布，不能挪。</p>
+              ) : data.alternatives.length === 0 ? (
+                <p className="sb-muted">同段没有别的档位可参考。</p>
+              ) : (
+                <div className="sb-explain-alts">
+                  {data.alternatives.map((a) => {
+                    const key = `${a.segmentId}:${a.day}:${a.time}`;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`sb-explain-alt${picked === key ? " picked" : ""}`}
+                        onClick={() => setPicked(key)}
+                      >
+                        第{a.day}天 {a.time}（硬 {a.counts.hard} / 软 {a.counts.soft} / 报告 {a.counts.report}）
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            {pickedAlt && !data.locked && (
+              <p className="sb-explain-pick">
+                已选第{pickedAlt.day}天 {pickedAlt.time}：硬 {pickedAlt.counts.hard} / 软{" "}
+                {pickedAlt.counts.soft} / 报告 {pickedAlt.counts.report}
+                （只作参考，不会自动改排期）
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </Modal>
   );
 }
 
@@ -1059,96 +1048,98 @@ export function ProposalSheet({
 }) {
   const best = pickBest(preview.candidates);
   return (
-    <div
-      className="season-modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Modal
+      label="全季排法预览"
+      scopeClassName="sp-page"
+      layerClassName="season-modal-backdrop"
+      layerIsBackdrop
+      dialogClassName="season-sheet"
+      closeOnEsc
+      closeOnBackdrop
+      onRequestClose={onClose}
     >
-      <div className="season-sheet" role="dialog" aria-modal="true" aria-label="全季排法预览">
-        <div className="season-sheet-head">
-          <div>
-            <h2>{mode === "save" ? "保存为新版本 · 选一套排法" : "全季预览 · 三套排法"}</h2>
-            <p>
-              求解范围 {preview.segmentIds.length}/{preview.totalSegments} 段 · 已锁定上下文 {preview.fixed.length} 场
-              {preview.unplacedMatchIds.length > 0 ? ` · 未排上 ${preview.unplacedMatchIds.length} 场` : ""}
-              {preview.blockedSegmentIds.length > 0 ? ` · 缺时刻池段 ${preview.blockedSegmentIds.length} 个` : ""}
-              ；同样条件下每次排出来的结果一致。
-            </p>
-          </div>
-          <button type="button" className="season-close" aria-label="关闭" onClick={onClose}>
-            ×
-          </button>
+      <div className="season-sheet-head">
+        <div>
+          <h2>{mode === "save" ? "保存为新版本 · 选一套排法" : "全季预览 · 三套排法"}</h2>
+          <p>
+            求解范围 {preview.segmentIds.length}/{preview.totalSegments} 段 · 已锁定上下文 {preview.fixed.length} 场
+            {preview.unplacedMatchIds.length > 0 ? ` · 未排上 ${preview.unplacedMatchIds.length} 场` : ""}
+            {preview.blockedSegmentIds.length > 0 ? ` · 缺时刻池段 ${preview.blockedSegmentIds.length} 个` : ""}
+            ；同样条件下每次排出来的结果一致。
+          </p>
         </div>
-        <div className="season-sheet-body">
-          <div className="sb-proposals">
-            {preview.candidates.map((cand) => {
-              const recommended = best?.key === cand.key;
-              const blocked =
-                cand.metrics.hard > 0
-                  ? "有必须解决的时间冲突，提交会被拒（409）"
-                  : cand.unplacedMatchIds.length > 0
-                    ? `排法 ${cand.key} 还有 ${cand.unplacedMatchIds.length} 场没落档，先补齐`
-                    : preview.blockedSegmentIds.length > 0
-                      ? "还有段缺时刻池，先补池子"
-                      : undefined;
-              return (
-                <article key={cand.key} className={`sb-proposal${recommended ? " recommended" : ""}`}>
-                  <div className="sb-proposal-top">
-                    <strong>排法 {cand.key}</strong>
-                    {recommended && <span className="sb-proposal-tag">综合最优</span>}
+        <button type="button" className="season-close" aria-label="关闭" onClick={onClose}>
+          ×
+        </button>
+      </div>
+      <div className="season-sheet-body">
+        <div className="sb-proposals">
+          {preview.candidates.map((cand) => {
+            const recommended = best?.key === cand.key;
+            const blocked =
+              cand.metrics.hard > 0
+                ? "有必须解决的时间冲突，提交会被拒（409）"
+                : cand.unplacedMatchIds.length > 0
+                  ? `排法 ${cand.key} 还有 ${cand.unplacedMatchIds.length} 场没落档，先补齐`
+                  : preview.blockedSegmentIds.length > 0
+                    ? "还有段缺时刻池，先补池子"
+                    : undefined;
+            return (
+              <article key={cand.key} className={`sb-proposal${recommended ? " recommended" : ""}`}>
+                <div className="sb-proposal-top">
+                  <strong>排法 {cand.key}</strong>
+                  {recommended && <span className="sb-proposal-tag">综合最优</span>}
+                </div>
+                <div className="sb-proposal-grid">
+                  <div>
+                    <span>必须解决</span>
+                    <b style={cand.metrics.hard > 0 ? { color: "var(--hard)" } : undefined}>{cand.metrics.hard}</b>
                   </div>
-                  <div className="sb-proposal-grid">
-                    <div>
-                      <span>必须解决</span>
-                      <b style={cand.metrics.hard > 0 ? { color: "var(--hard)" } : undefined}>{cand.metrics.hard}</b>
-                    </div>
-                    <div>
-                      <span>建议调整</span>
-                      <b style={cand.metrics.soft > 0 ? { color: "var(--soft)" } : undefined}>{cand.metrics.soft}</b>
-                    </div>
-                    <div>
-                      <span>没排时间</span>
-                      <b>{cand.unplacedMatchIds.length}</b>
-                    </div>
-                    <div>
-                      <span>最小间隔</span>
-                      <b>{cand.metrics.minGapHours == null ? "—" : `${cand.metrics.minGapHours.toFixed(1)}h`}</b>
-                    </div>
-                    <div>
-                      <span>晚场占比</span>
-                      <b>{(cand.metrics.lateRatio * 100).toFixed(0)}%</b>
-                    </div>
-                    <div>
-                      <span>最大连续负荷</span>
-                      <b>{cand.metrics.maxConsecutiveLoad}</b>
-                    </div>
+                  <div>
+                    <span>建议调整</span>
+                    <b style={cand.metrics.soft > 0 ? { color: "var(--soft)" } : undefined}>{cand.metrics.soft}</b>
                   </div>
-                  <ul className="sb-proposal-note">
-                    <li>
-                      seed {cand.seed} · {cand.steps} 步
-                    </li>
-                    {cand.pinnedMatchIds && cand.pinnedMatchIds.length > 0 && (
-                      <li>已钉 {cand.pinnedMatchIds.length} 场</li>
-                    )}
-                    {cand.unplacedMatchIds.length > 0 && <li>还有 {cand.unplacedMatchIds.length} 场没落档</li>}
-                    {cand.metrics.hard > 0 && <li>先处理必须解决的时间冲突</li>}
-                  </ul>
-                  <button
-                    type="button"
-                    className={`btn${recommended ? " primary" : ""}`}
-                    disabled={busy || blocked != null}
-                    title={blocked}
-                    onClick={() => void onCommit(cand)}
-                  >
-                    用这套
-                  </button>
-                </article>
-              );
-            })}
-          </div>
+                  <div>
+                    <span>没排时间</span>
+                    <b>{cand.unplacedMatchIds.length}</b>
+                  </div>
+                  <div>
+                    <span>最小间隔</span>
+                    <b>{cand.metrics.minGapHours == null ? "—" : `${cand.metrics.minGapHours.toFixed(1)}h`}</b>
+                  </div>
+                  <div>
+                    <span>晚场占比</span>
+                    <b>{(cand.metrics.lateRatio * 100).toFixed(0)}%</b>
+                  </div>
+                  <div>
+                    <span>最大连续负荷</span>
+                    <b>{cand.metrics.maxConsecutiveLoad}</b>
+                  </div>
+                </div>
+                <ul className="sb-proposal-note">
+                  <li>
+                    seed {cand.seed} · {cand.steps} 步
+                  </li>
+                  {cand.pinnedMatchIds && cand.pinnedMatchIds.length > 0 && (
+                    <li>已钉 {cand.pinnedMatchIds.length} 场</li>
+                  )}
+                  {cand.unplacedMatchIds.length > 0 && <li>还有 {cand.unplacedMatchIds.length} 场没落档</li>}
+                  {cand.metrics.hard > 0 && <li>先处理必须解决的时间冲突</li>}
+                </ul>
+                <button
+                  type="button"
+                  className={`btn${recommended ? " primary" : ""}`}
+                  disabled={busy || blocked != null}
+                  title={blocked}
+                  onClick={() => void onCommit(cand)}
+                >
+                  用这套
+                </button>
+              </article>
+            );
+          })}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

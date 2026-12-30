@@ -11,8 +11,9 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation, useSearchParams } from "react-router";
 import { SeasonScheduleEntry, SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
-import { boardMinWidth, BOARD_COL, BOARD_LANE_COL, BoardView } from "../src/pages/season/BoardView";
-import { displayRoundOf, roundDisplayOf, segmentRoundDisplay, type OverviewDto } from "../src/pages/season/data";
+import { boardMinWidth, BOARD_COL, BOARD_LANE_COL, BoardView, ProposalSheet } from "../src/pages/season/BoardView";
+import { displayRoundOf, roundDisplayOf, segmentRoundDisplay, type OverviewDto, type PreviewDto } from "../src/pages/season/data";
+import { buildLanes } from "../src/pages/season/CalendarView";
 import KickoffTab from "../src/pages/KickoffTab";
 import { TournamentManage } from "../src/pages/TournamentManage";
 import type { TournamentDetailDTO } from "../shared/types";
@@ -1140,6 +1141,125 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(text()).toContain("赛季总览加载失败");
     expect(text()).toContain("网络异常");
     expect(button("重试")).toBeTruthy();
+  });
+
+  it("BoardView 冲突弹层迁入统一 Modal：Portal/sp-page、Esc 与遮罩 mousedown 都能关闭、Esc 不再清选中", async () => {
+    const overview = overviewFixture() as unknown as OverviewDto;
+    const violationsBySegment = new Map<number, OverviewDto["violations"]>();
+    for (const v of overview.violations) {
+      if (v.segmentId == null) continue;
+      violationsBySegment.set(v.segmentId, [...(violationsBySegment.get(v.segmentId) ?? []), v]);
+    }
+    const noop = async () => {};
+    mount(
+      <MemoryRouter>
+        <BoardView
+          overview={overview}
+          lanes={buildLanes(overview)}
+          violationsBySegment={violationsBySegment}
+          pins={[]}
+          busy={false}
+          ops={{
+            genPreview: noop,
+            commitCandidate: noop,
+            applySuggestion: noop,
+            publishRevision: noop,
+            restoreRevision: noop,
+          }}
+          onPin={() => {}}
+          onUnpin={() => {}}
+          onExplain={() => {}}
+        />
+      </MemoryRouter>,
+    );
+    host!.id = "root";
+    await flush();
+    await click(host!.querySelector('.sb-tile[data-seg="211"]')!);
+    expect(host!.querySelector(".sb-inspector")!.textContent).toContain("来自第 2 周");
+    await click(button("看全部冲突"));
+
+    const dialog = docQ<HTMLElement>(".season-sheet[role='dialog']")!;
+    expect(dialog).toBeTruthy();
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-label")).toBe("全季时间冲突");
+    expect(dialog.textContent).toContain("全季时间冲突 · 3 处");
+    const layer = docQ<HTMLElement>(".season-modal-backdrop")!;
+    expect(layer).toBeTruthy();
+    expect(layer.getAttribute("role")).toBeNull();
+    expect(layer.closest("[data-whl-modal-layer]")?.classList.contains("sp-page")).toBe(true);
+    expect(dialog.parentElement).toBe(layer);
+    expect(layer.parentElement?.hasAttribute("data-whl-modal-layer")).toBe(true);
+    expect(layer.closest("#root")).toBeNull();
+    expect(host!.querySelector(".season-sheet")).toBeNull();
+    expect(document.getElementById("root")!.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(dialog);
+
+    // Esc 关闭弹层，且不误清矩阵选中态（此前全局 keydown 早退，Esc 关不掉冲突弹层）
+    await pressEscape();
+    expect(docQ(".season-modal-backdrop")).toBeNull();
+    expect(host!.querySelector(".sb-inspector")!.textContent).toContain("来自第 2 周");
+    expect(document.getElementById("root")!.hasAttribute("inert")).toBe(false);
+
+    // 遮罩 mousedown 也关闭
+    await click(button("看全部冲突"));
+    expect(docQ(".season-modal-backdrop")).toBeTruthy();
+    await backdropMouseDown(docQ(".season-modal-backdrop"));
+    expect(docQ(".season-modal-backdrop")).toBeNull();
+    expect(host!.querySelector(".sb-inspector")!.textContent).toContain("来自第 2 周");
+
+    // 没有弹层时 Esc 清选中
+    await pressEscape();
+    expect(host!.querySelector(".sb-inspector")!.textContent).toContain("点一个格子看详情");
+  });
+
+  it("ProposalSheet 迁入统一 Modal：Esc/遮罩关闭、busy 仍可关", async () => {
+    const onClose = vi.fn();
+    const preview = previewFixture() as unknown as PreviewDto;
+    const renderSheet = (busy: boolean, close: () => void) => (
+      <ProposalSheet
+        preview={preview}
+        mode="preview"
+        busy={busy}
+        onCommit={async () => {}}
+        onClose={close}
+      />
+    );
+    mount(renderSheet(false, onClose));
+    host!.id = "root";
+    await flush();
+
+    const dialog = docQ<HTMLElement>(".season-sheet[role='dialog']")!;
+    expect(dialog).toBeTruthy();
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-label")).toBe("全季排法预览");
+    expect(dialog.textContent).toContain("全季预览 · 三套排法");
+    const layer = docQ<HTMLElement>(".season-modal-backdrop")!;
+    expect(layer.closest("[data-whl-modal-layer]")?.classList.contains("sp-page")).toBe(true);
+    expect(dialog.parentElement).toBe(layer);
+    expect(layer.closest("#root")).toBeNull();
+    expect(host!.querySelector(".season-sheet")).toBeNull();
+
+    await pressEscape();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose.mock.calls[0][0]).toBe("escape");
+
+    await backdropMouseDown(layer);
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onClose.mock.calls[1][0]).toBe("backdrop");
+
+    // busy 时仍可关闭（只读预览，关闭无副作用）
+    const onCloseBusy = vi.fn();
+    mount(renderSheet(true, onCloseBusy));
+    host!.id = "root";
+    await flush();
+    const busySheet = docQ<HTMLElement>(".season-sheet[role='dialog']")!;
+    expect(busySheet.textContent).toContain("全季预览 · 三套排法");
+    await pressEscape();
+    expect(onCloseBusy).toHaveBeenCalledTimes(1);
+    expect(onCloseBusy.mock.calls[0][0]).toBe("escape");
+    await backdropMouseDown(docQ(".season-modal-backdrop")!);
+    expect(onCloseBusy).toHaveBeenCalledTimes(2);
+    expect(onCloseBusy.mock.calls[1][0]).toBe("backdrop");
   });
 });
 
