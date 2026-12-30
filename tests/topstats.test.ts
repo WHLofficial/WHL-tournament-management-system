@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { applyMigrations, createTestD1, insertPlayer } from "./d1";
 import { buildToplists } from "../worker/lib/topstats";
 
-function freshDb() {
+function freshSqlite() {
   const sqlite = new DatabaseSync(":memory:");
   applyMigrations(sqlite);
   const iso = "2026-01-01T00:00:00Z";
@@ -35,7 +35,28 @@ function freshDb() {
   ev(904, 501, 101, "pen_goal");
   ev(905, 501, 101, "pen_goal");
   ev(906, 500, 102, "goal");
-  return createTestD1(sqlite);
+  return sqlite;
+}
+
+function freshDb() {
+  return createTestD1(freshSqlite());
+}
+
+// n 个不同球员各进 1 球（都在红队，id 1000..1000+n-1）
+function freshWithGoalEvents(n: number) {
+  const sqlite = freshSqlite();
+  sqlite.exec("DELETE FROM match_event");
+  sqlite.exec("DELETE FROM player_team_history");
+  sqlite.exec("DELETE FROM player");
+  const insEvent = sqlite.prepare(
+    "INSERT INTO match_event (id, match_id, entry_id, player_id, type, minute, created_by) VALUES (?, 800, 500, ?, 'goal', 10, 1)"
+  );
+  for (let i = 0; i < n; i++) {
+    const pid = 1000 + i;
+    insertPlayer(sqlite, { id: pid, teamId: 10, name: `球员${i}` });
+    insEvent.run(5000 + i, pid);
+  }
+  return sqlite;
 }
 
 describe("射手榜：点球口径", () => {
@@ -56,5 +77,88 @@ describe("射手榜：点球口径", () => {
       ["李四", 3, 3],
       ["王五", 1, 0],
     ]);
+  });
+});
+
+describe("榜单现役队名：批量查询与旧的现役口径一致", () => {
+  it("转会/助攻/无现役窗口：队名跟开放窗口，离队显示 '-'", async () => {
+    const sqlite = freshSqlite();
+    // 张三：红队 → 蓝队（关旧窗、开新窗）
+    sqlite
+      .prepare("UPDATE player_team_history SET left_at = '2026-02-01T00:00:00Z' WHERE player_id = 100 AND left_at IS NULL")
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO player_team_history (player_id, team_id, joined_at, source) VALUES (100, 11, '2026-02-01T00:00:00Z', 'transfer')"
+      )
+      .run();
+    // 王五：已离队（无 left_at IS NULL 的开放窗口）
+    sqlite
+      .prepare("UPDATE player_team_history SET left_at = '2026-02-01T00:00:00Z' WHERE player_id = 102 AND left_at IS NULL")
+      .run();
+    const ev = sqlite.prepare(
+      "INSERT INTO match_event (id, match_id, entry_id, player_id, assist_player_id, type, minute, created_by) VALUES (?, 800, 500, ?, ?, 'goal', 20, 1)"
+    );
+    // 王五进球、张三助攻：离队进球者 "-"，助攻者按现役队（蓝队，而非事件所属红队）
+    ev.run(907, 102, 100);
+    // 张三进球、王五助攻：转会进球者按现役队蓝队，离队助攻者 "-"
+    ev.run(908, 100, 102);
+
+    const lists = await buildToplists(createTestD1(sqlite), 7);
+    const scorer = new Map(lists.scorers.map((r) => [r.playerId, r]));
+    const assist = new Map(lists.assists.map((r) => [r.playerId, r]));
+    expect(scorer.get(100)).toMatchObject({ teamName: "蓝队", count: 4 });
+    expect(scorer.get(101)).toMatchObject({ teamName: "蓝队", count: 3 });
+    expect(scorer.get(102)).toMatchObject({ teamName: "-", count: 2 });
+    expect(assist.get(100)).toMatchObject({ teamName: "蓝队", count: 1 });
+    expect(assist.get(102)).toMatchObject({ teamName: "-", count: 1 });
+  });
+
+  it("查询数不随事件数增长：60 个不同球员的进球事件查询数 ≤ 6", async () => {
+    const sqlite = freshWithGoalEvents(60);
+
+    const real = createTestD1(sqlite);
+    let prepares = 0;
+    const counting = {
+      prepare(sql: string) {
+        prepares++;
+        return real.prepare(sql);
+      },
+    } as unknown as D1Database;
+
+    const lists = await buildToplists(counting, 7);
+
+    expect(lists.scorers).toHaveLength(60);
+    expect(lists.scorers.every((r) => r.teamName === "红队")).toBe(true);
+    // 状态 1 + 事件 1 + 现役队（60 人 ≤ 90 一批）1 + 完赛 1 = 4，留 6 的上界钉住不随事件数线性增长
+    expect(prepares).toBeLessThanOrEqual(6);
+  });
+
+  it("101 个有事件球员按 90 人分批：单条 SQL bind ≤ 100，查询数 ≤ 6", async () => {
+    const sqlite = freshWithGoalEvents(101);
+
+    const real = createTestD1(sqlite);
+    let prepares = 0;
+    let maxBinds = 0;
+    const counting = {
+      prepare(sql: string) {
+        prepares++;
+        const stmt = real.prepare(sql);
+        return {
+          bind(...args: unknown[]) {
+            maxBinds = Math.max(maxBinds, args.length);
+            return stmt.bind(...args);
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const lists = await buildToplists(counting, 7);
+
+    expect(lists.scorers).toHaveLength(101);
+    expect(lists.scorers.every((r) => r.teamName === "红队")).toBe(true);
+    // 101 人 → 90 + 11 两批；状态 1 + 事件 1 + 现役队 2 + 完赛 1 = 5
+    expect(prepares).toBeLessThanOrEqual(6);
+    expect(maxBinds).toBeLessThanOrEqual(100);
   });
 });

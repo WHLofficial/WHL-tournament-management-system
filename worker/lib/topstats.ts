@@ -1,6 +1,5 @@
 // 单赛事榜单与数据统计：公开页与管理端共用（草稿守卫由调用方决定）。
 // 口径：球员榜按事件；球队进球/失球/零封按完赛比分（与积分榜一致）；趣味/趋势按完赛比分。
-import { currentTeamIdSql } from "./squad";
 import { loadSnapshot } from "./tournamentSnapshot";
 
 export interface PlayerRow {
@@ -156,13 +155,45 @@ const FINISHED_SQL = `
   WHERE s.tournament_id = ? AND m.status = 'finished'
     AND m.score_home IS NOT NULL AND m.score_away IS NOT NULL`;
 
+// 现役队批量查询每批人数：D1 单条 SQL bind 上限 100，每批 90 个 id 留余量
+const CURRENT_TEAM_CHUNK = 90;
+
+// 每个球员取首行（joined_at DESC, id DESC），与 currentTeamIdSql 的 ORDER BY ... LIMIT 1 等价
+async function fetchCurrentTeams(
+  db: D1Database,
+  playerIds: number[]
+): Promise<Map<number, { id: number; name: string }>> {
+  const current = new Map<number, { id: number; name: string }>();
+  const unique = [...new Set(playerIds)];
+  for (let i = 0; i < unique.length; i += CURRENT_TEAM_CHUNK) {
+    const chunk = unique.slice(i, i + CURRENT_TEAM_CHUNK);
+    const rows = await db
+      .prepare(
+        `SELECT h.player_id, h.team_id, t.name
+         FROM player_team_history h
+         JOIN team t ON t.id = h.team_id
+         WHERE h.left_at IS NULL AND h.player_id IN (${chunk.map(() => "?").join(",")})
+         ORDER BY h.player_id, h.joined_at DESC, h.id DESC`
+      )
+      .bind(...chunk)
+      .all<{ player_id: number; team_id: number; name: string }>();
+    for (const r of rows.results ?? []) {
+      if (!current.has(r.player_id)) current.set(r.player_id, { id: r.team_id, name: r.name });
+    }
+  }
+  return current;
+}
+
+type EventBaseRow = Omit<
+  EventRow,
+  "player_team_id" | "player_team_name" | "assist_team_id" | "assist_team_name"
+>;
+
 async function fetchEvents(db: D1Database, tid: number) {
-  return db
+  const rows = await db
     .prepare(
       `SELECT me.match_id, me.player_id, me.assist_player_id, me.type,
          p.name AS player_name, ap.name AS assist_name,
-         pt.id AS player_team_id, pt.name AS player_team_name,
-         apt.id AS assist_team_id, apt.name AS assist_team_name,
          t.id AS team_id, t.name AS team_name
        FROM match_event me
        JOIN match m ON m.id = me.match_id
@@ -171,12 +202,29 @@ async function fetchEvents(db: D1Database, tid: number) {
        JOIN team t ON t.id = e.team_id
        LEFT JOIN player p ON p.id = me.player_id
        LEFT JOIN player ap ON ap.id = me.assist_player_id
-       LEFT JOIN team pt ON pt.id = ${currentTeamIdSql("me.player_id")}
-       LEFT JOIN team apt ON apt.id = ${currentTeamIdSql("me.assist_player_id")}
        WHERE s.tournament_id = ?`
     )
     .bind(tid)
-    .all<EventRow>();
+    .all<EventBaseRow>();
+  const base = rows.results ?? [];
+  const ids: number[] = [];
+  for (const r of base) {
+    if (r.player_id !== null) ids.push(r.player_id);
+    if (r.assist_player_id !== null) ids.push(r.assist_player_id);
+  }
+  const teams = await fetchCurrentTeams(db, ids);
+  const results: EventRow[] = base.map((r) => {
+    const pt = r.player_id !== null ? teams.get(r.player_id) : undefined;
+    const apt = r.assist_player_id !== null ? teams.get(r.assist_player_id) : undefined;
+    return {
+      ...r,
+      player_team_id: pt?.id ?? null,
+      player_team_name: pt?.name ?? null,
+      assist_team_id: apt?.id ?? null,
+      assist_team_name: apt?.name ?? null,
+    };
+  });
+  return { results };
 }
 
 async function fetchFinished(db: D1Database, tid: number) {
