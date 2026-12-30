@@ -735,7 +735,9 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     );
     await mountPage();
     await click(pageButton("开局 1–10"));
-    await click(host!.querySelector('[data-seg="201"]')!);
+    const triggerTile = host!.querySelector<HTMLElement>('[data-seg="201"]')!;
+    triggerTile.focus();
+    await click(triggerTile);
 
     const drawer = document.querySelector<HTMLElement>(".seg-drawer")!;
     expect(drawer).toBeTruthy();
@@ -744,6 +746,7 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
       (r) => r.dataset.matchId === "9001",
     )!;
     const pinBtn = [...row.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "钉住")!;
+    pinBtn.focus();
     await click(pinBtn);
 
     const sheet = document.querySelector<HTMLElement>(".pin-sheet")!;
@@ -762,7 +765,7 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     expect(drawerLayer.hasAttribute("inert")).toBe(true);
     expect(pinLayer.hasAttribute("inert")).toBe(false);
 
-    // Esc 只关钉子层，抽屉保持打开
+    // Esc 只关钉子层，抽屉保持打开，焦点回到抽屉里的「钉住」触发按钮
     await pressEscape();
     expect(document.querySelector(".pin-sheet")).toBeNull();
     const stillOpen = document.querySelector<HTMLElement>(".seg-drawer");
@@ -770,11 +773,13 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     expect(stillOpen!.getAttribute("role")).toBe("dialog");
     expect(drawerLayer.hasAttribute("inert")).toBe(false);
     expect(document.getElementById("root")!.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(pinBtn);
 
-    // 再按 Esc 关闭抽屉
+    // 再按 Esc 关闭抽屉，焦点归还打开抽屉的段块触发按钮
     await pressEscape();
     expect(document.querySelector(".seg-drawer")).toBeNull();
     expect(document.querySelectorAll("[data-whl-modal-layer]")).toHaveLength(0);
     expect(document.getElementById("root")!.hasAttribute("inert")).toBe(false);
+    expect(document.activeElement).toBe(triggerTile);
   });
 });

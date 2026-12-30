@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, Route, Routes, useLocation, useSearchParams } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router";
 import { FeedbackProvider } from "../src/components/FeedbackProvider";
 import { SeasonScheduleEntry, SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
 import { boardMinWidth, BOARD_COL, BOARD_LANE_COL, BoardView, ProposalSheet } from "../src/pages/season/BoardView";
@@ -328,6 +328,7 @@ function docQ<T extends Element = HTMLElement>(sel: string): T | null {
 function mount(node: ReactNode) {
   unmountCurrent();
   host = document.createElement("div");
+  host.id = "root";
   document.body.appendChild(host);
   root = createRoot(host);
   act(() => {
@@ -411,6 +412,99 @@ function mountPage(initial = "/admin/seasons/1/schedule") {
       </Routes>
     </MemoryRouter>,
   );
+}
+
+// 跨赛季切换探针：只在本组回归用例使用，避免给其他用例增加额外按钮。
+function SeasonNav() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button
+        id="nav-season-2"
+        type="button"
+        onClick={() => navigate("/admin/seasons/2/schedule?segment=401")}
+      >
+        去 S10
+      </button>
+      <button
+        id="nav-season-1"
+        type="button"
+        onClick={() => navigate("/admin/seasons/1/schedule?segment=201")}
+      >
+        回 S9
+      </button>
+    </>
+  );
+}
+
+function mountSwitchable(initial: string) {
+  lastSearch = "";
+  lastPath = "";
+  mount(
+    <MemoryRouter initialEntries={[initial]}>
+      <Routes>
+        <Route
+          path="/admin/seasons/:seasonId/schedule"
+          element={
+            <>
+              <SeasonSchedulePage />
+              <SearchProbe />
+              <SeasonNav />
+            </>
+          }
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+function overviewFixtureSeason2() {
+  return {
+    season: { id: 2, name: "S10", weeks: 31 },
+    counts: { segments: 2, matches: 2, scheduled: 0, unscheduled: 2, unmatched: 0, unplayable: 0 },
+    segments: [
+      {
+        id: 401,
+        tournamentId: 15,
+        tournamentName: "S10 | 顶级联赛",
+        competition: "top",
+        stream: "league",
+        round: 1,
+        leg: null,
+        week: 1,
+        dayStart: 6,
+        dayEnd: 7,
+        lockedAt: null,
+        hasOverride: false,
+        matchCount: 1,
+        scheduledCount: 0,
+        playableCount: 1,
+      },
+      {
+        id: 402,
+        tournamentId: 15,
+        tournamentName: "S10 | 顶级联赛",
+        competition: "top",
+        stream: "league",
+        round: 2,
+        leg: null,
+        week: 13,
+        dayStart: 6,
+        dayEnd: 7,
+        lockedAt: null,
+        hasOverride: false,
+        matchCount: 1,
+        scheduledCount: 0,
+        playableCount: 1,
+      },
+    ],
+    placements: [],
+    unmatchedMatchIds: [],
+    savedSegmentIds: [],
+    violations: [],
+    revisions: [],
+    rules: [],
+  };
 }
 
 beforeEach(() => {
@@ -711,7 +805,6 @@ describe("赛季排期页 · 重做工作台", () => {
       throw new Error(`意外的 api 调用：${path}`);
     });
     mountPage();
-    host!.id = "root";
     await flush();
     await flush();
 
@@ -968,7 +1061,7 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(call?.method).toBe("DELETE");
   });
 
-  it("宽屏 seg-drawer 保持页内 aside：不进 Portal、不带 role=dialog", async () => {
+  it("宽屏 seg-drawer 保持页内 aside：不进 Portal、不带 role=dialog；关闭按钮点击可关闭", async () => {
     mountPage();
     await flush();
     await flush();
@@ -981,6 +1074,43 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(d.getAttribute("aria-label")).toBe("排期段详情");
     expect(d.parentElement?.classList.contains("workspace")).toBe(true);
     expect(docQ(".modal")).toBeNull();
+    expect(lastSearch).toContain("segment=201");
+
+    const closeBtn = d.querySelector<HTMLButtonElement>('button[aria-label="关闭排期段详情"]');
+    expect(closeBtn).toBeTruthy();
+    await click(closeBtn!);
+    expect(drawer()).toBeNull();
+    expect(host!.querySelector(".seg-drawer")).toBeNull();
+    expect(lastSearch).not.toContain("segment=201");
+  });
+
+  it("切换赛季后 ?segment 按新赛季重新同步，不沿用上一赛季的选中/消费状态", async () => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      if (path === "/api/admin/seasons/1/schedule") return overviewFixture();
+      if (path === "/api/admin/seasons/2/schedule") return overviewFixtureSeason2();
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+    mountSwitchable("/admin/seasons/1/schedule?segment=201");
+    await flush();
+    await flush();
+    expect(drawer()!.querySelector("h2")?.textContent).toBe("S9 | 顶级联赛 · 联赛第 1 轮");
+    expect(tile(201)?.getAttribute("aria-pressed")).toBe("true");
+
+    await click(document.getElementById("nav-season-2")!);
+    await flush();
+    await flush();
+    expect(text()).toContain("S10");
+    expect(lastSearch).toContain("segment=401");
+    expect(drawer()!.querySelector("h2")?.textContent).toBe("S10 | 顶级联赛 · 联赛第 1 轮");
+    expect(tile(401)?.getAttribute("aria-pressed")).toBe("true");
+
+    await click(document.getElementById("nav-season-1")!);
+    await flush();
+    await flush();
+    expect(lastSearch).toContain("segment=201");
+    expect(drawer()!.querySelector("h2")?.textContent).toBe("S9 | 顶级联赛 · 联赛第 1 轮");
+    expect(tile(201)?.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("窄屏 seg-drawer 迁入统一 Modal：Portal/sp-page、role=dialog、Esc 与遮罩关闭并归还焦点", async () => {
@@ -1274,7 +1404,6 @@ describe("赛季排期页 · 重做工作台", () => {
         />
       </MemoryRouter>,
     );
-    host!.id = "root";
     await flush();
     await click(host!.querySelector('.sb-tile[data-seg="211"]')!);
     expect(host!.querySelector(".sb-inspector")!.textContent).toContain("来自第 2 周");
@@ -1327,7 +1456,6 @@ describe("赛季排期页 · 重做工作台", () => {
       />
     );
     mount(renderSheet(false, onClose));
-    host!.id = "root";
     await flush();
 
     const dialog = docQ<HTMLElement>(".season-sheet[role='dialog']")!;
@@ -1352,7 +1480,6 @@ describe("赛季排期页 · 重做工作台", () => {
     // busy 时仍可关闭（只读预览，关闭无副作用）
     const onCloseBusy = vi.fn();
     mount(renderSheet(true, onCloseBusy));
-    host!.id = "root";
     await flush();
     const busySheet = docQ<HTMLElement>(".season-sheet[role='dialog']")!;
     expect(busySheet.textContent).toContain("全季预览 · 三套排法");

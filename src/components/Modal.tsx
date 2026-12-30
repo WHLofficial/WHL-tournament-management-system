@@ -58,6 +58,7 @@ let inertSnapshots: Map<HTMLElement, boolean> | null = null;
 // 滚动锁：按需锁滚动的弹层计数。
 let scrollLockCount = 0;
 let savedBodyOverflow: string | null = null;
+let savedBodyPaddingRight: string | null = null;
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -69,6 +70,9 @@ const FOCUSABLE_SELECTOR = [
   "iframe",
   "object",
   "embed",
+  "summary",
+  "audio[controls]",
+  "video[controls]",
   '[tabindex]:not([tabindex="-1"])',
   '[contenteditable="true"]',
 ].join(", ");
@@ -110,7 +114,16 @@ function syncInert() {
 function lockBodyScroll() {
   if (scrollLockCount === 0) {
     savedBodyOverflow = document.body.style.overflow;
+    savedBodyPaddingRight = document.body.style.paddingRight;
     document.body.style.overflow = "hidden";
+    // 滚动条消失会造成页面横向位移：仅在真实布局有可用宽度且确有滚动条 gap 时补偿，
+    // 并保留 body 原有 paddingRight；jsdom 默认 clientWidth=0 时保持原样。
+    const clientWidth = document.documentElement.clientWidth;
+    const gap = window.innerWidth - clientWidth;
+    if (clientWidth > 0 && window.innerWidth > 0 && gap > 0) {
+      const current = parseFloat(savedBodyPaddingRight) || 0;
+      document.body.style.paddingRight = `${current + gap}px`;
+    }
   }
   scrollLockCount++;
 }
@@ -121,12 +134,15 @@ function unlockBodyScroll() {
   if (scrollLockCount === 0) {
     document.body.style.overflow = savedBodyOverflow ?? "";
     savedBodyOverflow = null;
+    document.body.style.paddingRight = savedBodyPaddingRight ?? "";
+    savedBodyPaddingRight = null;
   }
 }
 
 function onDocumentKeyDown(e: KeyboardEvent) {
   if (e.key !== "Escape") return;
-  if (e.isComposing) return; // 输入法组合中的 Esc 只用于取消候选，不关闭弹层
+  if (e.isComposing || e.keyCode === 229) return; // 输入法组合中的 Esc（含 Safari keyCode 229）只用于取消候选，不关闭弹层
+  if (e.repeat) return; // 长按 Esc 产生的重复事件不连续关闭多层
   if (e.defaultPrevented) return;
   const top = modalStack[modalStack.length - 1];
   if (!top) return;
@@ -136,14 +152,35 @@ function onDocumentKeyDown(e: KeyboardEvent) {
   if (props.closeOnEsc && props.onRequestClose) props.onRequestClose("escape");
 }
 
+function isHiddenOrNotVisible(el: HTMLElement): boolean {
+  if (el.closest("[hidden]")) return true;
+  if (el.closest('[aria-hidden="true"]')) return true;
+  for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
+    const style = window.getComputedStyle(cur);
+    if (style.display === "none" || style.visibility === "hidden") return true;
+  }
+  return false;
+}
+
 function isFocusable(el: HTMLElement): boolean {
-  if (el.hasAttribute("hidden")) return false;
-  if (el.getAttribute("aria-hidden") === "true") return false;
-  if (el.closest('[aria-hidden="true"]')) return false;
+  if (isHiddenOrNotVisible(el)) return false;
   if (el instanceof HTMLInputElement && el.type === "hidden") return false;
-  if (el.tabIndex < 0) return false;
-  const style = window.getComputedStyle(el);
-  if (style.display === "none" || style.visibility === "hidden") return false;
+  if (el.tabIndex < 0) {
+    // 真实浏览器里带 controls 的 audio/video 可 Tab 聚焦（默认 tabIndex 为 0）；jsdom 未实现，
+    // 仍报 -1。仅当没有显式 tabindex 时才按原生媒体控件放行，显式负值仍排除。
+    const nativeMediaWithControls =
+      (el instanceof HTMLAudioElement || el instanceof HTMLVideoElement) && el.hasAttribute("controls");
+    if (!nativeMediaWithControls || el.hasAttribute("tabindex")) return false;
+  }
+  return true;
+}
+
+// initialFocusRef 目标只需可程序聚焦（允许 tabIndex=-1，如标题），但必须仍连接、启用且可见。
+function isUsableFocusTarget(el: HTMLElement | null | undefined): el is HTMLElement {
+  if (!el || !el.isConnected) return false;
+  if (typeof el.focus !== "function") return false;
+  if ((el as HTMLButtonElement).disabled) return false;
+  if (isHiddenOrNotVisible(el)) return false;
   return true;
 }
 
@@ -219,9 +256,9 @@ export function Modal(props: ModalProps) {
     syncInert();
     if (lockScroll) lockBodyScroll();
 
-    // 初始焦点：initialFocusRef → initialFocus="first" 首个可用 → 面板本身
+    // 初始焦点：可用的 initialFocusRef → initialFocus="first" 首个可用 → 面板本身
     const refTarget = initialFocusRef?.current;
-    if (refTarget && typeof refTarget.focus === "function") {
+    if (isUsableFocusTarget(refTarget)) {
       refTarget.focus({ preventScroll: true });
     } else if (initialFocus === "first") {
       const first = focusablesIn(dialog)[0];

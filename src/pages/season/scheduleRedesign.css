@@ -33,7 +33,6 @@
 .sp-page button {cursor:pointer}
 .sp-page svg {display:block}
 
-.sp-page .sr-only {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .sp-page .hidden {display:none !important}
 
 /* ---------- page frame ---------- */
@@ -228,7 +227,6 @@
   position:sticky;top:16px;max-height:calc(100vh - 32px);overflow:hidden;display:flex;flex-direction:column;
   background:var(--paper);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);
 }
-.sp-page .workspace.drawer-closed .seg-drawer {display:none}
 .sp-page .drawer-body {overflow-y:auto;flex:1;min-height:0}
 .sp-page .drawer-head {padding:15px 18px 13px;border-bottom:1px solid var(--border-soft);position:relative}
 .sp-page .drawer-topline {display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;letter-spacing:.06em;color:var(--muted);font-weight:500;margin-bottom:4px}
@@ -316,7 +314,6 @@
 
 /* ---------- modal ---------- */
 .sp-page .modal[hidden] {display:none}
-.sp-page .modal.confirm {z-index:200}
 .sp-page .modal {position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;padding:20px}
 .sp-page .modal-backdrop {position:absolute;inset:0;background:rgba(8,20,14,.48)}
 .sp-page .modal-dialog {
@@ -384,8 +381,6 @@
 .sp-page .rev-title {display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;flex-wrap:wrap}
 .sp-page .rev-meta {font-size:12px;color:var(--muted);margin-top:2px;line-height:1.5}
 .sp-page .rev .tag {font-size:12px}
-.sp-page .confirm-text {font-size:13px;line-height:1.65;margin:0 0 12px;color:var(--ink)}
-.sp-page .confirm-text b {font-weight:600}
 .sp-page .form-label {display:block;font-size:12px;color:var(--muted);margin:0 0 5px}
 .sp-page .form-err {font-size:12px;color:var(--danger);margin:5px 0 0;min-height:16px}
 
@@ -405,9 +400,7 @@
     z-index:60;border-radius:14px 0 0 14px;border-right:0;overflow:hidden;
   }
 .sp-page .seg-drawer.modal-open {display:flex}
-.sp-page .workspace.drawer-closed .seg-drawer {display:none}
 .sp-page .drawer-body {overflow-y:auto;flex:1;min-height:0}
-.sp-page .workspace:not(.drawer-closed) .seg-drawer {display:flex}
 .sp-page .drawer-backdrop {
     display:block;position:fixed;inset:0;z-index:55;background:rgba(8,20,14,.42);
     opacity:0;pointer-events:none;transition:opacity .16s;

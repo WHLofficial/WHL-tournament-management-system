@@ -365,6 +365,10 @@ export function SeasonSchedulePage() {
     if (msg) toast(msg, { duration: 4200 });
   }, [msg]);
 
+  // 记录上一次已消费的 segment 参数：关闭抽屉会同时清空选中和参数，而路由更新走 transition，
+  // 在参数尚未移除的中间渲染里若按旧参数重新选中，会把刚关上的抽屉又打开。
+  const lastSegmentParam = useRef<string | null>(null);
+
   useEffect(() => {
     setSelectedId(null);
     setSelectedInitialized(false);
@@ -386,13 +390,12 @@ export function SeasonSchedulePage() {
     setSegProposal(null);
     setPinTarget(null);
     setExplainTarget(null);
+    // 换赛季后旧 URL 的 ?segment 消费记录不再适用，必须复位，否则同参新赛季会被当旧值跳过。
+    lastSegmentParam.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seasonId]);
 
   // 浏览器前进/后退或外部链接改了 ?segment= 时，同步抽屉选中。
-  // 记录上一次已消费的 segment 参数：关闭抽屉会同时清空选中和参数，而路由更新走 transition，
-  // 在参数尚未移除的中间渲染里若按旧参数重新选中，会把刚关上的抽屉又打开。
-  const lastSegmentParam = useRef<string | null>(null);
   useEffect(() => {
     if (!overview || !selectedInitialized) return;
     const raw = searchParams.get("segment");
