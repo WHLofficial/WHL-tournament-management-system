@@ -167,6 +167,8 @@ afterEach(() => {
   root = null;
   host?.remove();
   host = null;
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  document.body.style.overflow = "";
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -1010,24 +1012,32 @@ describe("管理端伤停页", () => {
 
     click(buttonByText("按当前赛历重算"));
     await flush();
-    expect($(".injury-modal").textContent).toContain(
+    // 重算确认框已迁入统一 Modal（Portal 到 body），用 document 查询
+    const modal = document.querySelector<HTMLElement>(".injury-modal")!;
+    expect(modal).not.toBeNull();
+    expect(modal.textContent).toContain(
       "只替换未开打/进行中的自动场次；自动伤愈可能被撤销或写入，不改伤停天数。",
     );
-    expect($(".injury-modal").textContent).toContain("新增 2 场，移除 1 场");
-    expect($(".injury-modal").textContent).toContain("已开打的场次会保留，不参与增删。");
-    expect($(".injury-modal").textContent).toContain("1 场已开打/已完赛，未按计划写入。");
-    const row = $(".injury-diff-row");
+    expect(modal.textContent).toContain("新增 2 场，移除 1 场");
+    expect(modal.textContent).toContain("已开打的场次会保留，不参与增删。");
+    expect(modal.textContent).toContain("1 场已开打/已完赛，未按计划写入。");
+    const row = modal.querySelector<HTMLElement>(".injury-diff-row")!;
     expect(row.children[0].tagName).toBe("SPAN");
     expect(row.children[1].textContent).toBe("新增");
     const dry = calls.find((call) => /\/injuries\/1\/recalc$/.test(call.url));
     expect(dry?.body).toEqual({ dryRun: true });
 
-    click(buttonByText("确认重算"));
+    const confirmBtn = [...modal.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => (b.textContent ?? "").trim() === "确认重算",
+    )!;
+    click(confirmBtn);
     await flush();
     const posts = calls.filter((call) => call.method === "POST" && /\/injuries\/1\/recalc$/.test(call.url));
     expect(posts).toHaveLength(2);
     expect(posts[1].body).toEqual({});
-    expect($(".injury-modal").textContent).toContain("新增 1 场，移除 1 场");
+    expect(document.querySelector<HTMLElement>(".injury-modal")!.textContent).toContain(
+      "新增 1 场，移除 1 场",
+    );
     expect($(".injury-toast").textContent).toBe("已按当前赛历重算：新增 1 场，移除 1 场");
   });
 
@@ -1296,7 +1306,9 @@ describe("管理端伤停页", () => {
 
     click(buttonByText("立即重算"));
     await flush();
-    expect($(".injury-modal").textContent).toContain("1 场进行中还没有缺阵记录，重算会补行并冻结。");
+    const modal = document.querySelector<HTMLElement>(".injury-modal")!;
+    expect(modal).not.toBeNull();
+    expect(modal.textContent).toContain("1 场进行中还没有缺阵记录，重算会补行并冻结。");
     const dry = calls.find((call) => /\/injuries\/1\/recalc$/.test(call.url));
     expect(dry?.body).toEqual({ dryRun: true });
   });

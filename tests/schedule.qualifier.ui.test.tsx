@@ -90,8 +90,8 @@ function setInput(el: HTMLInputElement, value: string) {
   });
 }
 
-function selectByLabel(label: string, value: string) {
-  const el = host?.querySelector(`select[aria-label="${label}"]`) as HTMLSelectElement | null;
+function selectByLabel(label: string, value: string, scope: ParentNode | null = host) {
+  const el = scope?.querySelector(`select[aria-label="${label}"]`) as HTMLSelectElement | null;
   if (!el) throw new Error(`找不到下拉「${label}」`);
   act(() => {
     el.value = value;
@@ -347,6 +347,8 @@ beforeEach(() => {
 
 afterEach(() => {
   unmountCurrent();
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  document.body.style.overflow = "";
   vi.unstubAllGlobals();
 });
 
@@ -550,21 +552,31 @@ describe("资格赛落位与清空", () => {
     await renderTab({ stages: [qualifierStage()], matches: [] });
     await click(button("落位"));
 
-    expect(text()).toContain("资格赛落位");
-    const save = button("保存落位");
+    // 落位弹层已迁入统一 Modal（Portal 到 body），用 document 查询
+    const dialog = document.querySelector<HTMLElement>(".qualifier-dialog")!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain("资格赛落位");
+    const dialogButton = (label: string) => {
+      const found = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => (b.textContent ?? "").trim() === label,
+      );
+      if (!found) throw new Error(`弹层里找不到按钮「${label}」`);
+      return found;
+    };
+    const save = dialogButton("保存落位");
     expect(save.disabled).toBe(true);
 
-    selectByLabel("第 1 棵树第 1 场主队", "11");
-    selectByLabel("第 1 棵树第 1 场客队", "12");
-    selectByLabel("第 1 棵树第 2 场主队", "13");
-    selectByLabel("第 1 棵树第 2 场客队", "bye");
-    selectByLabel("第 2 棵树第 1 场主队", "14");
-    selectByLabel("第 2 棵树第 1 场客队", "15");
-    selectByLabel("第 2 棵树第 2 场主队", "16");
-    selectByLabel("第 2 棵树第 2 场客队", "bye");
+    selectByLabel("第 1 棵树第 1 场主队", "11", dialog);
+    selectByLabel("第 1 棵树第 1 场客队", "12", dialog);
+    selectByLabel("第 1 棵树第 2 场主队", "13", dialog);
+    selectByLabel("第 1 棵树第 2 场客队", "bye", dialog);
+    selectByLabel("第 2 棵树第 1 场主队", "14", dialog);
+    selectByLabel("第 2 棵树第 1 场客队", "15", dialog);
+    selectByLabel("第 2 棵树第 2 场主队", "16", dialog);
+    selectByLabel("第 2 棵树第 2 场客队", "bye", dialog);
 
-    expect(button("保存落位").disabled).toBe(false);
-    await click(button("保存落位"));
+    expect(dialogButton("保存落位").disabled).toBe(false);
+    await click(dialogButton("保存落位"));
 
     expect(calls("PUT", "/qualifier")[0]).toMatchObject({
       path: "/api/admin/tournaments/1/stages/10/qualifier",

@@ -1,4 +1,5 @@
-import { useEffect, useId } from "react";
+import { useId } from "react";
+import { Modal } from "../Modal";
 import { COPY } from "./injuryCopy";
 
 export interface RecalcBacklog {
@@ -34,27 +35,18 @@ export function InjuryRecalcDialog({
 }: InjuryRecalcDialogProps) {
   const titleId = useId();
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [busy, onCancel]);
-
   return (
-    <div
-      className="injury-modal-wrap"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onCancel();
+    <Modal
+      labelledBy={titleId}
+      layerClassName="injury-modal-wrap"
+      layerIsBackdrop
+      dialogClassName="injury-modal"
+      closeOnEsc
+      closeOnBackdrop
+      onRequestClose={() => {
+        if (!busy) onCancel();
       }}
     >
-      <div
-        className="injury-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-      >
         <h3 id={titleId}>{COPY.recalc.title}</h3>
         <p className="injury-modal-note">{COPY.recalc.note}</p>
         <p className="injury-diff-summary">{COPY.recalc.diff(added.length, removed.length)}</p>
@@ -106,7 +98,6 @@ export function InjuryRecalcDialog({
             </>
           )}
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
