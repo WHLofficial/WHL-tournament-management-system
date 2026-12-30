@@ -29,7 +29,14 @@ import {
 } from "../lib/lineupProxy";
 import { loadPlayerMeta, trimPlayerMetaForPool } from "../lib/playerMeta";
 import { mediaUrl } from "../lib/media";
-import { getTiebreakers, readStandings, readStageRankTrends, readTournamentForm, type StandRow } from "../lib/standings";
+import {
+  getTiebreakers,
+  readStandings,
+  readStageTrendWithLineage,
+  readTournamentForm,
+  type StageTrendLineage,
+  type StandRow,
+} from "../lib/standings";
 import { ordinal, positionGroupOf } from "../../shared/roster";
 import { BUILDUPS, FORMS, decodeFut25, decodeFut26 } from "../../shared/tactics";
 import type {
@@ -776,19 +783,21 @@ async function buildMeSeason(
   // 积分榜优先（只覆盖 group/round_robin）；淘汰赛或榜上无本队行 → 本队完赛聚合。
   // 只读目标阶段：同分规则/近况/榜行都按 stageId 收窄，不再全赛事逐阶段扇出。
   let standings: StandRow[] = [];
+  let trendLineage: StageTrendLineage | null = null;
   if (stageId != null && (stageKind === "group" || stageKind === "round_robin")) {
     const [chain, formMap] = await Promise.all([
       getTiebreakers(env.DB, entry.tournament_id),
       readTournamentForm(env.DB, entry.tournament_id),
     ]);
-    const [rows, trendByEntry] = await Promise.all([
+    const [rows, lineage] = await Promise.all([
       readStandings(env.DB, stageId, chain),
-      readStageRankTrends(env.DB, entry.tournament_id, stageId),
+      readStageTrendWithLineage(env.DB, entry.tournament_id, stageId),
     ]);
+    trendLineage = lineage;
     standings = rows;
     for (const row of standings) {
       row.form = formMap.get(row.entryId) ?? [];
-      row.rankTrend = trendByEntry.get(row.entryId) ?? [];
+      row.rankTrend = lineage.pointsByEntry.get(row.entryId) ?? [];
     }
   }
   const standingRow = standings.find((row) => row.entryId === entry.entry_id);
@@ -804,6 +813,16 @@ async function buildMeSeason(
     };
   }
 
+  // 纵轴域：小组按本组行数（null 组也按 null===null 统计，不采用 helper 的阶段级行数）；
+  // 循环赛用 carry 链根域（无链时阶段行数）。计算不到（≤0）省略。
+  let rankDomainMax: number | undefined;
+  if (standingRow) {
+    const domain =
+      stageKind === "group"
+        ? standings.filter((r) => r.groupId === standingRow.groupId).length
+        : (trendLineage?.rankDomainMax ?? standings.length);
+    if (domain > 0) rankDomainMax = domain;
+  }
   const summary: NonNullable<CoachMeSeasonResp["season"]>["summary"] = standingRow
     ? {
         played: standingRow.played,
@@ -819,6 +838,8 @@ async function buildMeSeason(
         stageName,
         form: standingRow.form ?? [],
         rankTrend: standingRow.rankTrend ?? [],
+        ...(rankDomainMax != null ? { rankDomainMax } : {}),
+        rankTrendOverall: stageKind === "group" ? false : (trendLineage?.rankTrendOverall ?? false),
       }
     : (() => {
         const won = finished.filter((m) => m.result === "W").length;

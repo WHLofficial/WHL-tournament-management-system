@@ -1,5 +1,7 @@
 // 排名走势数据纯函数（不入库、不含 React）：
 // 把积分榜行的 rankTrend 点列整理成图表可直接消费的轮次、球队与系列点。
+// 规范轮次键为 displayRound ?? round：跨阶段合成的点按总轮次 displayRound 连续，
+// 缺失 displayRound 的阶段内点回退到阶段内 round；图表查找/去重/排序都用该键。
 import type { StandingTrendPointDTO } from "../../shared/types";
 
 export type TrendTeamInput = {
@@ -9,9 +11,11 @@ export type TrendTeamInput = {
   rankTrend?: StandingTrendPointDTO[];
 };
 
+/** round 为规范轮次键（displayRound ?? round），label 为「第 N 轮」。 */
 export type TrendRound = { round: number; label: string };
 
 export type TrendSeriesPoint = {
+  /** 规范轮次键 displayRound ?? round。 */
   round: number;
   displayRound: number | null;
   label: string;
@@ -23,7 +27,11 @@ export type TrendSeriesPoint = {
 
 export type TrendTeam = TrendTeamInput & { points: TrendSeriesPoint[] };
 
-/** 校验并规范化单个趋势点；任一点字段非法即丢弃（不静默改成默认值）。 */
+/**
+ * 校验并规范化单个趋势点；任一点字段非法即整点丢弃（不静默改成默认值）。
+ * 阶段内 round 与 displayRound（非 null 时）均需为正整数；非法 displayRound
+ * 直接拒绝该点，不回退到阶段内 round（避免生成「第 0 轮」等非法轮次键）。
+ */
 function normalizePoint(raw: unknown): TrendSeriesPoint | null {
   if (typeof raw !== "object" || raw === null) return null;
   const p = raw as Record<string, unknown>;
@@ -38,7 +46,12 @@ function normalizePoint(raw: unknown): TrendSeriesPoint | null {
   if (typeof played !== "number" || !Number.isInteger(played) || played < 0) return null;
   if (typeof pts !== "number" || !Number.isFinite(pts)) return null;
   if (typeof goalDiff !== "number" || !Number.isFinite(goalDiff)) return null;
-  if (displayRound !== null && (typeof displayRound !== "number" || !Number.isInteger(displayRound))) {
+  if (
+    displayRound !== null &&
+    (typeof displayRound !== "number" ||
+      !Number.isInteger(displayRound) ||
+      displayRound <= 0)
+  ) {
     return null;
   }
   return {
@@ -65,9 +78,17 @@ export function buildRankTrendModel(rows: TrendTeamInput[]): {
     for (const raw of row.rankTrend ?? []) {
       const point = normalizePoint(raw);
       if (!point) continue;
-      // 同一队重复 round 保留首个（先到先得），并统一按 round 升序输出。
-      if (!byRound.has(point.round)) byRound.set(point.round, point);
-      if (!roundLabels.has(point.round)) roundLabels.set(point.round, point.label);
+      // 规范轮次键：跨阶段合成用 displayRound 连续，缺失时回退阶段内 round。
+      const key = point.displayRound ?? point.round;
+      const normalized: TrendSeriesPoint = {
+        ...point,
+        round: key,
+        displayRound: point.displayRound,
+        label: `第 ${key} 轮`,
+      };
+      // 同一队重复规范轮次键保留首个（先到先得），并统一按键升序输出。
+      if (!byRound.has(key)) byRound.set(key, normalized);
+      if (!roundLabels.has(key)) roundLabels.set(key, normalized.label);
     }
     const points = [...byRound.values()].sort((a, b) => a.round - b.round);
     teams.push({

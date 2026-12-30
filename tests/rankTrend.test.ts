@@ -1,7 +1,7 @@
 // 排名走势数据纯函数（src/lib/rankTrend.ts）。
 // 这层只负责把接口给的 rankTrend 点列整理成图表可直接消费的轮次/球队/系列：
-// ① 过滤非法点、按 round 去重（保留首个）、按 round 升序；
-// ② 合并全队轮次并生成「第 displayRound ?? round 轮」标签；
+// ① 过滤非法点、按规范轮次键 displayRound ?? round 去重（保留首个）、按键升序；
+// ② 合并全队轮次并生成「第 key 轮」标签；
 // ③ 提供默认队、名次范围、连续整数刻度与确定性调色板。
 import { describe, expect, it } from "vitest";
 import {
@@ -47,8 +47,8 @@ describe("rankTrend 纯函数", () => {
     const model = buildRankTrendModel(rows);
 
     expect(model.rounds).toEqual([
-      { round: 1, label: "第 16 轮" },
       { round: 3, label: "第 3 轮" },
+      { round: 16, label: "第 16 轮" },
     ]);
     expect(model.roundCount).toBe(2);
     expect(model.teams.map((t) => t.teamId)).toEqual([1, 2, 3]);
@@ -56,15 +56,6 @@ describe("rankTrend 纯函数", () => {
     expect(model.teams[2].teamLogoUrl ?? null).toBeNull();
 
     expect(model.teams[0].points).toEqual([
-      {
-        round: 1,
-        displayRound: 16,
-        label: "第 16 轮",
-        rank: 2,
-        played: 1,
-        pts: 0,
-        goalDiff: -1,
-      },
       {
         round: 3,
         displayRound: null,
@@ -74,10 +65,19 @@ describe("rankTrend 纯函数", () => {
         pts: 7,
         goalDiff: 4,
       },
+      {
+        round: 16,
+        displayRound: 16,
+        label: "第 16 轮",
+        rank: 2,
+        played: 1,
+        pts: 0,
+        goalDiff: -1,
+      },
     ]);
     expect(model.teams[1].points).toEqual([
       {
-        round: 1,
+        round: 16,
         displayRound: 16,
         label: "第 16 轮",
         rank: 1,
@@ -93,32 +93,64 @@ describe("rankTrend 纯函数", () => {
     expect(rankTickValues(2)).toEqual([1, 2]);
   });
 
-  it("buildRankTrendModel：重复 round 保留首个，且每队按 round 升序", () => {
+  it("buildRankTrendModel：displayRound 非正整数时整点丢弃（不回退阶段内 round）", () => {
+    const model = buildRankTrendModel([
+      {
+        teamId: 12,
+        teamName: "非法总轮次队",
+        rankTrend: [
+          // 非 null 的 displayRound 必须是正整数：0 / 负数 / 小数都拒绝整点，
+          // 不能静默回退成阶段内 round（否则会生成「第 0 轮」等非法键）。
+          { round: 1, displayRound: 0, rank: 1, played: 1, pts: 3, goalDiff: 1 },
+          { round: 2, displayRound: -3, rank: 1, played: 2, pts: 6, goalDiff: 2 },
+          { round: 3, displayRound: 1.5, rank: 1, played: 3, pts: 9, goalDiff: 3 },
+        ],
+      },
+    ]);
+
+    expect(model.rounds).toEqual([]);
+    expect(model.roundCount).toBe(0);
+    expect(model.teams[0].points).toEqual([]);
+  });
+
+  it("buildRankTrendModel：同队重复规范轮次键保留首个，混合 displayRound 轮次按数值升序", () => {
     const model = buildRankTrendModel([
       {
         teamId: 9,
-        teamName: "重复队",
+        teamName: "跨阶段队",
         rankTrend: [
-          { round: 2, displayRound: 21, rank: 1, played: 2, pts: 6, goalDiff: 3 },
-          { round: 1, displayRound: 20, rank: 3, played: 1, pts: 0, goalDiff: -1 },
-          // 同 round 2 的第二条应被忽略（保留首个：rank 1 / displayRound 21）
-          { round: 2, displayRound: 22, rank: 4, played: 9, pts: 99, goalDiff: -9 },
+          // 混合：displayRound 17 与无 displayRound 的 round 2；乱序输入
+          { round: 1, displayRound: 17, rank: 2, played: 4, pts: 8, goalDiff: 2 },
+          { round: 2, displayRound: null, rank: 1, played: 2, pts: 6, goalDiff: 3 },
+          // 同规范轮次键 17 的第二条应被忽略（保留首个：rank 2 / pts 8）
+          { round: 3, displayRound: 17, rank: 4, played: 9, pts: 99, goalDiff: -9 },
         ],
       },
     ]);
 
     expect(model.rounds).toEqual([
-      { round: 1, label: "第 20 轮" },
-      { round: 2, label: "第 21 轮" },
+      { round: 2, label: "第 2 轮" },
+      { round: 17, label: "第 17 轮" },
     ]);
-    expect(model.teams[0].points.map((p) => p.round)).toEqual([1, 2]);
-    expect(model.teams[0].points[1]).toMatchObject({
+    expect(model.roundCount).toBe(2);
+    expect(model.teams[0].points.map((p) => p.round)).toEqual([2, 17]);
+    expect(model.teams[0].points.map((p) => p.label)).toEqual(["第 2 轮", "第 17 轮"]);
+    expect(model.teams[0].points[0]).toMatchObject({
       round: 2,
-      displayRound: 21,
+      displayRound: null,
       rank: 1,
       played: 2,
       pts: 6,
       goalDiff: 3,
+    });
+    expect(model.teams[0].points[1]).toMatchObject({
+      round: 17,
+      displayRound: 17,
+      label: "第 17 轮",
+      rank: 2,
+      played: 4,
+      pts: 8,
+      goalDiff: 2,
     });
   });
 

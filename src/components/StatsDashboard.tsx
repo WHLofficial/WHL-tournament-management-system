@@ -86,6 +86,15 @@ interface StandingsResp {
   rankZones?: unknown;
 }
 
+// 走势图可选分组：rows 来自积分榜；rankDomainMax/rankTrendOverall 由后端随组返回，缺省时图表走旧回退。
+type TrendGroup = {
+  key: string;
+  label: string;
+  rows: StandingRowDTO[];
+  rankDomainMax?: number;
+  rankTrendOverall?: boolean;
+};
+
 export function StatsDashboard({ tid, base }: { tid: number; base: string }) {
   const [data, setData] = useState<StatsData | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -142,7 +151,7 @@ export function StatsDashboard({ tid, base }: { tid: number; base: string }) {
   }, [tid, base]);
 
   const trendGroups = useMemo(() => {
-    const groups: Array<{ key: string; label: string; rows: StandingRowDTO[] }> = [];
+    const groups: TrendGroup[] = [];
     for (const stage of trendStandings ?? []) {
       if (!stage.groups || stage.groups.length === 0) continue;
       const stageLabel = stage.name || (stage.kind === "group" ? "小组赛" : "联赛");
@@ -154,6 +163,8 @@ export function StatsDashboard({ tid, base }: { tid: number; base: string }) {
           key: `${stage.stageId}:${group.groupId ?? 0}`,
           label,
           rows: group.rows,
+          rankDomainMax: group.rankDomainMax,
+          rankTrendOverall: group.rankTrendOverall,
         });
       }
     }
@@ -218,7 +229,11 @@ export function StatsDashboard({ tid, base }: { tid: number; base: string }) {
           {selectedGroup && (
             <RankTrendErrorBoundary fallback={<RankTrendErrorFallback />}>
               <Suspense fallback={<RankTrendFallback />}>
-                <RankTrendChart rows={selectedGroup.rows} />
+                <RankTrendChart
+                  rows={selectedGroup.rows}
+                  rankDomainMax={selectedGroup.rankDomainMax}
+                  rankTrendOverall={selectedGroup.rankTrendOverall}
+                />
               </Suspense>
             </RankTrendErrorBoundary>
           )}

@@ -215,4 +215,22 @@ describe("积分榜 rankTrend 读取与响应", () => {
     expect(row.rankTrend).toEqual(TREND_610);
     expect(row.nextOpponent).toEqual({ teamId: 11, teamName: "乙队", teamLogoUrl: null });
   });
+
+  it("小组阶段每组返回 rankDomainMax=本组行数、rankTrendOverall=false（含 null 组）", async () => {
+    const { db } = freshEnv();
+    const out = await readStageStandings(db, 9);
+    expect(out.map((s) => s.stageId)).toEqual([81]);
+    const stage = out[0];
+    const group900 = stage.groups.find((g) => g.groupId === 900);
+    const group901 = stage.groups.find((g) => g.groupId === 901);
+    const groupNull = stage.groups.find((g) => g.groupId === null);
+    expect(group900).toBeTruthy();
+    expect(group901).toBeTruthy();
+    expect(groupNull).toBeTruthy();
+    for (const g of [group900!, group901!, groupNull!]) {
+      expect(g.rows).toHaveLength(2);
+      expect(g.rankDomainMax).toBe(2);
+      expect(g.rankTrendOverall).toBe(false);
+    }
+  });
 });

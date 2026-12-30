@@ -986,6 +986,9 @@ describe("教练端本队赛季（/me/season）", () => {
       form: ["D"],
       rankTrend: [],
     });
+    // 无榜行回落：不带走势纵轴域 / 总名次标记
+    expect(season.summary.rankDomainMax).toBeUndefined();
+    expect(season.summary.rankTrendOverall).toBeUndefined();
   });
 
   it("默认赛事按最近开球时间选，不按赛事创建时间", async () => {
@@ -1301,6 +1304,9 @@ describe("教练端本队赛季（/me/season）", () => {
       form: ["W"],
       rankTrend: [],
     });
+    // 淘汰赛无积分榜：不返回走势纵轴域 / 总名次标记
+    expect(season.summary.rankDomainMax).toBeUndefined();
+    expect(season.summary.rankTrendOverall).toBeUndefined();
   });
 
   it("积分榜命中：summary 取榜上行（pts/rank/rankLabel/form/rankTrend）而不是本地聚合", async () => {
@@ -1341,6 +1347,8 @@ describe("教练端本队赛季（/me/season）", () => {
         { round: 1, displayRound: null, rank: 2, played: 1, pts: 3, goalDiff: 1 },
         { round: 2, displayRound: null, rank: 1, played: 2, pts: 7, goalDiff: 3 },
       ],
+      rankDomainMax: 2,
+      rankTrendOverall: false,
     });
     expect(season.nextMatch).toMatchObject({
       id: 802,
@@ -1392,16 +1400,18 @@ describe("教练端本队赛季（/me/season）", () => {
       opponentRecord: { won: 0, drawn: 1, lost: 1 },
     });
 
-    // 积分榜只按目标阶段读一次；旧实现会遍历赛事全部非淘汰阶段（70 与 71 各查一次）
+    // 积分榜只按目标阶段读（主查询 + 走势纵轴域 COUNT 都只绑 70；不再遍历全部阶段扇出）
     const standingQueries = queries.filter((q) => /FROM\s+standing\b/i.test(q.sql));
-    expect(standingQueries).toHaveLength(1);
-    expect(standingQueries[0].args).toEqual([70]);
+    expect(standingQueries.length).toBeGreaterThan(0);
+    for (const q of standingQueries) expect(q.args).toEqual([70]);
     const stageFinishedQueries = queries.filter((q) =>
       /FROM\s+match\s+WHERE\s+stage_id\s*=\s*\?/i.test(q.sql),
     );
     expect(stageFinishedQueries.map((q) => q.args)).toEqual([[70]]);
-    // 也不再拉全赛事非淘汰阶段清单（config_json 只在同分规则读取时查 tournament，不查 stage）
-    expect(queries.some((q) => /config_json\s+FROM\s+stage/i.test(q.sql))).toBe(false);
+    // 走势链解析只拉一次赛事级阶段元数据，不再逐阶段查榜
+    const stageListQueries = queries.filter((q) => /config_json\s+FROM\s+stage/i.test(q.sql));
+    expect(stageListQueries).toHaveLength(1);
+    expect(stageListQueries[0].args).toEqual([7]);
   });
 
   it("目标阶段是淘汰赛：不读积分榜，summary 仍回落本队完赛聚合", async () => {
@@ -1456,8 +1466,137 @@ describe("教练端本队赛季（/me/season）", () => {
       .run();
 
     const season = (await seasonOf(env, "?tournamentId=7"))!;
-    expect(season.summary).toMatchObject({ points: 7, rank: 1 });
+    expect(season.summary).toMatchObject({
+      points: 7,
+      rank: 1,
+      rankDomainMax: 1,
+      rankTrendOverall: false,
+    });
     expect(season.summary.rankTrend).toEqual([]);
+  });
+
+  it("多组小组赛：summary.rankDomainMax 等于本组行数（null 组也按 null===null 统计），不是全阶段行数", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (14, 1, '多组杯', 'group_knockout', 'running', 1, '2026-04-01T00:00:00Z')",
+      )
+      .run();
+    const team = sqlite.prepare(
+      "INSERT INTO team (id, org_id, name, created_at) VALUES (?, 1, ?, '2026-01-01T00:00:00Z')",
+    );
+    for (const [id, name] of [[12, "绿队"], [13, "黄队"], [14, "紫队"], [15, "橙队"]] as const) {
+      team.run(id, name);
+    }
+    sqlite
+      .prepare("INSERT INTO stage (id, tournament_id, kind, sort_order, name) VALUES (96, 14, 'group', 1, '小组赛')")
+      .run();
+    sqlite.prepare('INSERT INTO "group" (id, stage_id, name, sort_order) VALUES (960, 96, ?, 1)').run("A 组");
+    sqlite.prepare('INSERT INTO "group" (id, stage_id, name, sort_order) VALUES (961, 96, ?, 2)').run("B 组");
+    const e = sqlite.prepare(
+      "INSERT INTO entry (id, tournament_id, team_id, seed, group_id) VALUES (?, 14, ?, ?, ?)",
+    );
+    e.run(630, 10, 1, null); // 目标队：null 组 2 行之一
+    e.run(631, 11, 2, 960);
+    e.run(632, 12, 3, 960);
+    e.run(633, 13, 4, 960);
+    e.run(634, 14, 5, 961);
+    e.run(635, 15, 6, null);
+
+    // 全阶段 6 行：A 组 3 行、B 组 1 行、null 组 2 行（目标队所在组）
+    const standing = sqlite.prepare(
+      "INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga) VALUES (96, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    standing.run(null, 630, 2, 2, 0, 0, 6, 4, 1);
+    standing.run(null, 635, 2, 0, 0, 2, 0, 1, 4);
+    standing.run(960, 631, 2, 2, 0, 0, 6, 5, 0);
+    standing.run(960, 632, 2, 1, 0, 1, 3, 2, 2);
+    standing.run(960, 633, 2, 0, 0, 2, 0, 0, 5);
+    standing.run(961, 634, 2, 1, 0, 1, 3, 2, 3);
+
+    const season = (await seasonOf(env, "?tournamentId=14"))!;
+    expect(season).toMatchObject({ tournamentId: 14, entryId: 630, stageId: 96, stageKind: "group" });
+    expect(season.summary).toMatchObject({
+      played: 2,
+      points: 6,
+      rank: 1,
+      rankTrend: [],
+      rankDomainMax: 2,
+      rankTrendOverall: false,
+    });
+  });
+
+  it("循环赛带 carry：summary.rankTrend 拼接上游历史并带偏移，rankDomainMax=根阶段规模、rankTrendOverall=true", async () => {
+    const { env, sqlite } = freshEnv();
+    sqlite
+      .prepare(
+        "INSERT INTO tournament (id, org_id, name, format, status, created_by, created_at) VALUES (14, 1, '冲刺杯', 'round_robin', 'running', 1, '2026-04-01T00:00:00Z')",
+      )
+      .run();
+    const team = sqlite.prepare(
+      "INSERT INTO team (id, org_id, name, created_at) VALUES (?, 1, ?, '2026-01-01T00:00:00Z')",
+    );
+    team.run(12, "绿队");
+    team.run(13, "黄队");
+    sqlite
+      .prepare("INSERT INTO stage (id, tournament_id, kind, sort_order, name) VALUES (96, 14, 'round_robin', 1, '预赛')")
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO stage (id, tournament_id, kind, sort_order, name, config_json) VALUES (97, 14, 'round_robin', 2, '冲刺组', ?)",
+      )
+      .run(
+        JSON.stringify({
+          source: { from: 2, to: 4, fromStage: 96 },
+          carry: { mode: "record", multiplier: 1, fromStage: 96 },
+        }),
+      );
+    const e = sqlite.prepare("INSERT INTO entry (id, tournament_id, team_id, seed) VALUES (?, 14, ?, ?)");
+    e.run(630, 10, 1);
+    e.run(631, 11, 2);
+    e.run(632, 12, 3);
+    e.run(633, 13, 4);
+    // 预赛 4 行 → 链根域 4；目标阶段 2 行 + 偏移 1 = 3，纵轴域取根阶段 4
+    const standing = sqlite.prepare(
+      "INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    for (const entryId of [630, 631, 632, 633]) standing.run(96, entryId, 1, 1, 0, 0, 3, 2, 0);
+    standing.run(97, 630, 1, 1, 0, 0, 3, 1, 0);
+    standing.run(97, 631, 1, 1, 0, 0, 3, 1, 0);
+    sqlite
+      .prepare(
+        "INSERT INTO match (id, stage_id, round, slot, home_entry_id, away_entry_id, status) VALUES (870, 97, 1, 1, 630, 631, 'pending')",
+      )
+      .run();
+    // 轮次窗口映射：预赛 displayRound=1，冲刺组 displayRound=2
+    sqlite.prepare("INSERT INTO season (id, name, weeks) VALUES (1, 'S1', 20)").run();
+    const rw = sqlite.prepare(
+      "INSERT INTO round_window (id, season_id, tournament_id, stream, round, leg, week, day_start, day_end) VALUES (?, 1, 14, 'league', ?, NULL, 1, 1, 1)",
+    );
+    rw.run(71, 1);
+    rw.run(72, 2);
+    const srw = sqlite.prepare(
+      "INSERT INTO stage_round_window (stage_id, stage_round, leg, window_id, display_round) VALUES (?, ?, 0, ?, ?)",
+    );
+    srw.run(96, 1, 71, 1);
+    srw.run(97, 1, 72, 2);
+    const snap = sqlite.prepare(
+      "INSERT INTO standing_rank_snapshot (tournament_id, stage_id, group_key, stage_round, entry_id, team_id, rank, played, won, drawn, lost, goals_for, goals_against, pts, points_deducted) VALUES (14, ?, 0, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, 0)",
+    );
+    snap.run(96, 1, 630, 10, 2, 1, 1, 2, 0, 3);
+    snap.run(97, 1, 630, 10, 1, 1, 1, 1, 0, 3);
+
+    const season = (await seasonOf(env, "?tournamentId=14"))!;
+    expect(season.summary).toMatchObject({
+      points: 3,
+      rank: 1,
+      rankDomainMax: 4,
+      rankTrendOverall: true,
+    });
+    expect(season.summary.rankTrend).toEqual([
+      { round: 1, displayRound: 1, rank: 2, played: 1, pts: 3, goalDiff: 2 },
+      { round: 1, displayRound: 2, rank: 2, played: 1, pts: 3, goalDiff: 1 },
+    ]);
   });
 
   it("本队没有任何报名：season 为 null（200）", async () => {

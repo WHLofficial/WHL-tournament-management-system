@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cloneElement, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import RankTrendChart from "../src/components/RankTrendChart";
+import { anchorForTrendPoint } from "../src/lib/rankTrendOverlay";
 import type { TrendTeamInput } from "../src/lib/rankTrend";
 import type { StandingTrendPointDTO } from "../shared/types";
 
@@ -23,7 +24,9 @@ const chartMock = vi.hoisted(() => ({
   xAxes: [] as Array<Record<string, unknown>>,
   referenceLines: [] as Array<Record<string, unknown>>,
   tooltips: [] as Array<Record<string, unknown>>,
-  lastClick: null as ((state: unknown) => void) | null,
+  lastClick: null as
+    | ((state: unknown, event?: { clientX?: number }) => void)
+    | null,
 }));
 
 function resetChartMock() {
@@ -50,7 +53,10 @@ vi.mock("recharts", async () => {
       const { children, ...rest } = props;
       chartMock.lineChartProps.push(rest);
       if (typeof props.onClick === "function") {
-        chartMock.lastClick = props.onClick as (state: unknown) => void;
+        chartMock.lastClick = props.onClick as (
+          state: unknown,
+          event?: { clientX?: number },
+        ) => void;
       }
       return React.createElement("div", { "data-testid": "line-chart" }, children as never);
     },
@@ -126,6 +132,45 @@ function pressKey(el: Element, key: string) {
   act(() => {
     el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
   });
+}
+
+// jsdom 里所有布局尺寸都是 0；按元素角色返回固定尺寸，供定位断言使用。
+function mockLayout(
+  plotWidth: number,
+  plotHeight: number,
+  bubbleWidth: number,
+  bubbleHeight: number,
+): () => void {
+  const proto = HTMLElement.prototype;
+  const keys = ["clientWidth", "clientHeight", "offsetWidth", "offsetHeight"] as const;
+  const originals = keys.map((key) => Object.getOwnPropertyDescriptor(proto, key));
+  const define = (key: (typeof keys)[number], get: (el: HTMLElement) => number) => {
+    Object.defineProperty(proto, key, {
+      configurable: true,
+      get(this: HTMLElement) {
+        return get(this);
+      },
+    });
+  };
+  define("clientWidth", (el) =>
+    el.classList.contains("rank-trend-plot") ? plotWidth : 0,
+  );
+  define("clientHeight", (el) =>
+    el.classList.contains("rank-trend-plot") ? plotHeight : 0,
+  );
+  define("offsetWidth", (el) =>
+    el.classList.contains("rank-trend-tooltip--pinned") ? bubbleWidth : 0,
+  );
+  define("offsetHeight", (el) =>
+    el.classList.contains("rank-trend-tooltip--pinned") ? bubbleHeight : 0,
+  );
+  return () => {
+    keys.forEach((key, index) => {
+      const original = originals[index];
+      if (original) Object.defineProperty(proto, key, original);
+      else delete (proto as unknown as Record<string, unknown>)[key];
+    });
+  };
 }
 
 function point(
@@ -239,11 +284,25 @@ describe("RankTrendChart 方案 A", () => {
     const chartData = chartMock.lineChartProps.at(-1)!.data as Array<Record<string, unknown>>;
     expect(chartData).toHaveLength(3);
     expect(chartData[0]).toMatchObject({
-      round: 1,
+      round: 16,
       label: "第 16 轮",
       team_1: 1,
       team_2: 2,
       team_3: 3,
+    });
+    expect(chartData[1]).toMatchObject({
+      round: 17,
+      label: "第 17 轮",
+      team_1: 2,
+      team_2: 1,
+      team_3: 3,
+    });
+    expect(chartData[2]).toMatchObject({
+      round: 18,
+      label: "第 18 轮",
+      team_1: 1,
+      team_2: 3,
+      team_3: 2,
     });
     expect(chartMock.containerProps.at(-1)!.height).toBe(236);
     expect(chartMock.referenceLines.at(-1)!.x).toBe("第 18 轮");
@@ -369,7 +428,7 @@ describe("RankTrendChart 方案 A", () => {
       Record<string, unknown>
     >;
     expect(partialData[1]).toMatchObject({
-      round: 2,
+      round: 17,
       label: "第 17 轮",
       team_1: null,
       team_2: 1,
@@ -585,7 +644,7 @@ describe("RankTrendChart 方案 A", () => {
     // activeLabel 缺失时回退到 activePayload[0].payload.round
     act(() =>
       chartMock.lastClick!({
-        activePayload: [{ payload: { round: 1 } }],
+        activePayload: [{ payload: { round: 16 } }],
       }),
     );
     expect(host!.querySelector(".rank-trend-tooltip")).toBeTruthy();
@@ -624,6 +683,340 @@ describe("RankTrendChart 方案 A", () => {
     pressKey(plot, "Escape");
     expect(host!.querySelector(".rank-trend-tooltip")).toBeNull();
     expect(readout()).toContain("第 18 轮后：甲队 第 1 名");
+  });
+
+  it("纵轴域：rankDomainMax 展开完整联赛名次、缺省回退旧逻辑、不缩到名次极值以下", () => {
+    const leagueRows: TrendTeamInput[] = [
+      {
+        teamId: 1,
+        teamName: "本队",
+        rankTrend: [
+          point(1, 1, 10, 1, 0, -5),
+          point(2, 2, 9, 2, 3, -2),
+        ],
+      },
+    ];
+    resetChartMock();
+    mount(<RankTrendChart rows={leagueRows} mode="single" rankDomainMax={12} />);
+    let yAxis = chartMock.yAxes.at(-1)!;
+    expect(yAxis.domain).toEqual([1, 12]);
+    expect(yAxis.ticks).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(yAxis.reversed).toBe(true);
+
+    // 第三阶段小组 8 队：rankDomainMax=8 时域扩到 1..8
+    const maxSeven: TrendTeamInput[] = [
+      {
+        teamId: 9,
+        teamName: "本队",
+        rankTrend: [
+          point(1, 16, 6, 1, 0, -2),
+          point(2, 17, 7, 2, 0, -4),
+        ],
+      },
+    ];
+    resetChartMock();
+    mount(<RankTrendChart rows={maxSeven} mode="single" rankDomainMax={8} />);
+    yAxis = chartMock.yAxes.at(-1)!;
+    expect(yAxis.domain).toEqual([1, 8]);
+    expect(yAxis.ticks).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+
+    // 多队无 rankDomainMax：保持旧逻辑（异常大排名收敛到队数）
+    resetChartMock();
+    mount(<RankTrendChart rows={rows} />);
+    yAxis = chartMock.yAxes.at(-1)!;
+    expect(yAxis.domain).toEqual([1, 3]);
+    expect(yAxis.ticks).toEqual([1, 2, 3]);
+
+    // 多队 rankDomainMax=16 大于极值：域按 16 展开（刻度抽样仍保留首尾）
+    resetChartMock();
+    mount(<RankTrendChart rows={rows} rankDomainMax={16} />);
+    yAxis = chartMock.yAxes.at(-1)!;
+    expect(yAxis.domain).toEqual([1, 16]);
+    const multiTicks = yAxis.ticks as number[];
+    expect(multiTicks[0]).toBe(1);
+    expect(multiTicks.at(-1)).toBe(16);
+    expect(multiTicks.length).toBeLessThanOrEqual(14);
+
+    // rankDomainMax 小于极值时不缩域：域 4、极值 7 → 1..7
+    resetChartMock();
+    mount(<RankTrendChart rows={maxSeven} mode="single" rankDomainMax={4} />);
+    yAxis = chartMock.yAxes.at(-1)!;
+    expect(yAxis.domain).toEqual([1, 7]);
+    expect(yAxis.ticks).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it("rankTrendOverall 为 true 时在标题旁显示「按联赛总名次」，false/缺省不显示", () => {
+    mount(<RankTrendChart rows={rows} />);
+    expect(host!.querySelector(".rank-trend-overall-note")).toBeNull();
+    expect(text()).not.toContain("按联赛总名次");
+
+    rerender(<RankTrendChart rows={rows} rankTrendOverall />);
+    const note = host!.querySelector(".rank-trend-head .rank-trend-overall-note");
+    expect(note).toBeTruthy();
+    expect(note!.textContent).toBe("按联赛总名次");
+    expect(host!.querySelector(".rank-trend-title")!.nextElementSibling).toBe(note);
+
+    rerender(<RankTrendChart rows={rows} rankTrendOverall={false} />);
+    expect(host!.querySelector(".rank-trend-overall-note")).toBeNull();
+    expect(text()).not.toContain("按联赛总名次");
+  });
+
+  it("钉住气泡绝对定位在绘图区内、读屏文本 sr-only；再点/Esc 清除", () => {
+    const restore = mockLayout(600, 236, 140, 110);
+    try {
+      mount(<RankTrendChart rows={rows} />);
+      const plot = host!.querySelector('[data-testid="rank-trend-plot"]') as HTMLElement;
+      const readout = host!.querySelector(".rank-trend-readout") as HTMLElement;
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+      expect(readout.classList.contains("rank-trend-sr-only")).toBe(true);
+      expect(readout.getAttribute("role")).toBe("status");
+      expect(readout.getAttribute("aria-live")).toBe("polite");
+      expect(readout.textContent).toContain(
+        "第 18 轮后：甲队 第 1 名 · 9 分 · 净胜 +5 · 已赛 3 场",
+      );
+      expect(host!.querySelectorAll(".rank-trend-readout")).toHaveLength(1);
+      expect(host!.querySelector(".rank-trend-table")).toBeTruthy();
+
+      // 钉住第 17 轮：气泡在绘图区内部，按数据点锚定
+      act(() => chartMock.lastClick!({ activeLabel: "第 17 轮" }));
+      const bubble = plot.querySelector(".rank-trend-tooltip--pinned") as HTMLElement;
+      expect(bubble).toBeTruthy();
+      expect(bubble.parentElement).toBe(plot);
+      expect(bubble.style.left).toBe("239px");
+      expect(bubble.style.top).toBe("113px");
+      expect(bubble.dataset.placement).toBe("below");
+      expect(bubble.textContent).toContain("第 17 轮");
+      expect(bubble.textContent).toContain("甲队");
+      expect(bubble.textContent).toContain("第 2 名");
+      expect(readout.textContent).toContain(
+        "第 17 轮后：甲队 第 2 名 · 4 分 · 净胜 +1 · 已赛 2 场",
+      );
+
+      // 同轮再点取消钉住
+      act(() => chartMock.lastClick!({ activeLabel: "第 17 轮" }));
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+      expect(readout.textContent).toContain("第 18 轮后：甲队 第 1 名");
+
+      // Esc 清除钉住
+      act(() => chartMock.lastClick!({ activeLabel: "第 16 轮" }));
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+      pressKey(plot, "Escape");
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+      expect(host!.querySelector(".rank-trend-table")).toBeTruthy();
+    } finally {
+      restore();
+    }
+  });
+
+  it("钉住或键盘选轮后切换球队，气泡与键盘游标都清空", () => {
+    const restore = mockLayout(600, 236, 140, 110);
+    try {
+      mount(<RankTrendChart rows={rows} />);
+      const plot = host!.querySelector(".rank-trend-plot") as HTMLElement;
+      const select = host!.querySelector(
+        'select[aria-label="查看球队排名走势"]',
+      ) as HTMLSelectElement;
+
+      act(() => chartMock.lastClick!({ activeLabel: "第 17 轮" }));
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+      selectOption(select, "2");
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 18 轮后：乙队 第 3 名 · 6 分 · 净胜 +0 · 已赛 3 场",
+      );
+
+      pressKey(plot, "ArrowLeft");
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 17 轮后：乙队 第 1 名 · 6 分 · 净胜 +2 · 已赛 2 场",
+      );
+      selectOption(select, "3");
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 18 轮后：丙队 第 2 名 · 4 分 · 净胜 -1 · 已赛 3 场",
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("该队缺轮次时仍可钉住/键盘查看：锚点垂直居中、不崩且气泡在绘图区内", () => {
+    const gapRows: TrendTeamInput[] = [
+      {
+        teamId: 1,
+        teamName: "甲队",
+        rankTrend: [point(1, 16, 2, 1, 0, -1)],
+      },
+      {
+        teamId: 2,
+        teamName: "乙队",
+        rankTrend: [
+          point(1, 16, 1, 1, 3, 1),
+          point(2, 17, 2, 2, 4, 2),
+        ],
+      },
+    ];
+    const restore = mockLayout(600, 236, 140, 110);
+    try {
+      mount(<RankTrendChart rows={gapRows} />);
+      const plot = host!.querySelector(".rank-trend-plot") as HTMLElement;
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 17 轮：甲队 该轮无数据",
+      );
+
+      act(() => chartMock.lastClick!({ activeLabel: "第 17 轮" }));
+      expect(text()).not.toContain("NaN");
+      const bubble = plot.querySelector(".rank-trend-tooltip--pinned") as HTMLElement;
+      expect(bubble).toBeTruthy();
+      expect(bubble.textContent).toContain("该轮无数据");
+      // 无点轮次锚点 y = 绘图区垂直中点 118；第 2/2 轮点 x=588，气泡宽 140 夹紧到右侧 600-140-8=452
+      expect(bubble.style.left).toBe("452px");
+      expect(bubble.style.top).toBe("118px");
+      expect(bubble.dataset.placement).toBe("below");
+      const left = Number.parseFloat(bubble.style.left);
+      const top = Number.parseFloat(bubble.style.top);
+      expect(left).toBeGreaterThanOrEqual(8);
+      expect(top).toBeGreaterThanOrEqual(8);
+      expect(left + 140).toBeLessThanOrEqual(600 - 8);
+      expect(top + 110).toBeLessThanOrEqual(236 - 8);
+
+      pressKey(plot, "Escape");
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+      pressKey(plot, "ArrowLeft");
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 16 轮后：甲队 第 2 名",
+      );
+      pressKey(plot, "ArrowRight");
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 17 轮：甲队 该轮无数据",
+      );
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+    } finally {
+      restore();
+    }
+  });
+
+  it("首次点击按指针 X 解析轮次：无 hover 状态也能钉住，且指针位置优先于陈旧 activeLabel", () => {
+    const restore = mockLayout(600, 236, 140, 110);
+    try {
+      mount(<RankTrendChart rows={rows} />);
+      const plot = host!.querySelector('[data-testid="rank-trend-plot"]') as HTMLElement;
+      // 绘图区左边界在视口 x=100，宽 600（内宽 600 - 30 - 12 = 558；3 个点刻度首尾贴边，间距 279）
+      plot.getBoundingClientRect = () =>
+        ({
+          left: 100,
+          top: 0,
+          right: 700,
+          bottom: 236,
+          width: 600,
+          height: 236,
+          x: 100,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      const xForRoundIndex = (index: number) =>
+        anchorForTrendPoint({
+          plotWidth: 600,
+          plotHeight: 236,
+          roundIndex: index,
+          roundCount: 3,
+          rank: 1,
+          tickMax: 3,
+        }).x;
+
+      const pinnedText = () =>
+        plot.querySelector(".rank-trend-tooltip--pinned")?.textContent ?? "";
+
+      // 首次点击：state 完全没有 activeLabel/activePayload（Recharts 首次点击的真实情况）
+      act(() => chartMock.lastClick!(undefined, { clientX: 100 + xForRoundIndex(0) }));
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+      expect(pinnedText()).toContain("第 16 轮");
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 16 轮后：甲队 第 1 名 · 3 分 · 净胜 +2 · 已赛 1 场",
+      );
+
+      // 第二次点到新位置：按新指针位置钉住第 18 轮，而不是停留/取消上一轮
+      act(() => chartMock.lastClick!(undefined, { clientX: 100 + xForRoundIndex(2) }));
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+      expect(pinnedText()).toContain("第 18 轮");
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 18 轮后：甲队 第 1 名 · 9 分 · 净胜 +5 · 已赛 3 场",
+      );
+
+      // 同一指针位置再点：仍按同轮切换取消
+      act(() => chartMock.lastClick!(undefined, { clientX: 100 + xForRoundIndex(2) }));
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+
+      // 指针位置优先于 state 里陈旧的 activeLabel（旧轮次 A，指针指向轮次 B）
+      act(() =>
+        chartMock.lastClick!(
+          { activeLabel: "第 16 轮" },
+          { clientX: 100 + xForRoundIndex(1) },
+        ),
+      );
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+      expect(pinnedText()).toContain("第 17 轮");
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 17 轮后：甲队 第 2 名 · 4 分 · 净胜 +1 · 已赛 2 场",
+      );
+
+      // 指针落在左轴槽内（内绘图区外）：只信指针结果（未点中），不回退陈旧 activeLabel
+      act(() =>
+        chartMock.lastClick!({ activeLabel: "第 16 轮" }, { clientX: 100 + 10 }),
+      );
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 18 轮后",
+      );
+      // 无指针坐标（仅 state）时仍回退到 state 解析
+      act(() => chartMock.lastClick!({ activeLabel: "第 17 轮" }));
+      expect(pinnedText()).toContain("第 17 轮");
+    } finally {
+      restore();
+    }
+  });
+
+  it("指针落在内绘图区外时只信指针结果：不回退陈旧 activeLabel，并清除已有钉住", () => {
+    const restore = mockLayout(600, 236, 140, 110);
+    try {
+      mount(<RankTrendChart rows={rows} />);
+      const plot = host!.querySelector('[data-testid="rank-trend-plot"]') as HTMLElement;
+      plot.getBoundingClientRect = () =>
+        ({
+          left: 100,
+          top: 0,
+          right: 700,
+          bottom: 236,
+          width: 600,
+          height: 236,
+          x: 100,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+
+      // 左轴槽（x=10 < 30）内带陈旧 activeLabel 点击：不钉住，也不回退到第 16 轮
+      act(() =>
+        chartMock.lastClick!({ activeLabel: "第 16 轮" }, { clientX: 100 + 10 }),
+      );
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 18 轮后",
+      );
+
+      // 先正常钉住第 17 轮，再点右侧边距（内绘图区右界 600-12=588，x=598 在外）：
+      // 应按未点中清除钉住，而不是沿用 state 里的第 17 轮
+      act(() => chartMock.lastClick!({ activeLabel: "第 17 轮" }));
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeTruthy();
+      act(() =>
+        chartMock.lastClick!({ activeLabel: "第 17 轮" }, { clientX: 100 + 598 }),
+      );
+      expect(plot.querySelector(".rank-trend-tooltip--pinned")).toBeNull();
+      expect(host!.querySelector(".rank-trend-readout")!.textContent).toContain(
+        "第 18 轮后",
+      );
+    } finally {
+      restore();
+    }
   });
 
   it("隐藏数据表包含每队每轮名次", () => {

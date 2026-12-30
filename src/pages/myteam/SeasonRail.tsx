@@ -197,6 +197,8 @@ export function SeasonRail({
               mode="single"
               title="排名走势"
               height={176}
+              rankDomainMax={season.summary.rankDomainMax}
+              rankTrendOverall={season.summary.rankTrendOverall}
             />
           </Suspense>
         </RankTrendErrorBoundary>

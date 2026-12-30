@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // MyTeam B/C 组件测试：队徽 onError、名单 8 列/门将列/评分档、缺阵表、
 // 下一场 CTA、右栏赛季状态与 C 页筛选/下一场高亮。
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
@@ -14,6 +14,7 @@ import type {
   MyTeamPlayerDTO,
 } from "../shared/types";
 import { TeamLogo } from "../src/components/TeamLogo";
+import type { RankTrendChartProps } from "../src/components/RankTrendChart";
 import { RosterTable } from "../src/pages/myteam/RosterTable";
 import { AbsencePanel } from "../src/pages/myteam/AbsencePanel";
 import { NextMatchCard } from "../src/pages/myteam/NextMatchCard";
@@ -27,6 +28,20 @@ import type { Season } from "../src/pages/myteam/pure";
   unobserve() {}
   disconnect() {}
 };
+
+// 包一层真实图表记录传入的 props：既验证接线，又保留真实图表渲染供其他用例断言。
+const { chartProps } = vi.hoisted(() => ({ chartProps: [] as RankTrendChartProps[] }));
+vi.mock("../src/components/RankTrendChart", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/components/RankTrendChart")>();
+  const React = await import("react");
+  return {
+    ...actual,
+    default: (props: RankTrendChartProps) => {
+      chartProps.push(props);
+      return React.createElement(actual.default, props);
+    },
+  };
+});
 
 // 右栏排名走势图依赖 Recharts；jsdom 无布局尺寸，用轻量占位。
 vi.mock("recharts", async () => {
@@ -73,6 +88,10 @@ function rerender(node: ReactNode) {
 function mountWithRouter(node: ReactNode) {
   mount(<MemoryRouter>{node}</MemoryRouter>);
 }
+
+beforeEach(() => {
+  chartProps.length = 0;
+});
 
 afterEach(() => {
   unmountCurrent();
@@ -861,6 +880,38 @@ describe("SeasonRail", () => {
       ["本队", "第 16 轮", "2", "3", "+1", "1"],
       ["本队", "第 17 轮", "1", "4", "+2", "2"],
     ]);
+    // 旧夹具没有域/总名次字段：传 undefined，图表走旧回退逻辑。
+    const latestProps = chartProps[chartProps.length - 1];
+    expect(latestProps.rankDomainMax).toBeUndefined();
+    expect(latestProps.rankTrendOverall).toBeUndefined();
+  });
+
+  it("右栏排名走势透传 season.summary 的 rankDomainMax / rankTrendOverall", async () => {
+    const rankTrend = [
+      { round: 1, displayRound: 16, rank: 2, played: 1, pts: 3, goalDiff: 1 },
+      { round: 2, displayRound: 17, rank: 1, played: 2, pts: 4, goalDiff: 2 },
+    ];
+    mountWithRouter(
+      <SeasonRail
+        season={season({
+          summary: {
+            ...season().summary,
+            rankTrend,
+            rankDomainMax: 12,
+            rankTrendOverall: true,
+          },
+        })}
+        seasonErr={null}
+        onSchedule={() => {}}
+      />,
+    );
+    await waitFor(() =>
+      expect(host!.querySelector(".rank-trend-table tbody tr")).toBeTruthy(),
+    );
+    const latestProps = chartProps[chartProps.length - 1];
+    expect(latestProps.rankDomainMax).toBe(12);
+    expect(latestProps.rankTrendOverall).toBe(true);
+    expect(host!.querySelector(".rank-trend-overall-note")?.textContent).toBe("按联赛总名次");
   });
 
   it("rankTrend 为空或缺失仍显示走势卡空态；淘汰赛/赛季失败不显示走势卡", async () => {
