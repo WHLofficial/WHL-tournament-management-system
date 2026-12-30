@@ -1076,6 +1076,29 @@ describe("管理端伤停页", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("选择事件打开抽屉（选择器关闭与抽屉打开同一次提交）：关闭抽屉后焦点回到「新建伤停登记」", async () => {
+    await mountPage();
+    const opener = $(".injury-primary") as HTMLButtonElement;
+    opener.focus();
+    click(opener);
+    await flush();
+    expect(has(".injury-picker")).toBe(true);
+    expect(document.activeElement).toBe(document.querySelector(".injury-picker"));
+
+    const pickerItem = $(".injury-picker-item") as HTMLButtonElement;
+    expect(pickerItem).toBeTruthy();
+    click(pickerItem);
+    await flush();
+    expect(has(".injury-picker")).toBe(false);
+    expect(has(".injury-drawer")).toBe(true);
+    expect(document.activeElement).toBe(document.querySelector(".injury-drawer-title"));
+
+    click(buttonByText("取消"));
+    await flush();
+    expect(has(".injury-drawer")).toBe(false);
+    expect(document.activeElement).toBe(opener);
+  });
+
   it("抽屉迁入统一 Modal：Portal 渲染、dialog 语义指向标题 h2，初始焦点在标题，host 无残留", async () => {
     await mountPage();
     const trigger = buttonByText("编辑登记");

@@ -149,6 +149,31 @@ function OpenerHost({
   );
 }
 
+// 同一次提交里替换弹层（如事件选择器关闭的同时详情抽屉打开）：A 卸载、B 挂载。
+function ReplacementHost({ panel }: { panel: "a" | "b" | null }) {
+  return (
+    <>
+      <button id="replacement-opener" type="button">
+        打开弹层
+      </button>
+      {panel === "a" && (
+        <Modal dialogClassName="replacement-panel-a" label="弹层 A">
+          <button type="button" id="replacement-a-btn">
+            A
+          </button>
+        </Modal>
+      )}
+      {panel === "b" && (
+        <Modal dialogClassName="replacement-panel-b" label="弹层 B">
+          <button type="button" id="replacement-b-btn">
+            B
+          </button>
+        </Modal>
+      )}
+    </>
+  );
+}
+
 describe("Modal Portal 与 DOM 结构", () => {
   it("渲染到 document.body 的 [data-whl-modal-layer]，不在挂载宿主内；scopeClassName 落在 portal 容器", () => {
     mount(
@@ -779,6 +804,25 @@ describe("关闭后焦点归还", () => {
     renderNode(<OpenerHost open returnFocus={false} />);
     renderNode(<OpenerHost open={false} returnFocus={false} />);
     expect(document.activeElement).not.toBe(opener);
+  });
+
+  it("同一次提交里 Modal A 被 Modal B 替换：B 关闭后焦点回到打开 A 之前的触发按钮", () => {
+    mount(<ReplacementHost panel={null} />);
+    const opener = document.getElementById("replacement-opener")!;
+    opener.focus();
+    expect(document.activeElement).toBe(opener);
+
+    renderNode(<ReplacementHost panel="a" />);
+    expect(document.activeElement).toBe(dialogOf(".replacement-panel-a"));
+
+    // A 卸载（清归还焦点到 opener）与 B 挂载（捕获 opener）发生在同一次提交
+    renderNode(<ReplacementHost panel="b" />);
+    expect(document.querySelector(".replacement-panel-a")).toBeNull();
+    expect(document.activeElement).toBe(dialogOf(".replacement-panel-b"));
+
+    renderNode(<ReplacementHost panel={null} />);
+    expect(document.querySelector(".replacement-panel-b")).toBeNull();
+    expect(document.activeElement).toBe(opener);
   });
 
   it("嵌套子层关闭后焦点回到下层面板内的 opener，父层焦点环仍有效", () => {

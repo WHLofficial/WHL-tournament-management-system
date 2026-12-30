@@ -180,17 +180,19 @@ export function Modal(props: ModalProps) {
   const propsRef = useRef<ModalCallbacks>({ closeOnEsc, closeOnBackdrop, onRequestClose });
   propsRef.current = { closeOnEsc, closeOnBackdrop, onRequestClose };
 
-  // opener 在首次 render 时捕获（此时 Modal 尚未影响焦点）
-  if (!capturedRef.current) {
-    capturedRef.current = true;
-    const active = typeof document === "undefined" ? null : document.activeElement;
-    openerRef.current = active && active !== document.body ? active : null;
-  }
-
   useLayoutEffect(() => {
     const layer = layerRef.current;
     const dialog = dialogRef.current;
     if (!layer || !dialog) return;
+
+    // opener 在首次布局阶段捕获（此时 Modal 尚未影响焦点）：同一次提交里替换兄弟 Modal 时，
+    // 旧 Modal 的卸载清理已先归还焦点，这里读到的才是真正的打开前元素；render 阶段读到
+    // 的可能仍是将被卸载弹层内的节点，随后会因断开连接而无法归还焦点。
+    if (!capturedRef.current) {
+      capturedRef.current = true;
+      const active = document.activeElement;
+      openerRef.current = active && active !== document.body ? active : null;
+    }
 
     const entry: ModalStackEntry = { id: nextModalId++, layer, propsRef };
     modalStack.push(entry);
