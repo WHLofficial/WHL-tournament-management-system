@@ -6,7 +6,7 @@
 //   2) roster 成功后才入队 history chunk 0；history 只跑 5 片 / 40 人，绝不出现 chunk 5；
 //   3) heal 从 0 起按 afterStageId 逐条推进，处理完的 rebuild_pending 行被删；
 //   4) recover 从 0 起每片 3 条，游标推进到本片最后一条，4 条陈旧任务全部 failed；
-//   5) freeze 与 roster 的 toplists read-model 重建被 pending 去重成 1 条；
+//   5) 名册快照与库完全一致（无冻结、无变化）时 freeze/roster 都不入队 toplists 重建；
 //   6) freeze 的 finally 仍会把 sweep 伤停扫描排进队列（与业务任务同队，不抢本轮）。
 //
 // season/account 依赖俱乐部平台的其他接口，与本链路的游标语义无关：测试在 job 边界把它们
@@ -239,7 +239,7 @@ afterEach(() => {
 });
 
 describe("整点 cron 拆分全链路", () => {
-  it("6 条固定链按游标跑完：history 停在 40 人、heal/recover 收敛、read-model 去重", async () => {
+  it("6 条固定链按游标跑完：history 停在 40 人、heal/recover 收敛、无变化不重建 read-model", async () => {
     const { sqlite, db, squadPlayers } = seedSeason();
     const fetched = stubClubApi(squadPlayers);
     const counter = countingDb(serializeBatches(db));
@@ -318,14 +318,15 @@ describe("整点 cron 拆分全链路", () => {
     expect(recovered.map((r) => r.status)).toEqual(["failed", "failed", "failed", "failed"]);
     expect(recovered.every((r) => r.error === "任务超时，请重试")).toBe(true);
 
-    // freeze 与 roster 都要 toplists 重建，pending 去重后只剩一条。
+    // 名册快照与库完全一致（frozen=0、summary 全 0）：freeze/roster 都不入队 toplists 重建。
     const readModels = sqlAll<{ payload: string; status: string }>(
       sqlite,
       "SELECT payload, status FROM background_job WHERE kind = 'read-model' ORDER BY id",
     );
-    expect(readModels).toEqual([{ payload: "rebuild=active&kinds=toplists", status: "pending" }]);
+    expect(readModels).toEqual([]);
 
-    // freeze 的 finally 在链路里仍会排入 sweep 伤停扫描（与业务任务同队，不抢本轮）。
+    // freeze 的 finally 在链路里仍会排入 sweep 伤停扫描（与业务任务同队，不抢本轮），
+    // 且正常 sweep 不再顺带重建 active 读模型。
     const sweeps = sqlAll<{ payload: string }>(
       sqlite,
       "SELECT payload FROM background_job WHERE kind = 'injury-recalc' ORDER BY id",
@@ -337,6 +338,7 @@ describe("整点 cron 拆分全链路", () => {
       scopeKey: "hour",
       trigger: "cron",
       actorUserId: null,
+      readModelQueries: [],
     });
 
     // 名册只拉一次快照 + 一次元数据。

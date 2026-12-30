@@ -12,6 +12,7 @@ import { buildCronTaskPayload, parseCronTask } from "../worker/lib/cron-tasks";
 import { enqueueBackgroundJob } from "../worker/lib/background-jobs";
 import { enqueueReadModelRebuildSafe } from "../worker/lib/read-model";
 import { runRosterSync } from "../worker/lib/clubRoster";
+import type { SyncResult } from "../worker/lib/clubRoster";
 import { runHistoryBackfill } from "../worker/lib/playerHistory";
 import { healPendingRebuilds } from "../worker/lib/rebuild-guard";
 import { recoverScheduleJobs } from "../worker/lib/schedule-jobs";
@@ -61,6 +62,41 @@ function fakeDb() {
 function envWith(db: ReturnType<typeof fakeDb> = fakeDb(), extra: Record<string, unknown> = {}): Bindings {
   return { DB: db, ...extra } as unknown as Bindings;
 }
+
+/** 名册同步 summary：默认全 0（快照与库完全一致），用例按需覆盖单个计数字段。 */
+function rosterSummary(overrides: Partial<SyncResult> = {}): SyncResult {
+  return {
+    dryRun: false,
+    teams: 1,
+    desired: 1,
+    inserted: 0,
+    teamMoved: 0,
+    renamed: 0,
+    renumbered: 0,
+    stale: 0,
+    closed: 0,
+    opened: 0,
+    departed: 0,
+    skippedTeams: [],
+    deleted: 0,
+    kept: [],
+    renamedSample: [],
+    unknownTeams: [],
+    touchedPlayerIds: [],
+    renamedTeams: [],
+    ...overrides,
+  };
+}
+
+// 任一字段 > 0 都会改变榜单可见内容（现役归属/姓名/离队或回归）：必须触发 toplists 重建。
+const TOPLIST_TRIGGERS: { field: string; patch: Partial<SyncResult> }[] = [
+  { field: "inserted", patch: { inserted: 1 } },
+  { field: "teamMoved", patch: { teamMoved: 1 } },
+  { field: "renamed", patch: { renamed: 1 } },
+  { field: "closed", patch: { closed: 1 } },
+  { field: "opened", patch: { opened: 1 } },
+  { field: "departed", patch: { departed: 1 } },
+];
 
 /** 入队的 cron-task 后继：kind 必须固定为 cron-task，payload 是下一分片的游标。 */
 function successorPayloads(): string[] {
@@ -126,7 +162,12 @@ describe("cron-task roster", () => {
     expect(successorPayloads()).toEqual([]);
   });
 
-  it("同步成功：入队 toplists 重建与 history 首片（afterId=0, chunk=0）", async () => {
+  it("同步成功且有新增（inserted=1）：入队 toplists 重建与 history 首片（afterId=0, chunk=0）", async () => {
+    vi.mocked(runRosterSync).mockResolvedValue({
+      ok: true,
+      summary: rosterSummary({ inserted: 1 }),
+      touchedPlayerIds: [1],
+    });
     const env = envWith(fakeDb(), { CLUB_API_BASE: BASE });
 
     await runCronTaskJob(env, buildCronTaskPayload({ task: "roster" }));
@@ -141,6 +182,46 @@ describe("cron-task roster", () => {
     expect(query).toBe(TOPLISTS);
     expect(rebuildEnv.DB).not.toBe(env.DB);
 
+    expect(successorPayloads()).toEqual(['{"task":"history","afterId":0,"chunk":0}']);
+  });
+
+  it.each(TOPLIST_TRIGGERS)(
+    "summary $field > 0：入队 toplists 重建",
+    async ({ patch }) => {
+      vi.mocked(runRosterSync).mockResolvedValue({
+        ok: true,
+        summary: rosterSummary(patch),
+        touchedPlayerIds: [],
+      });
+      const env = envWith(fakeDb(), { CLUB_API_BASE: BASE });
+
+      await runCronTaskJob(env, buildCronTaskPayload({ task: "roster" }));
+
+      expect(enqueueReadModelRebuildSafe).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(enqueueReadModelRebuildSafe).mock.calls[0][1]).toBe(TOPLISTS);
+    },
+  );
+
+  it("同步成功但 summary 全 0：不入队 toplists，history 首片照常入队", async () => {
+    vi.mocked(runRosterSync).mockResolvedValue({
+      ok: true,
+      summary: rosterSummary(),
+      touchedPlayerIds: [],
+    });
+    const env = envWith(fakeDb(), { CLUB_API_BASE: BASE });
+
+    await runCronTaskJob(env, buildCronTaskPayload({ task: "roster" }));
+
+    expect(enqueueReadModelRebuildSafe).not.toHaveBeenCalled();
+    expect(successorPayloads()).toEqual(['{"task":"history","afterId":0,"chunk":0}']);
+  });
+
+  it("同步成功但 summary 为 null：不入队 toplists，history 首片照常入队", async () => {
+    const env = envWith(fakeDb(), { CLUB_API_BASE: BASE });
+
+    await runCronTaskJob(env, buildCronTaskPayload({ task: "roster" }));
+
+    expect(enqueueReadModelRebuildSafe).not.toHaveBeenCalled();
     expect(successorPayloads()).toEqual(['{"task":"history","afterId":0,"chunk":0}']);
   });
 });
