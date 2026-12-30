@@ -95,7 +95,9 @@
 
 | 100 | v5.30.1 | 分享卡字体回退兜底（8 秒超时 + 自动重绘）与挂载预热：①`src/lib/share.ts` 新增 `warmShareFonts` / `shareFontsReady` / `shareFontsTimeoutVersion`，`ensureShareFonts` 改为导出并将单次等待上限设为 8s（无 `document.fonts` 时立即返回）；②`ShareDialog` 新增「正在生成分享图…」加载态（`role="status"`）、出图前禁用保存按钮、字体超时后若字库到达则自动重绘一次并替换预览（重绘前保留旧图、序列号防旧异步覆盖、关闭/卸载后不再 setState），组件挂载时通过 `requestIdleCallback` 预热三套分享字体；③`styles.css` 新增 `.share-loading`，`index.html` 增加 `fonts.whleague.win` preconnect；字体托管与 `@font-face` 地址、`draw*` 签名均未改动。测试 230 文件（1 跳过）/ **2693 通过（8 跳过）**；typecheck/build 通过；无迁移。 | patch：分享卡字体回退时机的修复与稳定性增强，无接口/表结构变更、无字体托管变更 |
 
-**当前版本：v5.30.1**
+| 101 | v5.31.0 | 排名走势图三问题修复与分享卡中文字体分片：①单队/多队纵轴按联赛（或 chain 根阶段）队数下发 `rankDomainMax`，单队纵轴不再只到本队最差名次；②按 carry 链（record/points 且 multiplier>0，`source.from` 映射 offset）合成跨阶段连续走势，轮次用 `displayRound` 接续、公开积分榜与教练 `/me/season` 共用，异常链回退阶段内并下发 `rankTrendOverall`；③钉住气泡移入绘图区内绝对定位（自动翻转/夹紧、不撑高卡片），readout 改 sr-only aria-live，首次点击/触摸按 Recharts 3.11.3 点刻度几何解析轮次；④分享卡按卡片文本加载 Noto Sans SC 分片并修复空结果误判、字体目录缓存头与中文分片失败不阻断基础字体重绘；⑤合并 `docs/standings-rank-trend-spec` 存档；无迁移。测试 233 文件（1 跳过）/ **2780 通过（7 跳过）**；typecheck/build 通过（`index-CKDQCxBl.js` 38.99 kB / gzip 14.63 kB）。 | minor：修复走势图纵轴/跨阶段走势/窄屏气泡并补分享卡中文字体分片，无破坏性接口变更、无迁移 |
+
+**当前版本：v5.31.0**
 
 
 ## 落地位置
