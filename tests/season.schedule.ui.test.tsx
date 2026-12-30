@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation, useSearchParams } from "react-router";
+import { FeedbackProvider } from "../src/components/FeedbackProvider";
 import { SeasonScheduleEntry, SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
 import { boardMinWidth, BOARD_COL, BOARD_LANE_COL, BoardView, ProposalSheet } from "../src/pages/season/BoardView";
 import { displayRoundOf, roundDisplayOf, segmentRoundDisplay, type OverviewDto, type PreviewDto } from "../src/pages/season/data";
@@ -330,7 +331,7 @@ function mount(node: ReactNode) {
   document.body.appendChild(host);
   root = createRoot(host);
   act(() => {
-    root!.render(node);
+    root!.render(<FeedbackProvider>{node}</FeedbackProvider>);
   });
 }
 
@@ -349,6 +350,13 @@ async function click(el: Element) {
 
 function text(): string {
   return document.body.textContent ?? "";
+}
+
+/** 全局反馈 toast（FeedbackProvider 经 ModalPortal 渲染） */
+function toastText(): string {
+  return [...document.querySelectorAll<HTMLElement>(".toast-viewport .toast-item")]
+    .map((el) => el.textContent ?? "")
+    .join("\n");
 }
 
 function buttons(): HTMLButtonElement[] {
@@ -467,18 +475,23 @@ describe("赛季排期页 · 重做工作台", () => {
     });
     await flush();
   }
+  function confirmDialog(): HTMLElement {
+    const dialog = docQ<HTMLElement>(".feedback-confirm-dialog");
+    if (!dialog) throw new Error("确认弹层没有打开");
+    expect(dialog.getAttribute("role")).toBe("alertdialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    return dialog;
+  }
+  function confirmButton(label: string): HTMLButtonElement {
+    const dialog = confirmDialog();
+    const found = [...dialog.querySelectorAll<HTMLButtonElement>(".feedback-confirm-actions button")].find(
+      (b) => (b.textContent ?? "").trim() === label,
+    );
+    if (!found) throw new Error(`确认弹层里没有按钮「${label}」：${dialog.textContent}`);
+    return found;
+  }
   async function confirmModal() {
-    const modal =
-      docQ<HTMLElement>(".modal.confirm [role='dialog']") ??
-      [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find((d) =>
-        d.classList.contains("modal-dialog"),
-      ) ??
-      null;
-    if (!modal) throw new Error("确认弹层没有打开");
-    expect(modal.classList.contains("modal-dialog")).toBe(true);
-    const ok = [...modal.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "确认");
-    if (!ok) throw new Error(`确认弹层里没有确认按钮：${modal.textContent}`);
-    await click(ok);
+    await click(confirmButton("确认"));
   }
   async function setTextInput(el: HTMLInputElement, value: string) {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
@@ -594,10 +607,10 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(patch?.method).toBe("PATCH");
     expect(patch?.body).toEqual({ week: 1, day: 7, time: "18:00" });
     expect(apiCalls.filter((c) => c.path === "/api/admin/seasons/1/schedule").length).toBeGreaterThanOrEqual(2);
-    expect(docQ(".toast")?.textContent).toContain("已改期到 周日 18:00");
+    expect(toastText()).toContain("已改期到 周日 18:00");
   });
 
-  it("生成新排法：三套候选、指标与策略说明；用这套 → 自定义确认 → commit key/hash 并刷新", async () => {
+  it("生成新排法：三套候选、指标与策略说明；用这套 → 统一确认 → commit key/hash 并刷新", async () => {
     mountPage();
     await flush();
     await flush();
@@ -617,15 +630,16 @@ describe("赛季排期页 · 重做工作台", () => {
     await click(cards[0].querySelector<HTMLInputElement>('input[type="radio"]')!);
     expect(button("用这套排法").disabled).toBe(false);
     await click(button("用这套排法"));
-    // 自定义确认弹层（替代 window.confirm）
-    expect(docQ(".modal")).toBeTruthy();
+    // 统一确认弹层（全局 FeedbackProvider）
+    expect(confirmDialog().textContent).toContain("把方案 A 写进赛程？已开赛的场不动。");
+    expect(docQ(".modal.confirm")).toBeNull();
     await confirmModal();
     const commitCall = apiCalls.find((c) => c.path.endsWith("/commit"));
     expect(commitCall?.body).toEqual({ key: "A", hash: HASH_A });
-    expect(docQ(".toast")?.textContent).toContain("已应用方案 A");
+    expect(toastText()).toContain("已应用方案 A");
   });
 
-  it("公布：整季硬冲突时禁用；无硬冲突经自定义确认后 POST publish 并刷新", async () => {
+  it("公布：整季硬冲突时禁用；无硬冲突经统一确认后 POST publish 并刷新", async () => {
     apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
       apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
       const base = overviewFixture();
@@ -645,14 +659,44 @@ describe("赛季排期页 · 重做工作台", () => {
     const publishBtn = button("公布第 2 版");
     expect(publishBtn.disabled).toBe(false);
     await click(publishBtn);
-    expect(docQ(".modal")).toBeTruthy();
+    expect(confirmDialog().textContent).toContain("公布版本 r2 并锁定它覆盖的段？");
     await confirmModal();
     const call = apiCalls.find((c) => c.path.endsWith("/publish"));
     expect(call?.body).toEqual({ revision: 2 });
-    expect(docQ(".toast")?.textContent).toContain("已公布 r2");
+    expect(toastText()).toContain("已公布 r2");
   });
 
-  it("toast 经 Portal 渲染在 #root 之外：Modal 打开使 #root inert 时仍可读，live region 持续挂载", async () => {
+  it("版本恢复：danger 确认初始焦点在取消，取消不提交，确认后 POST restore 并出 toast", async () => {
+    mountPage();
+    await flush();
+    await flush();
+    await click(button("版本记录 2"));
+    const restoreBtn = [...document.querySelectorAll<HTMLButtonElement>(".rev-list button")].find(
+      (b) => b.title === "回滚到版本 r1",
+    )!;
+    expect(restoreBtn).toBeTruthy();
+    restoreBtn.focus();
+    await click(restoreBtn);
+
+    const dialog = confirmDialog();
+    expect(dialog.querySelector(".feedback-confirm-message")?.textContent).toBe(
+      "回滚到版本 r1？已开赛的场不动，锁定段时刻不同会被拒绝。",
+    );
+    expect(confirmButton("确认").classList.contains("btn-danger")).toBe(true);
+    expect(document.activeElement).toBe(confirmButton("取消"));
+    await click(confirmButton("取消"));
+    expect(docQ(".feedback-confirm-dialog")).toBeNull();
+    expect(apiCalls.some((c) => c.path.endsWith("/schedule/restore/1"))).toBe(false);
+    expect(docQ(".modal")).toBeTruthy(); // 版本记录弹层仍在
+
+    await click(restoreBtn);
+    await confirmModal();
+    const call = apiCalls.find((c) => c.path.endsWith("/schedule/restore/1"));
+    expect(call?.method).toBe("POST");
+    expect(toastText()).toContain("已回滚到 r1");
+  });
+
+  it("toast 经 Provider Portal 渲染在 #root 之外：Modal 打开使 #root inert 时仍可读，live region 持续挂载", async () => {
     apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
       apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
       const base = overviewFixture();
@@ -671,28 +715,32 @@ describe("赛季排期页 · 重做工作台", () => {
     await flush();
     await flush();
 
-    const liveRegion = () => document.querySelector<HTMLElement>("[data-whl-portal] .toast");
-    const initial = liveRegion()!;
+    const viewport = () => document.querySelector<HTMLElement>(".toast-viewport");
+    const polite = () => document.querySelector<HTMLElement>('.toast-region[role="status"]');
+    const assertive = () => document.querySelector<HTMLElement>('.toast-region[role="alert"]');
+    const initial = viewport()!;
     expect(initial).toBeTruthy();
-    expect(initial.getAttribute("role")).toBe("status");
-    expect(initial.getAttribute("aria-live")).toBe("polite");
-    expect(initial.textContent).toBe("");
+    // 两个 live region 常驻：info→polite(status)，error→assertive(alert)
+    expect(polite()!.getAttribute("aria-live")).toBe("polite");
+    expect(assertive()!.getAttribute("aria-live")).toBe("assertive");
+    expect(toastText()).toBe("");
     expect(host!.contains(initial)).toBe(false);
     expect(initial.closest("#root")).toBeNull();
     expect(initial.parentElement?.hasAttribute("data-whl-portal")).toBe(true);
-    expect(initial.parentElement?.classList.contains("sp-page")).toBe(true);
+    // 全局反馈不依赖 .sp-page 作用域
+    expect(initial.parentElement?.classList.contains("sp-page")).toBe(false);
 
     await click(button("公布第 2 版"));
     expect(host!.hasAttribute("inert")).toBe(true);
-    const whileOpen = liveRegion()!;
-    expect(whileOpen).toBe(initial);
-    expect(whileOpen.closest("[inert]")).toBeNull();
-    expect(host!.contains(whileOpen)).toBe(false);
+    expect(viewport()).toBe(initial);
+    expect(viewport()!.closest("[inert]")).toBeNull();
+    expect(host!.contains(viewport()!)).toBe(false);
 
     await confirmModal();
     expect(host!.hasAttribute("inert")).toBe(false);
-    expect(liveRegion()!.textContent).toContain("已公布 r2");
-    expect(host!.contains(liveRegion()!)).toBe(false);
+    expect(toastText()).toContain("已公布 r2");
+    expect(document.querySelector(".toast-viewport .toast-item")).toBeTruthy();
+    expect(host!.contains(viewport()!)).toBe(false);
   });
 
   it("公布禁用：整季硬冲突时 disabled 且 title 给出原因", async () => {
@@ -764,14 +812,19 @@ describe("赛季排期页 · 重做工作台", () => {
     await flush();
     await flush();
     await click(button("用这套排法"));
-    const modals = [...document.querySelectorAll<HTMLElement>(".modal")];
-    expect(modals).toHaveLength(2);
-    const confirm = docQ<HTMLElement>(".modal.confirm");
-    expect(confirm).toBeTruthy();
-    expect(confirm!.textContent).toContain("把方案 A 写进赛程");
-    const cancel = [...confirm!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "取消")!;
-    await click(cancel);
+    // 统一确认层（FeedbackProvider）叠在候选弹层之上，不再复用页内 .modal
     expect(docQ(".modal.confirm")).toBeNull();
+    expect([...document.querySelectorAll<HTMLElement>(".modal")]).toHaveLength(1);
+    expect(confirmDialog().textContent).toContain("把方案 A 写进赛程");
+    // 确认层开着按 Esc：只关确认层（取消），候选弹层仍在
+    await pressEscape();
+    expect(docQ(".feedback-confirm-dialog")).toBeNull();
+    expect(docQ(".modal")).toBeTruthy();
+    // 再次打开确认层并取消：候选弹层仍在
+    await click(button("用这套排法"));
+    expect(confirmDialog().textContent).toContain("把方案 A 写进赛程");
+    await click(confirmButton("取消"));
+    expect(docQ(".feedback-confirm-dialog")).toBeNull();
     expect(docQ(".modal")).toBeTruthy(); // 候选弹层仍在
     await pressEscape();
     expect(docQ(".modal")).toBeNull();
@@ -863,7 +916,7 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(docQ(".modal")).toBeNull();
   });
 
-  it("confirm 弹层：aria/初始焦点、Esc 与遮罩取消不提交、确认提交、焦点归还触发按钮", async () => {
+  it("confirm 弹层：全局 alertdialog 的 aria/初始焦点（danger 落取消）、Esc 与遮罩取消不提交、确认提交、焦点归还触发按钮", async () => {
     apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
       apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
       if (path === "/api/admin/seasons/1/schedule") return overviewFixture();
@@ -877,34 +930,38 @@ describe("赛季排期页 · 重做工作台", () => {
     trigger.focus();
     await click(trigger);
 
-    const layer = docQ(".modal.confirm")!;
+    const dialog = confirmDialog();
+    expect(dialog.classList.contains("feedback-confirm-dialog")).toBe(true);
+    const layer = dialog.closest<HTMLElement>("[data-whl-modal-layer]")!;
     expect(layer).toBeTruthy();
-    expect(layer.closest("[data-whl-modal-layer]")?.classList.contains("sp-page")).toBe(true);
-    expect(layer.getAttribute("role")).toBeNull(); // role 在 .modal-dialog 上
-    const dialog = docQ<HTMLElement>(".modal.confirm .modal-dialog")!;
-    expect(dialog.classList.contains("narrow")).toBe(true);
-    expect(dialog.getAttribute("role")).toBe("dialog");
-    expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(dialog.getAttribute("aria-labelledby")).toBe("sp-confirm-title");
-    expect(dialog.contains(document.getElementById("sp-confirm-title")!)).toBe(true);
-    // 初始焦点落在面板本身
-    expect(document.activeElement).toBe(dialog);
-
-    // Esc → resolveConfirm(false)：不提交，焦点归还触发按钮
-    await pressEscape();
+    // 全局确认层不套 .sp-page 作用域；旧自定义 .modal.confirm 不再出现
+    expect(layer.classList.contains("sp-page")).toBe(false);
     expect(docQ(".modal.confirm")).toBeNull();
+    const title = dialog.querySelector<HTMLElement>(".feedback-confirm-title")!;
+    const message = dialog.querySelector<HTMLElement>(".feedback-confirm-message")!;
+    expect(dialog.getAttribute("aria-labelledby")).toBe(title.id);
+    expect(dialog.getAttribute("aria-describedby")).toBe(message.id);
+    expect(title.textContent).toBe("确认操作");
+    expect(message.textContent).toContain("里未开赛的时刻？已开赛的场次不受影响。");
+    // danger：确认按钮 btn-danger，初始焦点落在取消
+    expect(confirmButton("确认").classList.contains("btn-danger")).toBe(true);
+    expect(document.activeElement).toBe(confirmButton("取消"));
+
+    // Esc → 取消：不提交，焦点归还触发按钮
+    await pressEscape();
+    expect(docQ(".feedback-confirm-dialog")).toBeNull();
     expect(apiCalls.some((c) => c.method === "DELETE")).toBe(false);
     expect(document.activeElement).toBe(trigger);
 
     // 遮罩 mousedown → 取消：不提交，焦点归还触发按钮
     await click(trigger);
-    expect(docQ(".modal.confirm")).toBeTruthy();
-    await backdropMouseDown(docQ(".modal.confirm .modal-backdrop"));
-    expect(docQ(".modal.confirm")).toBeNull();
+    expect(confirmDialog()).toBeTruthy();
+    await backdropMouseDown(docQ(".feedback-confirm-backdrop"));
+    expect(docQ(".feedback-confirm-dialog")).toBeNull();
     expect(apiCalls.some((c) => c.method === "DELETE")).toBe(false);
     expect(document.activeElement).toBe(trigger);
 
-    // 确认按钮 → resolveConfirm(true)：提交清空
+    // 确认按钮 → true：提交清空
     await click(trigger);
     await confirmModal();
     const call = apiCalls.find((c) => c.path === "/api/admin/tournaments/13/windows/201/schedule");
@@ -1105,16 +1162,17 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(apply.disabled).toBe(false);
 
     await click(apply);
-    let confirm = docQ<HTMLElement>(".modal.confirm")!;
+    const confirm = confirmDialog();
     expect(confirm.textContent).toContain("只重排选中的段");
-    const cancel = [...confirm.querySelectorAll("button")].find((b) => b.textContent?.trim() === "取消")!;
-    await click(cancel);
+    // default tone：初始焦点落在确认
+    expect(document.activeElement).toBe(confirmButton("确认"));
+    await click(confirmButton("取消"));
     await flush();
     expect(apiCalls.some((c) => c.path.endsWith("/commit"))).toBe(false);
     expect(button("应用这套")).toBeTruthy();
 
     await click(button("应用这套"));
-    confirm = docQ<HTMLElement>(".modal.confirm")!;
+    expect(confirmDialog().textContent).toContain("只重排选中的段");
     await confirmModal();
     const commit = apiCalls.find((c) => c.path.endsWith("/commit"));
     expect(commit?.body).toEqual({ key: "A", hash: HASH_A, segmentIds: [211] });

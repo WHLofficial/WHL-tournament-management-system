@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router";
+import { FeedbackProvider } from "../src/components/FeedbackProvider";
 import { SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
 import { PinDialog } from "../src/pages/season/BoardView";
 import { ApiError } from "../src/api";
@@ -266,11 +267,13 @@ async function mountPage(): Promise<void> {
   root = createRoot(host);
   await act(async () => {
     root?.render(
-      <MemoryRouter initialEntries={["/admin/seasons/1/schedule?view=board"]}>
-        <Routes>
-          <Route path="/admin/seasons/:seasonId/schedule" element={<SeasonSchedulePage />} />
-        </Routes>
-      </MemoryRouter>,
+      <FeedbackProvider>
+        <MemoryRouter initialEntries={["/admin/seasons/1/schedule?view=board"]}>
+          <Routes>
+            <Route path="/admin/seasons/:seasonId/schedule" element={<SeasonSchedulePage />} />
+          </Routes>
+        </MemoryRouter>
+      </FeedbackProvider>,
     );
   });
   await flush();
@@ -627,7 +630,9 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     await click([...dialog()!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "保存钉子")!);
 
     expect(dialog()!.textContent).toContain("钉子冲突：第 2 天 18:00 档超出容量 2/1");
-    expect(document.querySelector(".toast")?.textContent).toContain("钉子冲突：第 2 天 18:00 档超出容量 2/1");
+    expect(document.querySelector(".toast-viewport .toast-item")?.textContent).toContain(
+      "钉子冲突：第 2 天 18:00 档超出容量 2/1",
+    );
   });
 
   it("候选排法备注：「已钉 N 场」只出现在有钉子的候选上（缺键也当 0）", async () => {

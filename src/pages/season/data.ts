@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CompetitionType, SeasonStatus } from "../../../shared/types";
 import { ApiError, api } from "../../api";
+import { confirmAction } from "../../lib/feedback";
 
 // —— 后端 DTO（worker/routes/admin/kickoffSeason.ts 的响应形状）——
 
@@ -490,10 +491,7 @@ export function pinErrorMessage(e: unknown): string {
  * 赛季排期总览 hook：GET /api/admin/seasons/:id/schedule + 四个写操作。
  * seasonId 来自路由参数（不再走 /windows 反查）；沿用 seasonIdRef 防旧响应覆盖新总览。
  */
-export function useSeasonSchedule(
-  seasonId: number,
-  ask?: (message: string) => Promise<boolean>,
-) {
+export function useSeasonSchedule(seasonId: number) {
   const [overview, setOverview] = useState<OverviewDto | null>(null);
   const [preview, setPreview] = useState<PreviewDto | null>(null);
   const [busy, setBusy] = useState(false);
@@ -501,14 +499,6 @@ export function useSeasonSchedule(
   const [msg, setMsg] = useState<string | null>(null);
   const [ruleImpact, setRuleImpact] = useState<RuleImpactDto | null>(null);
   // 赛季切换后旧请求可能晚回来；用 ref 记当前赛季，别让旧响应覆盖新总览。
-  const askRef = useRef(ask);
-  useEffect(() => {
-    askRef.current = ask;
-  }, [ask]);
-  const confirm = useCallback(
-    async (message: string) => (askRef.current ? askRef.current(message) : window.confirm(message)),
-    [],
-  );
   const seasonIdRef = useRef(seasonId);
   useEffect(() => {
     seasonIdRef.current = seasonId;
@@ -624,7 +614,7 @@ export function useSeasonSchedule(
   const commitCandidate = (candidate: CandidateDto, segmentIds?: number[]) =>
     act(async () => {
       const scope = segmentIds ? `（只重排选中的段）` : "";
-      if (!(await confirm(`把方案 ${candidate.key} 写进赛程${scope}？已开赛的场不动。`))) return null;
+      if (!(await confirmAction(`把方案 ${candidate.key} 写进赛程${scope}？已开赛的场不动。`))) return null;
       const c = await api<CommitDto>(`/api/admin/seasons/${seasonId}/schedule/commit`, {
         method: "POST",
         body: { key: candidate.key, hash: candidate.hash, ...(segmentIds ? { segmentIds } : {}) },
@@ -650,7 +640,7 @@ export function useSeasonSchedule(
         return `这一段还没排满（方案 ${best.key} 未落档 ${best.unplacedMatchIds.length} 场），先补池子/调整窗口`;
       // 局部预览的 metrics 仍是全季口径，别段的 hard 不该卡这一段；
       // 能不能提交交给后端按 segmentIds 过滤后的 gate 判定。
-      if (!(await confirm(`把「${label}」重排成方案 ${best.key}？只动这一段，已开赛/已公布的场不动。`))) return null;
+      if (!(await confirmAction(`把「${label}」重排成方案 ${best.key}？只动这一段，已开赛/已公布的场不动。`))) return null;
       const c = await api<CommitDto>(`/api/admin/seasons/${seasonId}/schedule/commit`, {
         method: "POST",
         body: { key: best.key, hash: best.hash, segmentIds: [segmentId] },
@@ -664,7 +654,7 @@ export function useSeasonSchedule(
   const publishRevision = (rev: RevisionDto) =>
     act(async () => {
       if (rev.seasonId !== seasonId) return "版本不属于当前赛季，请刷新后再试";
-      if (!(await confirm(`公布版本 r${rev.revision} 并锁定它覆盖的段？`))) return null;
+      if (!(await confirmAction(`公布版本 r${rev.revision} 并锁定它覆盖的段？`))) return null;
       const r = await api<{ lockedSegmentIds: number[]; alreadyPublished?: boolean }>(
         `/api/admin/seasons/${seasonId}/schedule/publish`,
         { method: "POST", body: { revision: rev.revision } },
@@ -679,7 +669,13 @@ export function useSeasonSchedule(
   const restoreRevision = (rev: RevisionDto) =>
     act(async () => {
       if (rev.seasonId !== seasonId) return "版本不属于当前赛季，请刷新后再试";
-      if (!(await confirm(`回滚到版本 r${rev.revision}？已开赛的场不动，锁定段时刻不同会被拒绝。`))) return null;
+      if (
+        !(await confirmAction({
+          message: `回滚到版本 r${rev.revision}？已开赛的场不动，锁定段时刻不同会被拒绝。`,
+          tone: "danger",
+        }))
+      )
+        return null;
       const r = await api<RestoreDto>(`/api/admin/seasons/${seasonId}/schedule/restore/${rev.revision}`, {
         method: "POST",
       });

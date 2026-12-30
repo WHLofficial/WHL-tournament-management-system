@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api } from "../../api";
 import { fmtDateTime } from "../../lib/datetime";
+import { confirmAction, toast } from "../../lib/feedback";
 import {
   pickBest,
   revisionStatusText,
@@ -24,7 +25,7 @@ import { ExplainPanel, PinDialog } from "./BoardView";
 import { SeasonRulesDrawer } from "./SeasonRulesDrawer";
 import { SeasonStatusBar } from "./SeasonStatusBar";
 import { CalendarEditor } from "./CalendarEditor";
-import { Modal, ModalPortal } from "../../components/Modal";
+import { Modal } from "../../components/Modal";
 import "./scheduleRedesign.css";
 
 const WD = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"] as const;
@@ -288,17 +289,7 @@ export function SeasonSchedulePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const narrow = useMediaQuery("(max-width: 1080px)");
 
-  const [confirmReq, setConfirmReq] = useState<{ message: string; resolve: (v: boolean) => void } | null>(null);
-  const ask = useCallback(
-    (message: string) => new Promise<boolean>((resolve) => setConfirmReq({ message, resolve })),
-    [],
-  );
-  const resolveConfirm = (ok: boolean) => {
-    confirmReq?.resolve(ok);
-    setConfirmReq(null);
-  };
-
-  const hook = useSeasonSchedule(seasonId, ask);
+  const hook = useSeasonSchedule(seasonId);
   const admin = useSeasonAdmin(seasonId);
   const {
     overview,
@@ -350,15 +341,13 @@ export function SeasonSchedulePage() {
     error: null,
   });
   const explainSeq = useRef(0);
-  const toastTimer = useRef<number | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
 
   const workBusy = busy || localBusy;
   const settled = admin.current?.status === "settled";
 
   const confirmLeaveEditor = async (): Promise<boolean> => {
     if (!calendarEditorOpen || !editorDirty) return true;
-    return ask("赛历有未保存修改，确定离开？");
+    return confirmAction({ message: "赛历有未保存修改，确定离开？", tone: "danger" });
   };
   const openRules = () => {
     void (async () => {
@@ -372,13 +361,7 @@ export function SeasonSchedulePage() {
   };
 
   useEffect(() => {
-    if (!msg) return;
-    setToast(msg);
-    if (toastTimer.current != null) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 4200);
-    return () => {
-      if (toastTimer.current != null) window.clearTimeout(toastTimer.current);
-    };
+    if (msg) toast(msg, { duration: 4200 });
   }, [msg]);
 
   useEffect(() => {
@@ -613,7 +596,10 @@ export function SeasonSchedulePage() {
   };
 
   const clearSegment = async (seg: SegmentDto) => {
-    const ok = await ask(`清空「${segTitle(overview!, seg)}」里未开赛的时刻？已开赛的场次不受影响。`);
+    const ok = await confirmAction({
+      message: `清空「${segTitle(overview!, seg)}」里未开赛的时刻？已开赛的场次不受影响。`,
+      tone: "danger",
+    });
     if (!ok) return;
     await runDirect(
       () => api(`/api/admin/tournaments/${seg.tournamentId}/windows/${seg.id}/schedule`, { method: "DELETE" }),
@@ -1561,30 +1547,6 @@ export function SeasonSchedulePage() {
           </Modal>
         )}
 
-        {confirmReq && (
-          <Modal
-            labelledBy="sp-confirm-title"
-            scopeClassName="sp-page"
-            layerClassName="modal confirm"
-            backdropClassName="modal-backdrop"
-            dialogClassName="modal-dialog narrow"
-            closeOnEsc
-            closeOnBackdrop
-            onRequestClose={() => resolveConfirm(false)}
-          >
-            <div className="modal-head">
-              <div><h2 id="sp-confirm-title">确认操作</h2></div>
-            </div>
-            <div className="modal-body">
-              <p className="confirm-text">{confirmReq.message}</p>
-            </div>
-            <div className="modal-foot">
-              <button className="btn" type="button" onClick={() => resolveConfirm(false)}>取消</button>
-              <button className="btn primary" type="button" onClick={() => resolveConfirm(true)}>确认</button>
-            </div>
-          </Modal>
-        )}
-
         <SeasonRulesDrawer
           open={rulesOpen}
           rules={overview.rules}
@@ -1946,19 +1908,12 @@ export function SeasonSchedulePage() {
               setEditorDirty(false);
             }}
             onDirtyChange={setEditorDirty}
-            ask={ask}
             onSaved={async () => {
               await admin.loadWindows();
               await refresh();
             }}
           />
         )}
-
-        <ModalPortal scopeClassName="sp-page">
-          <div className={`toast${toast ? " show" : ""}`} role="status" aria-live="polite">
-            {toast}
-          </div>
-        </ModalPortal>
       </div>
     </main>
   );

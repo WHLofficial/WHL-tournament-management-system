@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router";
+import { FeedbackProvider } from "../src/components/FeedbackProvider";
 import { BoardInspector } from "../src/pages/season/BoardView";
 import { SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
 import {
@@ -112,6 +113,7 @@ function unmountCurrent(): void {
   host = null;
   // 兜底清掉测试中断时残留的 Portal 层与滚动锁
   for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  for (const el of document.querySelectorAll("[data-whl-portal]")) el.remove();
   document.body.style.overflow = "";
 }
 
@@ -136,11 +138,13 @@ async function mountPage(): Promise<void> {
   root = createRoot(host);
   await act(async () => {
     root?.render(
-      <MemoryRouter initialEntries={["/admin/seasons/1/schedule?view=board"]}>
-        <Routes>
-          <Route path="/admin/seasons/:seasonId/schedule" element={<SeasonSchedulePage />} />
-        </Routes>
-      </MemoryRouter>,
+      <FeedbackProvider>
+        <MemoryRouter initialEntries={["/admin/seasons/1/schedule?view=board"]}>
+          <Routes>
+            <Route path="/admin/seasons/:seasonId/schedule" element={<SeasonSchedulePage />} />
+          </Routes>
+        </MemoryRouter>
+      </FeedbackProvider>,
     );
   });
   await flush();

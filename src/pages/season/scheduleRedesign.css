@@ -391,14 +391,8 @@
 
 .sp-page .notes-more {margin-top:2px}
 
-/* ---------- footer / toast ---------- */
+/* ---------- footer ---------- */
 .sp-page .page-foot {margin-top:22px;text-align:center;font-size:12px;color:var(--faint);line-height:1.6}
-.sp-page .toast {
-  position:fixed;left:50%;bottom:26px;transform:translate(-50%,10px);z-index:200;
-  background:var(--ink);color:#fff;border-radius:8px;padding:10px 16px;font-size:13px;line-height:1.45;
-  box-shadow:0 10px 30px rgba(6,18,12,.25);opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;max-width:min(92vw,520px);
-}
-.sp-page .toast.show {opacity:1;transform:translate(-50%,0)}
 
 /* ---------- responsive ---------- */
 @media (max-width:1180px){
