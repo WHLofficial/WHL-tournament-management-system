@@ -13,6 +13,9 @@ import { applyMigrations, createTestD1, createTestKV, insertPlayer, sqlAll, sqlG
 import { drainFinish } from "./finishDrain";
 import { fullEnv as fullSeasonEnv, routeEnvOf } from "./kickoff-season.fixtures";
 
+// 并行全量运行时这组重 SQLite fixture/多请求测试会超过默认 5s；仅本文件放宽，非逻辑挂死。
+vi.setConfig({ testTimeout: 20_000 });
+
 type Env = Record<string, unknown>;
 
 // T6b1：赛程写路径不再请求内重算/直接入队读模型，统一入队 injury-recalc scan；
