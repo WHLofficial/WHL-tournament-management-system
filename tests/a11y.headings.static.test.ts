@@ -156,9 +156,11 @@ describe("M3 标题层级：MyTeam 子树 h3→h2", () => {
 describe("M3 标题层级：CSS 保持原视觉", () => {
   const css = readFileSync("src/styles.css", "utf8");
 
-  it(".page-head h1 沿用原 h2 的字号与间距", () => {
-    expect(css).toMatch(/\.page-head h1,\s*\.page-head h2\s*\{[^}]*margin:\s*4px 0/);
-    expect(css).toMatch(/\.page-head h1\s*\{[^}]*font-size:\s*1\.5em/);
+  it(".page-head h1 沿用原 h2 的字号与间距且不覆盖 .mt-h1", () => {
+    expect(css).toMatch(/\.page-head h1:not\(\.mt-h1\),\s*\.page-head h2\s*\{[^}]*margin:\s*4px 0/);
+    expect(css).toMatch(/\.page-head h1:not\(\.mt-h1\)\s*\{[^}]*font-size:\s*1\.5em/);
+    expect(css).toMatch(/\.mt-h1\s*\{[^}]*font-size:\s*32px/);
+    expect(css).toMatch(/\.mt-h1\s*\{[^}]*margin:\s*6px 0 4px/);
   });
 
   it(".auth-card h1 沿用原 h2 的字体、字号、字重与边距", () => {
