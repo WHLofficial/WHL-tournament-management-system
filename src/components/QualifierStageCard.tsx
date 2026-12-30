@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
+import { confirmAction } from "../lib/feedback";
 import type {
   MatchDTO,
   StageDTO,
@@ -172,7 +173,7 @@ export default function QualifierStageCard({
     });
 
   const clear = async () => {
-    if (!window.confirm("清空资格赛全部场次？")) return;
+    if (!(await confirmAction({ message: "清空资格赛全部场次？", tone: "danger" }))) return;
     try {
       await api(
         `/api/admin/tournaments/${detail.tournament.id}/stages/${stage.id}/qualifier`,

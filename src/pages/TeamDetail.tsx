@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api } from "../api";
+import { confirmAction, toast } from "../lib/feedback";
 import { Page, SubmitButton, useSubmit } from "../components/ui";
 import { TeamLogo } from "../components/TeamLogo";
 import { InjuryRegPanel } from "../components/InjuryRegPanel";
@@ -88,17 +89,17 @@ export function TeamDetailPage() {
       setNewCode(r.code);
       await reload();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "生成失败");
+      toast(err instanceof Error ? err.message : "生成失败", { tone: "error" });
     }
   }
 
   async function unbind(m: MemberRow) {
-    if (!window.confirm(`将「${m.name}」移出球队？`)) return;
+    if (!(await confirmAction({ message: `将「${m.name}」移出球队？`, tone: "danger" }))) return;
     try {
       await api(`/api/admin/teams/${teamId}/members/${m.userId}`, { method: "DELETE" });
       await reload();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "解绑失败");
+      toast(err instanceof Error ? err.message : "解绑失败", { tone: "error" });
     }
   }
 
@@ -111,7 +112,7 @@ export function TeamDetailPage() {
       });
       await reload();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "上传失败");
+      toast(err instanceof Error ? err.message : "上传失败", { tone: "error" });
     }
   }
 
@@ -120,7 +121,7 @@ export function TeamDetailPage() {
       await api(`/api/admin/teams/${teamId}/logo`, { method: "DELETE" });
       await reload();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "删除失败");
+      toast(err instanceof Error ? err.message : "删除失败", { tone: "error" });
     }
   }
   useEffect(() => {
