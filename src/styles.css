@@ -179,6 +179,19 @@ h1,
 .skip-link:focus { transform: none; }
 #main-content:focus { outline: none; }
 
+/* 全局视觉隐藏工具类（读屏可读、布局不可见）：顶栏登出播报等 live region 用 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ---- 顶栏：记分牌墨绿横带 ---- */
 .topbar {
   display: flex;
@@ -447,7 +460,7 @@ button.btn.ghost:hover:not(:disabled) {
   color: var(--pitch);
   font-weight: 600;
 }
-.user-menu-nav + .user-menu-head {
+.user-menu-nav + [role="group"] .user-menu-head {
   margin-top: 6px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
@@ -536,6 +549,11 @@ button.btn.ghost:hover:not(:disabled) {
   color: var(--muted);
   white-space: nowrap;
 }
+/* 时区按钮组：保持纵向排列、按钮铺满整行（与原直接挂在弹层下的视觉一致） */
+.user-menu [role="group"] {
+  display: flex;
+  flex-direction: column;
+}
 .user-menu button {
   padding: 8px 10px;
   border: none;
@@ -551,7 +569,7 @@ button.btn.ghost:hover:not(:disabled) {
 .user-menu button:hover {
   background: var(--chalk);
 }
-.user-menu button[aria-checked="true"] {
+.user-menu button[aria-pressed="true"] {
   color: var(--pitch);
   font-weight: 600;
 }

@@ -91,6 +91,8 @@ describe("顶栏单一 ≡ 菜单（窄屏导航并入用户菜单）", () => {
     authMock.mockReturnValue(authState({ user: SUPER }));
     mountTopBar();
     expect(host!.querySelector("button.user-menu-btn")).toBeTruthy();
+    expect(menuBtn().getAttribute("aria-controls")).toBe("user-menu-panel");
+    expect(menuBtn().getAttribute("aria-haspopup")).toBeNull();
     expect(host!.querySelector("button.nav-toggle-btn")).toBeNull();
     expect(host!.querySelector(".nav-toggle-wrap")).toBeNull();
     expect(host!.querySelector(".nav-panel")).toBeNull();
@@ -102,6 +104,9 @@ describe("顶栏单一 ≡ 菜单（窄屏导航并入用户菜单）", () => {
     authMock.mockReturnValue(authState({ user: SUPER }));
     mountTopBar("/tactics");
     openMenu();
+    expect(menuPanel()?.id).toBe("user-menu-panel");
+    expect(menuPanel()?.getAttribute("role")).toBeNull();
+    expect(host!.querySelector('[role="menu"], [role="menuitem"], [role="menuitemradio"], [aria-checked]')).toBeNull();
     expect(navLabels()).toEqual([
       "战术板",
       "我的球队",
@@ -146,8 +151,60 @@ describe("顶栏单一 ≡ 菜单（窄屏导航并入用户菜单）", () => {
     const flat = [...host!.querySelectorAll(".nav-links a")].map((a) => a.textContent);
     expect(flat).toEqual(["战术板", "我的球队", "赛事管理", "赛季排期", "球队库", "伤停管理"]);
     openMenu();
-    expect(host!.querySelectorAll('.user-menu [role="menuitemradio"]')).toHaveLength(3);
+    expect(host!.querySelectorAll(".user-menu button[aria-pressed]")).toHaveLength(3);
+    expect(host!.querySelectorAll('.user-menu [role="group"] button')).toHaveLength(3);
+    expect(host!.querySelector('.user-menu [role="group"]')?.getAttribute("aria-labelledby")).toBe("user-menu-tz-label");
     expect(host!.querySelector(".user-menu-nav")).toBeTruthy();
+    expect(host!.querySelector('.user-menu [role="menuitemradio"], .user-menu [aria-checked]')).toBeNull();
+  });
+
+  it("superadmin 账号与审计展开面板：aria-controls/id、无 menu 角色、Esc 关闭归还焦点、点外部关闭", () => {
+    authMock.mockReturnValue(authState({ user: SUPER }));
+    mountTopBar();
+    const accountBtn = host!.querySelector("button.nav-menu-btn") as HTMLButtonElement;
+    expect(accountBtn).toBeTruthy();
+    expect(accountBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(accountBtn.getAttribute("aria-controls")).toBe("nav-account-menu");
+    expect(accountBtn.getAttribute("aria-haspopup")).toBeNull();
+
+    act(() => {
+      accountBtn.click();
+    });
+    expect(accountBtn.getAttribute("aria-expanded")).toBe("true");
+    const panel = host!.querySelector("#nav-account-menu") as HTMLElement;
+    expect(panel).toBeTruthy();
+    expect(panel.getAttribute("role")).toBeNull();
+    expect(panel.querySelector('[role="menu"], [role="menuitem"], [role="menuitemradio"]')).toBeNull();
+    expect([...panel.querySelectorAll("a")].map((a) => a.textContent)).toEqual([
+      "注册码",
+      "账号管理",
+      "审计日志",
+    ]);
+
+    // 焦点在面板内时 Esc：关闭并归还触发按钮
+    const link = panel.querySelector("a") as HTMLAnchorElement;
+    link.focus();
+    expect(document.activeElement).toBe(link);
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(host!.querySelector("#nav-account-menu")).toBeNull();
+    expect(accountBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(accountBtn);
+
+    // 点外部关闭且不抢焦点
+    act(() => {
+      accountBtn.click();
+    });
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    outside.focus();
+    act(() => {
+      outside.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(host!.querySelector("#nav-account-menu")).toBeNull();
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
   });
 
   it("CSS：.user-menu-nav 默认隐藏，三档媒体块各自显示；旧折叠导航样式已移除", () => {

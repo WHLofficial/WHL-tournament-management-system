@@ -24,19 +24,25 @@ export function TopBar() {
   const isAdmin = user?.role === "admin" || user?.role === "superadmin";
   // 登出两段式确认：点一下进入待确认，再点才真登出，5 秒不点自动还原
   const [confirming, setConfirming] = useState(false);
+  // 登出状态播报（常驻 polite live region）：确认提示 / 超时提示，关闭菜单时清空
+  const [logoutNotice, setLogoutNotice] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const accountBtnRef = useRef<HTMLButtonElement | null>(null);
   const timer = useRef<number | null>(null);
   useEffect(() => {
     return () => {
       if (timer.current !== null) window.clearTimeout(timer.current);
     };
   }, []);
-  // 下拉：Esc 关闭、点外部关闭、换页自动收起
+  // 下拉：Esc 关闭并归还焦点、点外部关闭（不抢焦点）、换页自动收起
   useEffect(() => {
     if (!menuOpen) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setMenuOpen(false);
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+        accountBtnRef.current?.focus();
+      }
     }
     function onDown(e: MouseEvent) {
       if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
@@ -53,10 +59,14 @@ export function TopBar() {
   const tz = useTzPref();
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const userBtnRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!userMenuOpen) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setUserMenuOpen(false);
+      if (e.key === "Escape") {
+        setUserMenuOpen(false);
+        userBtnRef.current?.focus();
+      }
     }
     function onDown(e: MouseEvent) {
       if (!userMenuRef.current?.contains(e.target as Node)) setUserMenuOpen(false);
@@ -72,13 +82,34 @@ export function TopBar() {
     setMenuOpen(false);
     setUserMenuOpen(false);
   }, [pathname]);
+  // ≡ 菜单关闭（Esc / 点外部 / 路由 / 打开账号面板）时若仍在确认态：清 timer、复位并清播报。
+  // 超时发生在菜单保持展开期间，不触发本 effect，超时提示不会被立刻清掉。
+  useEffect(() => {
+    if (userMenuOpen) return;
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    setConfirming(false);
+    setLogoutNotice("");
+  }, [userMenuOpen]);
   function requestLogout() {
     if (!confirming) {
       setConfirming(true);
-      timer.current = window.setTimeout(() => setConfirming(false), 5000);
+      setLogoutNotice("再点一次确认退出，5 秒内自动取消");
+      timer.current = window.setTimeout(() => {
+        timer.current = null;
+        setConfirming(false);
+        setLogoutNotice("退出确认已超时，已取消");
+      }, 5000);
       return;
     }
-    if (timer.current !== null) window.clearTimeout(timer.current);
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    setConfirming(false);
+    setLogoutNotice("");
     void logout();
     // 登出已生效，别让弹层停在匿名态；确认文案只在菜单内展示，一击后仍保持展开
     setUserMenuOpen(false);
@@ -152,11 +183,15 @@ export function TopBar() {
           /* 「账号与审计」下拉：账号组三项不逐个平铺；当前页落在组内任一项时按钮同步高亮 */
           <div className="nav-menu" ref={menuRef}>
             <button
+              ref={accountBtnRef}
               type="button"
               className={`nav-menu-btn${accountShown.some((n) => n.on) ? " on" : ""}`}
-              aria-haspopup="menu"
               aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((v) => !v)}
+              aria-controls="nav-account-menu"
+              onClick={() => {
+                setMenuOpen((v) => !v);
+                setUserMenuOpen(false);
+              }}
             >
               账号与审计
               <i className="nav-caret" aria-hidden="true">
@@ -164,12 +199,11 @@ export function TopBar() {
               </i>
             </button>
             {menuOpen ? (
-              <div className="nav-menu-list" role="menu">
+              <div id="nav-account-menu" className="nav-menu-list">
                 {accountShown.map((m) => (
                   <Link
                     key={m.to}
                     to={m.to}
-                    role="menuitem"
                     className={cls(m.on)}
                     aria-current={m.on ? "page" : undefined}
                     onClick={() => setMenuOpen(false)}
@@ -220,29 +254,32 @@ export function TopBar() {
             登出项只在已登录态出现。放在用户三态条件之后是这条约束的唯一实现方式 */}
         <div className="user-menu-wrap" ref={userMenuRef}>
           <button
+            ref={userBtnRef}
             type="button"
             className="user-menu-btn"
             aria-label="菜单"
-            aria-haspopup="menu"
+            aria-controls="user-menu-panel"
             aria-expanded={userMenuOpen}
             title={`菜单（显示时区：${tzLabel(tz)}）`}
-            onClick={() => setUserMenuOpen((v) => !v)}
+            onClick={() => {
+              setUserMenuOpen((v) => !v);
+              setMenuOpen(false);
+            }}
           >
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
               <path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
             </svg>
           </button>
           {userMenuOpen ? (
-            <div className="user-menu" role="menu" aria-label="用户菜单">
+            <div id="user-menu-panel" className="user-menu">
               {/* 窄屏时平铺导航折叠，导航项并入这同一个菜单；桌面端这一段被 CSS 隐藏，
                   避免出现两个 ≡ 或重复导航 */}
               {shownNav.length > 0 ? (
-                <div className="user-menu-nav" role="none">
+                <div className="user-menu-nav">
                   {shownNav.map((item) => (
                     <Link
                       key={item.to}
                       to={item.to}
-                      role="menuitem"
                       className={cls(item.on)}
                       aria-current={item.on ? "page" : undefined}
                       onClick={() => setUserMenuOpen(false)}
@@ -252,25 +289,26 @@ export function TopBar() {
                   ))}
                 </div>
               ) : null}
-              {/* 顶栏不再挂时钟图标，当前时区档只在这里能一眼看到 */}
-              <p className="user-menu-head" role="presentation">
-                显示时区：{tzLabel(tz)}
-              </p>
-              {TZ_OPTIONS.map(([value, text]) => (
-                <button
-                  key={value}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={tz === value}
-                  onClick={() => {
-                    setTzPref(value);
-                    setUserMenuOpen(false);
-                  }}
-                >
-                  {tz === value ? "✓ " : ""}
-                  {text}
-                </button>
-              ))}
+              {/* 顶栏不再挂时钟图标，当前时区档只在这里能一眼看到；时区三档为普通 aria-pressed 按钮组 */}
+              <div role="group" aria-labelledby="user-menu-tz-label">
+                <p id="user-menu-tz-label" className="user-menu-head">
+                  显示时区：{tzLabel(tz)}
+                </p>
+                {TZ_OPTIONS.map(([value, text]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={tz === value}
+                    onClick={() => {
+                      setTzPref(value);
+                      setUserMenuOpen(false);
+                    }}
+                  >
+                    {tz === value ? <span aria-hidden="true">✓ </span> : null}
+                    {text}
+                  </button>
+                ))}
+              </div>
               {/* 登出保持客户端 logout() 两段式确认（「登出」→「再点一次确认退出」，5 秒自动还原）；
                   改密码链接留在用户区不收进来 */}
               {user ? (
@@ -278,7 +316,6 @@ export function TopBar() {
                   <div className="user-menu-sep" role="separator" />
                   <button
                     type="button"
-                    role="menuitem"
                     className={`menu-logout${confirming ? " confirming" : ""}`}
                     onClick={requestLogout}
                   >
@@ -290,6 +327,7 @@ export function TopBar() {
           ) : null}
         </div>
       </div>
+      <span className="sr-only" role="status" aria-live="polite">{logoutNotice}</span>
     </header>
   );
 }
