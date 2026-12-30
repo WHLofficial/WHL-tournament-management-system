@@ -23,8 +23,9 @@ const BG = "#faf8f2";
 const ink = (a: number): string => `rgba(34,33,29,${a})`;
 
 // 与站点同一套字体角色：正文 Inter、标题宋体、榜单数字 JetBrains（v5.8.2；比分仍走正文栈，v5.8.3）
-// canvas 只能用「已加载」的字体，画之前必须 ensureShareFonts()，否则首张卡会静默退回系统字体
-const FONT = '"Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif';
+// 中文正文用自托管 Noto Sans SC 分片（family 'WHL Share Sans'，仅分享卡 Canvas 使用），
+// 不再依赖部分 Android 主题字体映射；canvas 只能用「已加载」的字体，画之前必须 ensureShareFonts(...)
+const FONT = '"Inter", "WHL Share Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif';
 const FONT_DISPLAY = '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif';
 // 只用于积分榜数字列：列对齐靠等宽；比分行用比例字，胶囊里不会左右发空
 const FONT_NUM = '"JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, "Microsoft YaHei", monospace';
@@ -461,6 +462,18 @@ function font(ctx: CanvasRenderingContext2D, weight: number | string, size: numb
   ctx.font = `${weight} ${size}px ${family}`;
 }
 
+// 分享卡中文字体：自托管 Noto Sans SC 分片（family 'WHL Share Sans'，样式见 /fonts/noto-sans-sc.css）。
+// 仅 Canvas 分享卡使用，不参与网页正文 --font-sans；按卡片实际文本触发对应 unicode-range 分片按需加载。
+const SHARE_SANS_CSS_HREF = "/fonts/noto-sans-sc.css";
+const SHARE_SANS_FAMILY = '"WHL Share Sans"';
+const SHARE_SANS_SPEC = `700 28px ${SHARE_SANS_FAMILY}`;
+// share.ts 内所有绘制静态文案与常用标点/数字（按文本加载时一并带上，避免固定文案缺字）
+const SHARE_SANS_STATIC_TEXT =
+  "WHL 联赛 ● 进行中 待定 未开打 本轮还没有安排比赛 首回合 次回合 点球 比赛事件 比赛安排即将公布 球员 赛事总览战报 总比分 仅展示前 项，扫码看完整榜单 还有 场未展示 WHL 头版 — · … × （） : vs 0123456789";
+// 挂载空闲预热用常用文案：覆盖常见卡片字符，后续绘制再按卡片文本补齐其余分片
+const SHARE_SANS_WARM_TEXT =
+  "WHL 联赛 ● 进行中 待定 未开打 本轮还没有安排比赛 首回合 次回合 点球 比赛事件 比赛安排即将公布 球员 赛事总览战报 总比分 仅展示前 项，扫码看完整榜单 还有 场未展示 WHL 头版 — · … × （） : vs 0123456789";
+
 // 生成分享卡前先把三族字体拉进 FontFaceSet：canvas 不会替你触发 @font-face 下载，
 // 没加载好时会用回退字体量宽、画出来与站点不一致（宋体标题尤其明显）
 const SHARE_FONT_SPECS: ReadonlyArray<readonly [string, string]> = [
@@ -472,34 +485,118 @@ const SHARE_FONT_SPECS: ReadonlyArray<readonly [string, string]> = [
 let fontsWarmPromise: Promise<boolean> | null = null;
 let fontsAllReady = false;
 let fontsTimeoutVersion = 0;
+let shareSansCssPromise: Promise<boolean> | null = null;
+let shareSansWarmPromise: Promise<boolean> | null = null;
+let lastTextLoad: Promise<boolean> | null = null;
 
 function hasShareFontsApi(): boolean {
   return typeof document !== "undefined" && !!document.fonts;
 }
 
-// 字体预热：同一轮只发一次三族加载请求，后续调用复用同一个 promise；
-// 字体只是观感增强，任何一族失败都只 warn 并降级，绝不抛出。
-export function warmShareFonts(): Promise<boolean> {
+// 按卡片数据递归收集文本（字符串/数字；跳过 null/布尔；WeakSet 防环），用于触发对应分片加载
+export function collectShareText(value: unknown): string {
+  const seen = new WeakSet<object>();
+  const walk = (v: unknown): string => {
+    if (typeof v === "string") return v;
+    if (typeof v === "number") return String(v);
+    if (v == null || typeof v !== "object" || seen.has(v)) return "";
+    seen.add(v);
+    if (Array.isArray(v)) return v.map(walk).join("");
+    return Object.values(v as Record<string, unknown>).map(walk).join("");
+  };
+  return walk(value);
+}
+
+// 动态注入中文分片 CSS：模块级缓存同一 promise；无 DOM 能力直接 false 且不缓存
+export function ensureShareSansCss(): Promise<boolean> {
+  if (
+    typeof document === "undefined" ||
+    !document.head ||
+    typeof document.createElement !== "function" ||
+    typeof document.querySelector !== "function"
+  ) {
+    return Promise.resolve(false);
+  }
+  if (shareSansCssPromise) return shareSansCssPromise;
+  shareSansCssPromise = new Promise<boolean>((resolve) => {
+    const fail = () => {
+      console.warn("[share] 分享卡中文字体样式加载失败，回退系统字体");
+      resolve(false);
+    };
+    const watch = (el: HTMLLinkElement) => {
+      el.onload = () => {
+        if (el.dataset) el.dataset.loaded = "1";
+        resolve(true);
+      };
+      el.onerror = fail;
+    };
+    const existing = document.querySelector<HTMLLinkElement>("link[data-whl-share-sans]");
+    if (existing) {
+      if (existing.dataset?.loaded === "1" || existing.sheet) resolve(true);
+      else watch(existing);
+      return;
+    }
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = SHARE_SANS_CSS_HREF;
+    link.setAttribute("data-whl-share-sans", "1");
+    watch(link);
+    document.head.appendChild(link);
+  });
+  return shareSansCssPromise;
+}
+
+// 单族加载：document.fonts.load 返回空数组表示字体未注册/未匹配到文本，视为未成功（原先误判为成功）
+function loadOne(spec: string, text: string): Promise<boolean> {
+  return Promise.resolve()
+    .then(() => document.fonts.load(spec, text))
+    .then((faces) => Array.isArray(faces) && faces.length > 0)
+    .catch((err) => {
+      console.warn(`[share] 字体加载失败，回退系统字体：${spec}`, err);
+      return false;
+    });
+}
+
+// 只按卡片实际文本加载中文分片：去重字符后交给 document.fonts.load 触发对应 unicode-range 分片
+export async function loadShareSansText(text: string): Promise<boolean> {
+  const uniqueChars = Array.from(new Set(Array.from(text))).join("");
+  if (!uniqueChars) return true;
+  const cssOk = await ensureShareSansCss();
+  if (!cssOk) return false;
+  return loadOne(SHARE_SANS_SPEC, uniqueChars);
+}
+
+// 预热常用中文分片：仅挂载空闲时提前拉 CSS + 常用字分片，不阻塞也不影响基础三族 warm 结果
+function warmShareSansCommon(): Promise<boolean> {
+  if (!shareSansWarmPromise) {
+    shareSansWarmPromise = ensureShareSansCss().then((ok) =>
+      ok ? loadShareSansText(SHARE_SANS_WARM_TEXT) : false,
+    );
+  }
+  return shareSansWarmPromise;
+}
+
+function warmBaseFonts(): Promise<boolean> {
   if (!hasShareFontsApi()) {
     fontsAllReady = true;
     return Promise.resolve(true);
   }
   if (fontsWarmPromise) return fontsWarmPromise;
   fontsWarmPromise = Promise.all(
-    SHARE_FONT_SPECS.map(([spec, text]) =>
-      Promise.resolve()
-        .then(() => document.fonts.load(spec, text))
-        .then(() => true)
-        .catch((err) => {
-          console.warn(`[share] 字体加载失败，回退系统字体：${spec}`, err);
-          return false;
-        }),
-    ),
+    SHARE_FONT_SPECS.map(([spec, text]) => loadOne(spec, text)),
   ).then((results) => {
     fontsAllReady = results.every(Boolean);
     return fontsAllReady;
   });
+  void warmShareSansCommon();
   return fontsWarmPromise;
+}
+
+// 字体预热：同一轮只发一次基础三族加载请求，后续调用复用同一个 promise；
+// 若有进行中的卡片文本分片加载则返回同一个 promise，让超时后的自动重绘仍能等到文本字体；
+// 字体只是观感增强，任何一族失败都只 warn 并降级，绝不抛出。
+export function warmShareFonts(): Promise<boolean> {
+  return lastTextLoad ?? warmBaseFonts();
 }
 
 export function shareFontsReady(): boolean {
@@ -511,11 +608,21 @@ export function shareFontsTimeoutVersion(): number {
   return fontsTimeoutVersion;
 }
 
-// 生成分享卡前等待字体预热，最多等 FONT_LOAD_TIMEOUT：超时先放行用回退字体绘制，
-// 后续字体到了仍可复用 warm 结果（版本号用于让调用方感知「先画了回退字体」）
-export async function ensureShareFonts(): Promise<void> {
+// 生成分享卡前等待字体预热（基础三族 + 卡片文本分片），最多等 FONT_LOAD_TIMEOUT：
+// 超时先放行用回退字体绘制，后续字体到了仍可复用本次文本加载结果（版本号让调用方感知回退）
+export async function ensureShareFonts(text = ""): Promise<void> {
   if (!hasShareFontsApi()) return;
-  const warm = warmShareFonts();
+  const load = (async (): Promise<boolean> => {
+    const baseOk = await warmBaseFonts();
+    // 中文分片仍按卡片文本触发加载，但失败不阻断基础字体重绘（ready 只反映基础三族）
+    if (text) await loadShareSansText(text);
+    fontsAllReady = baseOk;
+    return baseOk;
+  })();
+  lastTextLoad = load;
+  void load.finally(() => {
+    if (lastTextLoad === load) lastTextLoad = null;
+  });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<void>((resolve) => {
     timer = setTimeout(() => {
@@ -525,7 +632,7 @@ export async function ensureShareFonts(): Promise<void> {
     }, FONT_LOAD_TIMEOUT);
   });
   try {
-    await Promise.race([warm, timeout]);
+    await Promise.race([load, timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -859,7 +966,7 @@ export async function drawTournamentCard(canvas: HTMLCanvasElement, data: Tourna
   canvas.width = CARD_W;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  await ensureShareFonts();
+  await ensureShareFonts(SHARE_SANS_STATIC_TEXT + collectShareText(data));
 
   // 高度自适应：先算内容总高，再定画布，QR/脚注锚底
   const rowsStart = headerMetrics(ctx, data.name, data.subtitle) + 46;
@@ -895,7 +1002,7 @@ export async function drawMatchCard(canvas: HTMLCanvasElement, data: MatchCardDa
   canvas.width = CARD_W;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  await ensureShareFonts();
+  await ensureShareFonts(SHARE_SANS_STATIC_TEXT + collectShareText(data));
 
   // 同分钟同侧的相邻事件合并为一个节点（分钟只标一次，节点内各事件保序）；取前 10 个节点
   const groups: ShareEventRow[][] = [];
@@ -1060,7 +1167,7 @@ export async function drawRoundCard(canvas: HTMLCanvasElement, data: RoundCardDa
   canvas.width = CARD_W;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  await ensureShareFonts();
+  await ensureShareFonts(SHARE_SANS_STATIC_TEXT + collectShareText(data));
 
   const sections = roundCardSections(data.matches);
   const mode = data.mode ?? "full";
@@ -1239,7 +1346,7 @@ export async function drawTableCard(canvas: HTMLCanvasElement, data: TableCardDa
   canvas.width = width;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  await ensureShareFonts();
+  await ensureShareFonts(SHARE_SANS_STATIC_TEXT + collectShareText(data));
 
   const rowH = 64;
   const GROUP_LABEL_H = 52; // 组标行（18 间距 + 34 标高）
@@ -1756,7 +1863,7 @@ export async function drawNewsCard(
   canvas.width = CARD_W;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  await ensureShareFonts();
+  await ensureShareFonts(SHARE_SANS_STATIC_TEXT + collectShareText(data));
 
   font(ctx, 600, 44, FONT_DISPLAY);
   const lines = wrapNewsTitle(ctx, data.title, CARD_W - 96, 3);
