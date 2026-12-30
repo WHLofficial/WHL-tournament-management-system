@@ -183,7 +183,7 @@ describe("StandingsTables 下轮列", () => {
     const img = opp1.querySelector("img.team-logo") as HTMLImageElement;
     expect(img).not.toBeNull();
     expect(img.getAttribute("src")).toBe("https://cdn.example/b.png");
-    expect(img.getAttribute("alt")).toBe("乙队");
+    expect(img.getAttribute("alt")).toBe("");
     expect(img.style.width).toBe("20px");
     expect(img.style.height).toBe("20px");
 
@@ -200,7 +200,8 @@ describe("StandingsTables 下轮列", () => {
     expect(opp3.getAttribute("aria-label")).toBe("下一场对手：戊队");
     const fallback = opp3.querySelector(".team-logo-fallback")!;
     expect(fallback.textContent).toBe("戊");
-    expect(fallback.getAttribute("aria-label")).toBe("戊队");
+    expect(fallback.getAttribute("aria-hidden")).toBe("true");
+    expect(fallback.hasAttribute("aria-label")).toBe(false);
   });
 
   it("finished: true 阶段：不渲染「下轮」表头与单元格，列数回到 11", () => {
@@ -740,7 +741,7 @@ describe("StandingsTables M4 表头语义", () => {
     const logo = tables[0].querySelector('tbody th[scope="row"] img.team-logo') as HTMLImageElement;
     expect(logo).not.toBeNull();
     expect(logo.getAttribute("src")).toBe("https://cdn.example/a.png");
-    expect(logo.getAttribute("alt")).toBe("甲队");
+    expect(logo.getAttribute("alt")).toBe("");
   });
 });
 

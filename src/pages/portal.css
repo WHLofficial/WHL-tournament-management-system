@@ -279,7 +279,7 @@
 }
 .react-btn:hover { border-color: var(--pitch); }
 .react-btn.on { background: #eaf5ee; border-color: var(--pitch); color: var(--pitch-deep); font-weight: 700; }
-.react-btn:disabled { opacity: .55; cursor: default; }
+.react-btn[aria-disabled="true"] { opacity: .55; cursor: default; }
 
 /* ---------- 窄屏 ---------- */
 @media (max-width: 480px) {
