@@ -80,6 +80,14 @@ describe("§4 对比度静态检查", () => {
     expect(contrastRatio("#b91c1c", "#ddeae2")).toBeGreaterThanOrEqual(4.5);
   });
 
+  it("...cap 白字对比度", () => {
+    for (const sel of [".tac-cap", ".lu-cap"]) {
+      expect(rule(css, sel), sel).toMatch(/background:\s*var\(--live-text\)/);
+      expect(rule(css, sel), sel).not.toMatch(/background:\s*var\(--live\)/);
+    }
+    expect(contrastRatio(cssVar(css, "--live-text"), "#ffffff")).toBeGreaterThanOrEqual(4.5);
+  });
+
   it("危险按钮（含 hover 合成底）与 error-text 对比度 ≥4.5", () => {
     expect(rule(css, ".btn-danger-ghost")).toMatch(/color:\s*#b91c1c\s*!important/i);
     expect(contrastRatio("#b91c1c", "#f4f6f3")).toBeGreaterThanOrEqual(4.5);

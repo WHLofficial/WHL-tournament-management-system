@@ -16,11 +16,6 @@ const TARGETS: Target[] = [
   { file: "src/components/InjuryRegPanel.tsx", tag: "input", label: "备注" },
   { file: "src/pages/TournamentManage.tsx", tag: "textarea", label: "批量报名名单" },
   { file: "src/pages/TournamentManage.tsx", tag: "select", label: "从球队库选择球队" },
-  { file: "src/pages/TournamentManage.tsx", tag: "input", label: "排名段名称" },
-  { file: "src/pages/TournamentManage.tsx", tag: "input", label: "排名段颜色" },
-  { file: "src/pages/TournamentManage.tsx", tag: "select", label: "排名段适用范围" },
-  { file: "src/pages/TournamentManage.tsx", tag: "input", label: "扣分分数" },
-  { file: "src/pages/TournamentManage.tsx", tag: "select", label: "扣分适用阶段" },
   { file: "src/pages/MatchesTab.tsx", tag: "input", label: "弃权备注" },
   { file: "src/pages/MatchesTab.tsx", tag: "select", label: "事件类型" },
   { file: "src/pages/MatchesTab.tsx", tag: "select", label: "球员" },
@@ -32,13 +27,29 @@ const TARGETS: Target[] = [
   { file: "src/pages/ScheduleTab.tsx", tag: "input", label: "跨阶段对阵模板" },
 ];
 
+// TournamentManage 列表行内的动态 aria-label（模板字符串原文，每项在源文件中精确出现 1 次）
+const DYNAMIC_TARGETS: { file: string; needle: string }[] = [
+  { file: "src/pages/TournamentManage.tsx", needle: "aria-label={`第 ${i + 1} 个排名段名称`}" },
+  { file: "src/pages/TournamentManage.tsx", needle: "aria-label={`第 ${i + 1} 个排名段起始名次`}" },
+  { file: "src/pages/TournamentManage.tsx", needle: "aria-label={`第 ${i + 1} 个排名段结束名次`}" },
+  { file: "src/pages/TournamentManage.tsx", needle: "aria-label={`第 ${i + 1} 个排名段颜色`}" },
+  { file: "src/pages/TournamentManage.tsx", needle: "aria-label={`第 ${i + 1} 个排名段适用范围`}" },
+  { file: "src/pages/TournamentManage.tsx", needle: "aria-label={`第 ${i + 1} 条扣分分数`}" },
+  { file: "src/pages/TournamentManage.tsx", needle: "aria-label={`第 ${i + 1} 条扣分适用阶段`}" },
+];
+
 describe("A7 表单控件程序化标签", () => {
-  it("26 个无标签控件都以 aria-label 作为开标签第一个属性", () => {
-    expect(TARGETS).toHaveLength(26);
+  it("28 个无标签控件（21 固定 + 7 动态）都以 aria-label 标注", () => {
+    expect(TARGETS).toHaveLength(21);
     for (const { file, tag, label } of TARGETS) {
       const src = readFileSync(file, "utf8");
       const needle = `<${tag} aria-label="${label}"`;
       expect(src.split(needle).length - 1, `${file}: ${label}`).toBe(1);
+    }
+    expect(DYNAMIC_TARGETS).toHaveLength(7);
+    for (const { file, needle } of DYNAMIC_TARGETS) {
+      const src = readFileSync(file, "utf8");
+      expect(src.split(needle).length - 1, `${file}: ${needle}`).toBe(1);
     }
   });
 });

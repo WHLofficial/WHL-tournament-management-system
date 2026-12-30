@@ -962,7 +962,7 @@ function RankZoneCard({ detail }: { detail: TournamentDetailDTO }) {
         <div className="rank-zone-list">
           {zones.map((z, i) => (
             <div key={z.id} className="rank-zone-row">
-              <input aria-label="排名段名称"
+              <input aria-label={`第 ${i + 1} 个排名段名称`}
                 className="input rank-zone-name"
                 placeholder="名称（如 升级区）"
                 maxLength={24}
@@ -972,6 +972,7 @@ function RankZoneCard({ detail }: { detail: TournamentDetailDTO }) {
               <label className="rank-zone-range">
                 名次
                 <input
+                  aria-label={`第 ${i + 1} 个排名段起始名次`}
                   className="input"
                   type="number"
                   min={1}
@@ -981,6 +982,7 @@ function RankZoneCard({ detail }: { detail: TournamentDetailDTO }) {
                 />
                 –
                 <input
+                  aria-label={`第 ${i + 1} 个排名段结束名次`}
                   className="input"
                   type="number"
                   min={1}
@@ -1000,7 +1002,7 @@ function RankZoneCard({ detail }: { detail: TournamentDetailDTO }) {
                     onClick={() => update(z.id, { color: c })}
                   />
                 ))}
-                <input aria-label="排名段颜色"
+                <input aria-label={`第 ${i + 1} 个排名段颜色`}
                   type="color"
                   className="rank-zone-picker"
                   value={z.color}
@@ -1008,7 +1010,7 @@ function RankZoneCard({ detail }: { detail: TournamentDetailDTO }) {
                   onChange={(e) => update(z.id, { color: e.target.value })}
                 />
               </div>
-              <select aria-label="排名段适用范围"
+              <select aria-label={`第 ${i + 1} 个排名段适用范围`}
                 className="input rank-zone-scope"
                 value={scopeValue(z)}
                 onChange={(e) => scopeChange(z.id, e.target.value)}
@@ -1150,7 +1152,7 @@ function DeductCell({
           {rows.length === 0 && <p className="muted">还没有扣分记录。</p>}
           {rows.map((r, i) => (
             <div className="deduct-row" key={i}>
-              <input aria-label="扣分分数"
+              <input aria-label={`第 ${i + 1} 条扣分分数`}
                 className="input"
                 type="number"
                 min="1"
@@ -1160,7 +1162,7 @@ function DeductCell({
                 placeholder="分数"
                 onChange={(e) => edit(i, { points: e.target.value })}
               />
-              <select aria-label="扣分适用阶段"
+              <select aria-label={`第 ${i + 1} 条扣分适用阶段`}
                 className="input"
                 value={r.stageId}
                 onChange={(e) => edit(i, { stageId: e.target.value })}
