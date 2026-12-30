@@ -12,6 +12,7 @@ import type {
   InjuryWindowBacklog,
 } from "../../shared/types";
 import { weekOfAbsoluteDay } from "../../shared/injuryCalendar";
+import { toast } from "../lib/feedback";
 import { useTabParam } from "../lib/useTabParam";
 import { InjuryDrawer } from "../components/injury/InjuryDrawer";
 import { InjuryEventPicker } from "../components/injury/InjuryEventPicker";
@@ -78,7 +79,6 @@ export function AdminInjuries() {
   const [recalc, setRecalc] = useState<RecalcState | null>(null);
   const [recalcBusy, setRecalcBusy] = useState(false);
   const [recalcError, setRecalcError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
   const pendingRef = useRef<HTMLElement>(null);
 
   async function load(mode: "initial" | "refresh") {
@@ -106,12 +106,6 @@ export function AdminInjuries() {
     void load("initial");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    if (toast == null) return;
-    const timer = window.setTimeout(() => setToast(null), 2600);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
 
   const visibleRows = useMemo(
     () => filterInjuries(list, { ...filters, tab }),
@@ -154,7 +148,7 @@ export function AdminInjuries() {
 
   function openEventPicker() {
     if (events.length === 0) {
-      setToast(COPY.noPendingEvents);
+      toast(COPY.noPendingEvents);
       return;
     }
     setPickerOpen(true);
@@ -175,7 +169,7 @@ export function AdminInjuries() {
 
   async function afterMutation(message: string) {
     setSession(null);
-    setToast(message);
+    toast(message);
     await load("refresh");
   }
 
@@ -246,7 +240,7 @@ export function AdminInjuries() {
         done: false,
       });
     } catch (error) {
-      setToast(recalcErrorText(error));
+      toast(recalcErrorText(error), { tone: "error" });
     } finally {
       setRecalcBusy(false);
     }
@@ -276,7 +270,7 @@ export function AdminInjuries() {
           : prev,
       );
       setSession(null);
-      setToast(COPY.toast.recalculatedDiff(resp.added.length, resp.removed.length));
+      toast(COPY.toast.recalculatedDiff(resp.added.length, resp.removed.length));
       await load("refresh");
     } catch (error) {
       setRecalcError(recalcErrorText(error));
@@ -492,12 +486,6 @@ export function AdminInjuries() {
           }}
           onConfirm={() => void confirmRecalc()}
         />
-      ) : null}
-
-      {toast ? (
-        <div className="injury-toast" role="status" aria-live="polite">
-          {toast}
-        </div>
       ) : null}
     </main>
   );

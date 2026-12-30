@@ -20,6 +20,7 @@ import type {
   InjuryUnhealResp,
 } from "../../../shared/types";
 import { COPY } from "./injuryCopy";
+import { confirmAction } from "../../lib/feedback";
 import {
   computeAutoSelection,
   formatReturn,
@@ -253,12 +254,11 @@ export function useInjuryRegistration({
   );
 
   const switchMode = useCallback(
-    (next: RegistrationMode) => {
+    async (next: RegistrationMode) => {
       if (readOnly || next === mode) return;
       if (next === "auto") {
         if (autoEligible === false) return;
-        const ok = typeof window.confirm === "function" ? window.confirm(COPY.confirms.switchAuto) : true;
-        if (!ok) return;
+        if (!(await confirmAction(COPY.confirms.switchAuto))) return;
         setMode("auto");
         setSelected(
           new Set(
@@ -382,9 +382,7 @@ export function useInjuryRegistration({
 
   const revoke = useCallback(async () => {
     if (!injury || readOnly || saving || healing || unhealing || backfilling) return;
-    const ok =
-      typeof window.confirm === "function" ? window.confirm(COPY.confirms.revoke) : true;
-    if (!ok) return;
+    if (!(await confirmAction({ message: COPY.confirms.revoke, tone: "danger" }))) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -401,8 +399,7 @@ export function useInjuryRegistration({
     if (!injury || readOnly || saving || healing || unhealing || backfilling) return;
     const pending = injury.misses.filter((m) => m.status === "pending").length;
     const question = pending > 0 ? COPY.heal.confirmVoid(pending) : COPY.heal.confirm;
-    const ok = typeof window.confirm === "function" ? window.confirm(question) : true;
-    if (!ok) return;
+    if (!(await confirmAction(question))) return;
     setHealing(true);
     setSaveError(null);
     try {
@@ -422,9 +419,7 @@ export function useInjuryRegistration({
 
   const unheal = useCallback(async () => {
     if (!injury || saving || healing || unhealing || backfilling) return;
-    const ok =
-      typeof window.confirm === "function" ? window.confirm(COPY.heal.undoConfirm) : true;
-    if (!ok) return;
+    if (!(await confirmAction(COPY.heal.undoConfirm))) return;
     setUnhealing(true);
     setSaveError(null);
     try {
@@ -443,9 +438,7 @@ export function useInjuryRegistration({
   const backfill = useCallback(async () => {
     if (!injury || readOnly || modeOf(injury) !== "auto") return;
     if (saving || healing || unhealing || backfilling) return;
-    const ok =
-      typeof window.confirm === "function" ? window.confirm(COPY.backfill.confirm) : true;
-    if (!ok) return;
+    if (!(await confirmAction(COPY.backfill.confirm))) return;
     setBackfilling(true);
     setSaveError(null);
     try {
@@ -461,12 +454,10 @@ export function useInjuryRegistration({
     }
   }, [backfilling, healing, injury, onLifecycle, readOnly, saving, unhealing]);
 
-  const requestClose = useCallback(() => {
+  const requestClose = useCallback(async () => {
     if (saving || healing || unhealing || backfilling) return;
     if (dirty) {
-      const ok =
-        typeof window.confirm === "function" ? window.confirm(COPY.confirms.dirtyClose) : true;
-      if (!ok) return;
+      if (!(await confirmAction({ message: COPY.confirms.dirtyClose, tone: "danger" }))) return;
     }
     onClose();
   }, [backfilling, dirty, healing, onClose, saving, unhealing]);

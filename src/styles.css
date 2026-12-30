@@ -3271,19 +3271,6 @@ button.add-stage {
   z-index: 25;
   cursor: pointer;
 }
-.tac-toast {
-  position: fixed;
-  left: 50%;
-  bottom: 26px;
-  transform: translateX(-50%);
-  background: var(--ink);
-  color: var(--chalk);
-  padding: 10px 18px;
-  border-radius: 999px;
-  font-size: 14px;
-  box-shadow: 0 6px 24px rgba(26, 36, 32, 0.35);
-  z-index: 50;
-}
 
 @media (max-width: 979px) {
   .tac-layout {
@@ -8190,21 +8177,6 @@ button.injury-kpi-action:hover {
   50% { opacity: 0.55; }
 }
 
-.injury-toast {
-  position: fixed;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
-  z-index: 80;
-  max-width: calc(100vw - 32px);
-  padding: 9px 16px;
-  border-radius: 8px;
-  background: var(--pitch-deep);
-  color: #fff;
-  font-size: 12px;
-  box-shadow: 0 8px 24px rgba(9, 24, 16, 0.22);
-}
-
 /* 抽屉 */
 
 .injury-drawer-wrap { position: fixed; inset: 0; z-index: 60; }
@@ -8939,8 +8911,6 @@ button.injury-kpi-action:hover {
   .injury-table td[data-label="球员 / 球队"]::before,
   .injury-table td[data-label="伤情"]::before,
   .injury-table td[data-label="伤停"]::before { display: none; }
-
-  .injury-toast { bottom: 82px; }
 }
 
 @media (max-width: 360px) {

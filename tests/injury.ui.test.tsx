@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { readFileSync } from "node:fs";
 import { AdminInjuries } from "../src/pages/AdminInjuries";
+import { FeedbackProvider } from "../src/components/FeedbackProvider";
 import type {
   AdminInjuryMissDTO,
   InjuryCalendarDTO,
@@ -38,6 +39,7 @@ let resolveRoll: ((response: Response) => void) | null = null;
 let deferWrite: boolean = false;
 let resolveWrite: ((response: Response) => void) | null = null;
 let rollFailure: Response | null = null;
+let recalcFailure: Response | null = null;
 let configOverride: InjuryConfigResp | null = null;
 
 function json(data: unknown, ok = true, status = 200): Response {
@@ -63,6 +65,7 @@ function standardHandler(call: Call): Response | Promise<Response> {
     return json(rollResponse);
   }
   if (/\/injuries\/\d+\/recalc$/.test(call.url)) {
+    if (recalcFailure) return recalcFailure;
     const dryRun = (call.body as { dryRun?: boolean } | undefined)?.dryRun === true;
     return json({
       ok: true,
@@ -125,8 +128,8 @@ beforeEach(() => {
   deferWrite = false;
   resolveWrite = null;
   rollFailure = null;
+  recalcFailure = null;
   configOverride = null;
-  vi.spyOn(window, "confirm").mockReturnValue(true);
 
   list = [activeInjury(), healedInjury()];
   events = [eventFixture()];
@@ -177,6 +180,7 @@ afterEach(() => {
   host?.remove();
   host = null;
   for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  for (const el of document.querySelectorAll("[data-whl-portal]")) el.remove();
   document.body.style.overflow = "";
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -362,8 +366,10 @@ async function mountPage(initialPath = "/admin/injuries") {
   await act(async () => {
     root!.render(
       <MemoryRouter initialEntries={[initialPath]}>
-        <AdminInjuries />
-        <LocationProbe />
+        <FeedbackProvider>
+          <AdminInjuries />
+          <LocationProbe />
+        </FeedbackProvider>
       </MemoryRouter> as ReactNode,
     );
   });
@@ -413,6 +419,45 @@ function click(node: Element) {
   act(() => {
     node.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
+}
+
+function infoToastTexts(): string[] {
+  return $$('.toast-region[role="status"] .toast-item--info .toast-message').map(
+    (el) => el.textContent ?? "",
+  );
+}
+
+function errorToastTexts(): string[] {
+  return $$('.toast-region[role="alert"] .toast-item--error .toast-message').map(
+    (el) => el.textContent ?? "",
+  );
+}
+
+function latestInfoToast(): string {
+  const texts = infoToastTexts();
+  return texts[texts.length - 1] ?? "";
+}
+
+function confirmDialog(): HTMLElement {
+  const node = document.querySelector<HTMLElement>(".feedback-confirm-dialog");
+  if (!node) throw new Error("missing confirm dialog");
+  return node;
+}
+
+function confirmMessage(): string {
+  return (confirmDialog().querySelector(".feedback-confirm-message")?.textContent ?? "").trim();
+}
+
+function dialogButton(label: string): HTMLButtonElement {
+  const node = [...confirmDialog().querySelectorAll<HTMLButtonElement>(".feedback-confirm-actions button")].find(
+    (b) => (b.textContent ?? "").trim() === label,
+  );
+  if (!node) throw new Error(`missing confirm button: ${label}`);
+  return node;
+}
+
+async function clickDialogButton(label: string) {
+  await clickAndFlush(dialogButton(label));
 }
 
 function setValue(node: HTMLInputElement | HTMLSelectElement, value: string) {
@@ -636,7 +681,7 @@ describe("管理端伤停页", () => {
 
     click($(".injury-primary"));
     await flush();
-    expect($(".injury-toast").textContent).toContain("当前没有待建登记的伤病事件");
+    expect(latestInfoToast()).toContain("当前没有待建登记的伤病事件");
     expect(has(".injury-picker")).toBe(false);
     expect(has(".injury-drawer")).toBe(false);
   });
@@ -934,6 +979,29 @@ describe("管理端伤停页", () => {
     expect($(".injury-foot-note").textContent).toBe("手动勾选 · — 天 · 1 场");
   });
 
+  it("切回自动需确认：取消保持手动，确认后切回自动", async () => {
+    await mountPage();
+    click(buttonByText("建立登记"));
+    await flush();
+    click(buttonByText("手动填写"));
+    await flush();
+    expect($(".injury-seg .active").textContent).toBe("手动勾选");
+
+    click(buttonByText("自动展开"));
+    await flush();
+    expect(confirmMessage()).toBe("切回自动会按当前天数重算缺阵场次，替换现有勾选。继续？");
+    expect(dialogButton("确认").className).not.toContain("btn-danger");
+    expect(dialogButton("确认").className).toContain("btn-primary");
+    await clickDialogButton("取消");
+    expect(has(".feedback-confirm-dialog")).toBe(false);
+    expect($(".injury-seg .active").textContent).toBe("手动勾选");
+
+    click(buttonByText("自动展开"));
+    await flush();
+    await clickDialogButton("确认");
+    expect($(".injury-seg .active").textContent).toBe("自动展开");
+  });
+
   it("保存校验：天数为空禁用保存，未选伤名报错，成功后 POST 自动模式不带 missMatchIds", async () => {
     await mountPage();
     click(buttonByText("建立登记"));
@@ -973,7 +1041,7 @@ describe("管理端伤停页", () => {
     expect("missMatchIds" in body).toBe(false);
 
     expect(has(".injury-drawer")).toBe(false);
-    expect($(".injury-toast").textContent).toBe("已创建伤停登记");
+    expect(latestInfoToast()).toBe("已创建伤停登记");
   });
 
   it("天数输入按 /config 上限 clamp，手动提示用琥珀 alert 而非 info", async () => {
@@ -1049,20 +1117,42 @@ describe("管理端伤停页", () => {
     expect(document.querySelector<HTMLElement>(".injury-modal")!.textContent).toContain(
       "新增 1 场，移除 1 场",
     );
-    expect($(".injury-toast").textContent).toBe("已按当前赛历重算：新增 1 场，移除 1 场");
+    expect(latestInfoToast()).toBe("已按当前赛历重算：新增 1 场，移除 1 场");
   });
 
-  it("撤销走确认，成功后 DELETE 并 toast", async () => {
+  it("重算请求失败以错误 toast 呈现，不打开 diff 弹层", async () => {
+    recalcFailure = json({ message: "自动登记状态异常" }, false, 400);
+    await mountPage();
+    click(buttonByText("编辑登记"));
+    await flush();
+
+    click(buttonByText("按当前赛历重算"));
+    await flush();
+    expect(has(".injury-modal")).toBe(false);
+    expect(errorToastTexts()).toContain("自动登记状态异常");
+    expect(infoToastTexts()).toEqual([]);
+  });
+
+  it("撤销走危险确认：取消不发 DELETE，确认后 DELETE、关闭并 toast", async () => {
     await mountPage();
     click(buttonByText("编辑登记"));
     await flush();
 
     click(buttonByText("撤销"));
     await flush();
-    expect(window.confirm).toHaveBeenCalledWith("撤销后不再计入伤停统计，确定撤销这条登记？");
+    expect(confirmMessage()).toBe("撤销后不再计入伤停统计，确定撤销这条登记？");
+    expect(dialogButton("确认").className).toContain("btn-danger");
+    await clickDialogButton("取消");
+    expect(has(".feedback-confirm-dialog")).toBe(false);
+    expect(has(".injury-drawer")).toBe(true);
+    expect(calls.some((call) => call.method === "DELETE")).toBe(false);
+
+    click(buttonByText("撤销"));
+    await flush();
+    await clickDialogButton("确认");
     expect(calls.some((call) => call.method === "DELETE" && /\/api\/admin\/injuries\/1$/.test(call.url))).toBe(true);
     expect(has(".injury-drawer")).toBe(false);
-    expect($(".injury-toast").textContent).toBe("已撤销伤停登记");
+    expect(latestInfoToast()).toBe("已撤销伤停登记");
   });
 
   it("关闭抽屉后焦点回到触发按钮", async () => {
@@ -1162,21 +1252,22 @@ describe("管理端伤停页", () => {
     await flush();
     expect(has(".injury-drawer")).toBe(false);
 
-    // dirty：confirm=false 留在抽屉，true 关闭
+    // dirty：确认框取消留在抽屉，确认才关闭（danger 确认按钮）
     click(buttonByText("编辑登记"));
     await flush();
     setValue($("#injury-note") as HTMLInputElement, "训练中受伤");
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
     act(() => {
       document.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
       );
     });
     await flush();
-    expect(confirmSpy).toHaveBeenCalledWith("有未保存的修改，确定关闭吗？");
+    expect(confirmMessage()).toBe("有未保存的修改，确定关闭吗？");
+    expect(dialogButton("确认").className).toContain("btn-danger");
+    await clickDialogButton("取消");
+    expect(has(".feedback-confirm-dialog")).toBe(false);
     expect(has(".injury-drawer")).toBe(true);
 
-    confirmSpy.mockReturnValue(true);
     const overlayDirty = document.querySelector<HTMLElement>(".injury-overlay")!;
     act(() => {
       overlayDirty.dispatchEvent(
@@ -1184,6 +1275,8 @@ describe("管理端伤停页", () => {
       );
     });
     await flush();
+    expect(confirmMessage()).toBe("有未保存的修改，确定关闭吗？");
+    await clickDialogButton("确认");
     expect(has(".injury-drawer")).toBe(false);
   });
 
@@ -1273,7 +1366,7 @@ describe("管理端伤停页", () => {
     });
     await flush();
     expect(has(".injury-drawer")).toBe(false);
-    expect($(".injury-toast").textContent).toBe("已保存伤停登记");
+    expect(latestInfoToast()).toBe("已保存伤停登记");
   });
 
   it("KPI 待建点击闪一下面板并把焦点送到建立登记", async () => {
@@ -1294,15 +1387,16 @@ describe("管理端伤停页", () => {
     await flush();
 
     setValue($("#injury-note") as HTMLInputElement, "训练中受伤");
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
     click(buttonByText("取消"));
     await flush();
-    expect(confirmSpy).toHaveBeenCalledWith("有未保存的修改，确定关闭吗？");
+    expect(confirmMessage()).toBe("有未保存的修改，确定关闭吗？");
+    expect(dialogButton("确认").className).toContain("btn-danger");
+    await clickDialogButton("取消");
     expect(has(".injury-drawer")).toBe(true);
 
-    confirmSpy.mockReturnValue(true);
     click(buttonByText("取消"));
     await flush();
+    await clickDialogButton("确认");
     expect(has(".injury-drawer")).toBe(false);
   });
 
@@ -1417,22 +1511,29 @@ describe("管理端伤停页", () => {
     expect($$(".injury-kpi")[2].textContent).toContain("0人 · —");
   });
 
-  it("标记伤愈：先确认作废未开打缺阵，POST 空 body，toast 用响应 voidedCount", async () => {
+  it("标记伤愈：先确认作废未开打缺阵（取消不请求），确认后 POST 空 body，toast 用响应 voidedCount", async () => {
     await mountPage();
     click(buttonByText("编辑登记"));
     await flush();
 
     click(buttonByText("标记伤愈"));
-    expect(window.confirm).toHaveBeenCalledWith(
-      "将作废 1 场未开打的缺阵记录（保留已开赛/已完赛）。继续？",
-    );
+    await flush();
+    expect(confirmMessage()).toBe("将作废 1 场未开打的缺阵记录（保留已开赛/已完赛）。继续？");
+    expect(dialogButton("确认").className).not.toContain("btn-danger");
+    await clickDialogButton("取消");
+    expect(has(".injury-drawer")).toBe(true);
+    expect(calls.some((call) => /\/heal$/.test(call.url))).toBe(false);
+
+    click(buttonByText("标记伤愈"));
+    await flush();
+    await clickDialogButton("确认");
     await flush();
 
     const heal = calls.find((call) => /\/api\/admin\/injuries\/1\/heal$/.test(call.url));
     expect(heal?.method).toBe("POST");
     expect(heal?.body).toEqual({});
     expect(has(".injury-drawer")).toBe(false);
-    expect($(".injury-toast").textContent).toBe("已作废 1 场未开打的缺阵记录。");
+    expect(latestInfoToast()).toBe("已作废 1 场未开打的缺阵记录。");
   });
 
   it("只读已伤愈抽屉：展示伤愈摘要与冲突提示，撤销伤愈后 POST 并关闭", async () => {
@@ -1465,14 +1566,21 @@ describe("管理端伤停页", () => {
     expect(has(".injury-recalc-trigger")).toBe(false);
 
     click(buttonByText("撤销伤愈"));
-    expect(window.confirm).toHaveBeenCalledWith(
-      "撤销伤愈后会重新按赛历显示伤停状态。继续？",
-    );
+    await flush();
+    expect(confirmMessage()).toBe("撤销伤愈后会重新按赛历显示伤停状态。继续？");
+    expect(dialogButton("确认").className).not.toContain("btn-danger");
+    await clickDialogButton("取消");
+    expect(calls.some((call) => /\/unheal$/.test(call.url))).toBe(false);
+    expect(has(".injury-drawer")).toBe(true);
+
+    click(buttonByText("撤销伤愈"));
+    await flush();
+    await clickDialogButton("确认");
     await flush();
     const unheal = calls.find((call) => /\/api\/admin\/injuries\/2\/unheal$/.test(call.url));
     expect(unheal?.method).toBe("POST");
     expect(unheal?.body).toEqual({});
-    expect($(".injury-toast").textContent).toBe("已撤销伤愈");
+    expect(latestInfoToast()).toBe("已撤销伤愈");
     expect(has(".injury-drawer")).toBe(false);
   });
 
@@ -1491,15 +1599,22 @@ describe("管理端伤停页", () => {
 
     expect(bodyText()).toContain("窗口内还有 0 场进行中、1 场已完赛没有缺阵记录。");
     click(buttonByText("补录已完赛场次"));
-    expect(window.confirm).toHaveBeenCalledWith(
-      "只补窗口内还没有缺阵行的已完赛比赛，不改已冻结记录。继续？",
-    );
+    await flush();
+    expect(confirmMessage()).toBe("只补窗口内还没有缺阵行的已完赛比赛，不改已冻结记录。继续？");
+    expect(dialogButton("确认").className).not.toContain("btn-danger");
+    await clickDialogButton("取消");
+    expect(has(".injury-drawer")).toBe(true);
+    expect(calls.some((call) => /\/backfill$/.test(call.url))).toBe(false);
+
+    click(buttonByText("补录已完赛场次"));
+    await flush();
+    await clickDialogButton("确认");
     await flush();
 
     const backfill = calls.find((call) => /\/api\/admin\/injuries\/1\/backfill$/.test(call.url));
     expect(backfill?.method).toBe("POST");
     expect(backfill?.body).toEqual({ confirm: true });
-    expect($(".injury-toast").textContent).toBe("已补录已完赛场次");
+    expect(latestInfoToast()).toBe("已补录已完赛场次");
   });
 
   it("有进行中未记录时重算入口改为立即重算，dryRun 弹窗含 backlog 说明", async () => {
