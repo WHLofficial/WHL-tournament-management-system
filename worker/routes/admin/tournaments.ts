@@ -64,7 +64,13 @@ import { putDefaultCover } from "../../lib/defaultCover";
 import { buildSnapshot, countUnsyncedPlayers } from "../../lib/tournamentSnapshot";
 import { requireSuperadmin } from "../../middleware/auth";
 import { describeAutofill } from "./schedule";
-import { listStageEntries, stageRosterState } from "../../lib/stageEntry";
+import { describeAutofills } from "../../lib/autofillHints";
+import {
+  listStageEntries,
+  listStageEntriesForStages,
+  stageRosterState,
+  stageRosterStates,
+} from "../../lib/stageEntry";
 import { loadStageRoundDisplay } from "../../lib/stageRoundDisplay";
 
 type Status = TournamentDTO["status"];
@@ -286,34 +292,59 @@ app.get("/:id", async (c) => {
     else deductionsByEntry.set(d.entry_id, [item]);
   }
 
+  const stageRows = stages.results ?? [];
+
   // 名次取人就绪提示：只读查询，null = 无取人规则/名册已与来源一致/目标是淘汰赛。
-  // 提示是只读附加信息，单阶段失败只跳过该提示，不能让整个详情接口报错
+  // 提示是只读附加信息：批量一次算完；批量失败回退逐阶段，单阶段失败只跳过该提示
   const hints = new Map<number, string>();
-  for (const s of stages.results ?? []) {
-    try {
-      const hint = await describeAutofill({ DB: c.env.DB }, id, s.id);
-      if (hint) hints.set(s.id, hint.message);
-    } catch (e) {
-      console.error("describeAutofill failed", s.id, e);
+  try {
+    const batchHints = await describeAutofills({ DB: c.env.DB }, id, stageRows, tiebreakers);
+    for (const [stageId, hint] of batchHints) hints.set(stageId, hint.message);
+  } catch (e) {
+    console.error("describeAutofills failed", id, e);
+    for (const s of stageRows) {
+      try {
+        const hint = await describeAutofill({ DB: c.env.DB }, id, s.id);
+        if (hint) hints.set(s.id, hint.message);
+      } catch (e2) {
+        console.error("describeAutofill failed", s.id, e2);
+      }
     }
   }
 
   // 名册随详情一次带回（含 withdrawn + 健康度），面板首屏不再 N+1 查 /entries。
-  // 与提示同口径：单阶段查询失败只跳过该阶段名册，不让整个详情接口报错
+  // 与提示同口径：批量失败回退逐阶段，单阶段查询失败只跳过该阶段名册，不让整个详情接口报错
   const rosters = new Map<number, { entries: StageEntryDTO[]; rosterState: StageRosterState }>();
-  await Promise.all(
-    (stages.results ?? []).map(async (s) => {
-      try {
-        const [entries, rosterState] = await Promise.all([
-          listStageEntries(c.env.DB, s.id),
-          stageRosterState(c.env.DB, s.id),
-        ]);
-        rosters.set(s.id, { entries, rosterState });
-      } catch (e) {
-        console.error("stage roster failed", s.id, e);
-      }
-    }),
-  );
+  try {
+    const [entriesByStage, stateByStage] = await Promise.all([
+      listStageEntriesForStages(
+        c.env.DB,
+        stageRows.map((s) => s.id),
+      ),
+      stageRosterStates(c.env.DB, id, stageRows),
+    ]);
+    for (const s of stageRows) {
+      rosters.set(s.id, {
+        entries: entriesByStage.get(s.id) ?? [],
+        rosterState: stateByStage.get(s.id) ?? "empty",
+      });
+    }
+  } catch (e) {
+    console.error("stage roster batch failed", id, e);
+    await Promise.all(
+      stageRows.map(async (s) => {
+        try {
+          const [entries, rosterState] = await Promise.all([
+            listStageEntries(c.env.DB, s.id),
+            stageRosterState(c.env.DB, s.id),
+          ]);
+          rosters.set(s.id, { entries, rosterState });
+        } catch (e2) {
+          console.error("stage roster failed", s.id, e2);
+        }
+      }),
+    );
+  }
 
   // 轮次映射随详情带回：赛程/比赛列表的「第 N 轮」要和排期页同口径。
   // 与名册同策略：映射查失败只丢映射，前端回落阶段内轮次，不让详情接口报错。
