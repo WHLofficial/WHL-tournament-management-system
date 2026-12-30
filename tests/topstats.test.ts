@@ -59,6 +59,26 @@ function freshWithGoalEvents(n: number) {
   return sqlite;
 }
 
+// 记录每次 prepare 的 SQL 与 bind 参数个数：钉死「主查询不查现役队、现役队只走批量 IN」的结构
+function recordingDb(sqlite: DatabaseSync) {
+  const real = createTestD1(sqlite);
+  const statements: { sql: string; binds: number }[] = [];
+  const db = {
+    prepare(sql: string) {
+      const entry = { sql, binds: 0 };
+      statements.push(entry);
+      const stmt = real.prepare(sql);
+      return {
+        bind(...args: unknown[]) {
+          entry.binds = args.length;
+          return stmt.bind(...args);
+        },
+      };
+    },
+  } as unknown as D1Database;
+  return { db, statements };
+}
+
 describe("射手榜：点球口径", () => {
   it("count 含点球、penGoals 单独给出（字段形状也要对）", async () => {
     const lists = await buildToplists(freshDb(), 7);
@@ -114,51 +134,57 @@ describe("榜单现役队名：批量查询与旧的现役口径一致", () => {
     expect(assist.get(102)).toMatchObject({ teamName: "-", count: 1 });
   });
 
-  it("查询数不随事件数增长：60 个不同球员的进球事件查询数 ≤ 6", async () => {
+  it("查询数不随事件数增长：60 个不同球员的进球事件固定 4 条 SQL", async () => {
     const sqlite = freshWithGoalEvents(60);
+    const { db, statements } = recordingDb(sqlite);
 
-    const real = createTestD1(sqlite);
-    let prepares = 0;
-    const counting = {
-      prepare(sql: string) {
-        prepares++;
-        return real.prepare(sql);
-      },
-    } as unknown as D1Database;
-
-    const lists = await buildToplists(counting, 7);
+    const lists = await buildToplists(db, 7);
 
     expect(lists.scorers).toHaveLength(60);
     expect(lists.scorers.every((r) => r.teamName === "红队")).toBe(true);
-    // 状态 1 + 事件 1 + 现役队（60 人 ≤ 90 一批）1 + 完赛 1 = 4，留 6 的上界钉住不随事件数线性增长
-    expect(prepares).toBeLessThanOrEqual(6);
+    // 状态 1 + 事件 1 + 现役队（60 人 ≤ 90 一批）1 + 完赛 1 = 4
+    expect(statements).toHaveLength(4);
+    // 事件主查询不内嵌 player_team_history（旧的关联子查询实现会在这里挂）
+    const eventSql = statements.filter((s) => s.sql.includes("ap.name AS assist_name"));
+    expect(eventSql).toHaveLength(1);
+    expect(eventSql[0].sql).not.toContain("player_team_history");
+    // 现役队查询只有一条批量 IN（60 人一批）
+    expect(
+      statements.filter((s) => s.sql.includes("player_team_history") && s.sql.includes("IN ("))
+    ).toHaveLength(1);
   });
 
-  it("101 个有事件球员按 90 人分批：单条 SQL bind ≤ 100，查询数 ≤ 6", async () => {
+  it("101 个有事件球员按 90 人分批：两批 bind 90 + 11（均 ≤ 100），固定 5 条 SQL", async () => {
     const sqlite = freshWithGoalEvents(101);
+    const { db, statements } = recordingDb(sqlite);
 
-    const real = createTestD1(sqlite);
-    let prepares = 0;
-    let maxBinds = 0;
-    const counting = {
-      prepare(sql: string) {
-        prepares++;
-        const stmt = real.prepare(sql);
-        return {
-          bind(...args: unknown[]) {
-            maxBinds = Math.max(maxBinds, args.length);
-            return stmt.bind(...args);
-          },
-        };
-      },
-    } as unknown as D1Database;
-
-    const lists = await buildToplists(counting, 7);
+    const lists = await buildToplists(db, 7);
 
     expect(lists.scorers).toHaveLength(101);
     expect(lists.scorers.every((r) => r.teamName === "红队")).toBe(true);
     // 101 人 → 90 + 11 两批；状态 1 + 事件 1 + 现役队 2 + 完赛 1 = 5
-    expect(prepares).toBeLessThanOrEqual(6);
-    expect(maxBinds).toBeLessThanOrEqual(100);
+    expect(statements).toHaveLength(5);
+    const eventSql = statements.filter((s) => s.sql.includes("ap.name AS assist_name"));
+    expect(eventSql).toHaveLength(1);
+    expect(eventSql[0].sql).not.toContain("player_team_history");
+    const batchTeamSql = statements.filter(
+      (s) => s.sql.includes("player_team_history") && s.sql.includes("IN (")
+    );
+    expect(batchTeamSql).toHaveLength(2);
+    // 两批 bind 数：90（D1 上限 100 留余量）+ 11
+    expect(batchTeamSql.map((s) => s.binds)).toEqual([90, 11]);
+    expect(Math.max(...statements.map((s) => s.binds))).toBe(90);
+  });
+
+  it("无事件时不出榜单、不发现役队查询：固定 3 条 SQL", async () => {
+    const sqlite = freshWithGoalEvents(0);
+    const { db, statements } = recordingDb(sqlite);
+
+    const lists = await buildToplists(db, 7);
+
+    expect(lists.scorers).toEqual([]);
+    // 状态 1 + 事件 1 + 完赛 1 = 3；没有球员 id 就不出现役队查询
+    expect(statements).toHaveLength(3);
+    expect(statements.some((s) => s.sql.includes("player_team_history"))).toBe(false);
   });
 });
