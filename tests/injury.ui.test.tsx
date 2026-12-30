@@ -35,6 +35,8 @@ let candidates: InjuryMissCandidateDTO[] = [];
 let rollResponse: InjuryRollResp;
 let deferRoll: boolean = false;
 let resolveRoll: ((response: Response) => void) | null = null;
+let deferWrite: boolean = false;
+let resolveWrite: ((response: Response) => void) | null = null;
 let rollFailure: Response | null = null;
 let configOverride: InjuryConfigResp | null = null;
 
@@ -43,6 +45,11 @@ function json(data: unknown, ok = true, status = 200): Response {
 }
 
 function standardHandler(call: Call): Response | Promise<Response> {
+  if (deferWrite && (call.method === "PUT" || call.method === "POST" || call.method === "DELETE")) {
+    return new Promise<Response>((resolve) => {
+      resolveWrite = resolve;
+    });
+  }
   if (call.url.includes("/candidates")) return json({ candidates });
   if (call.url.endsWith("/events")) return json({ events });
   if (call.url.endsWith("/config")) return json(configOverride ?? config);
@@ -115,6 +122,8 @@ beforeEach(() => {
   calls = [];
   deferRoll = false;
   resolveRoll = null;
+  deferWrite = false;
+  resolveWrite = null;
   rollFailure = null;
   configOverride = null;
   vi.spyOn(window, "confirm").mockReturnValue(true);
@@ -167,6 +176,8 @@ afterEach(() => {
   root = null;
   host?.remove();
   host = null;
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  document.body.style.overflow = "";
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -368,18 +379,20 @@ async function goBack() {
   await clickAndFlush($("#back"));
 }
 
+// 抽屉与重算确认框已经统一 Modal Portal 到 body（不在 host 内），
+// 查询统一走 document；host 只用来验证「根容器无残留」。
 function $(selector: string): HTMLElement {
-  const node = host!.querySelector<HTMLElement>(selector);
+  const node = document.querySelector<HTMLElement>(selector);
   if (!node) throw new Error(`missing selector: ${selector}`);
   return node;
 }
 
 function $$(selector: string): HTMLElement[] {
-  return [...host!.querySelectorAll<HTMLElement>(selector)];
+  return [...document.querySelectorAll<HTMLElement>(selector)];
 }
 
 function has(selector: string): boolean {
-  return host!.querySelector(selector) != null;
+  return document.querySelector(selector) != null;
 }
 
 function text(selector: string): string {
@@ -387,7 +400,7 @@ function text(selector: string): string {
 }
 
 function bodyText(): string {
-  return (host!.textContent ?? "").replace(/\s+/g, " ");
+  return (document.body.textContent ?? "").replace(/\s+/g, " ");
 }
 
 function buttonByText(label: string): HTMLButtonElement {
@@ -600,8 +613,8 @@ describe("管理端伤停页", () => {
     expect($(".injury-drawer").getAttribute("aria-modal")).toBe("true");
     expect(text(".injury-drawer-title")).toContain("林晓");
     expect(text(".injury-drawer-title")).toContain("· 东城联");
-    expect(text(".injury-event-line")).toContain("城市联赛 · 第 3 轮 vs 南港FC");
-    expect(text(".injury-event-line")).toContain("第 67 分钟");
+    expect(text(".injury-drawer .injury-event-line")).toContain("城市联赛 · 第 3 轮 vs 南港FC");
+    expect(text(".injury-drawer .injury-event-line")).toContain("第 67 分钟");
     expect(bodyText()).toContain("抽取伤病");
     expect(bodyText()).toContain("手动填写");
     expect(bodyText()).toContain("伤停天数");
@@ -633,8 +646,8 @@ describe("管理端伤停页", () => {
 
     click(buttonByText("编辑登记"));
     await flush();
-    expect($(".injury-event-line").textContent).toContain("vs 南港FC");
-    expect($(".injury-event-line").textContent).toContain("第 67 分钟");
+    expect($(".injury-drawer .injury-event-line").textContent).toContain("vs 南港FC");
+    expect($(".injury-drawer .injury-event-line").textContent).toContain("第 67 分钟");
     expect(($("#injury-days") as HTMLInputElement).value).toBe("14");
     expect(($("#injury-name") as HTMLSelectElement).value).toBe("脚踝扭伤");
     expect($(".injury-foot-note").textContent).toBe("自动展开 · 14 天 · 2 场");
@@ -865,8 +878,8 @@ describe("管理端伤停页", () => {
     });
     await flush();
 
-    expect($(".injury-event-line").textContent).toContain("vs 南港FC");
-    expect($(".injury-event-line").textContent).toContain("第 67 分钟");
+    expect($(".injury-drawer .injury-event-line").textContent).toContain("vs 南港FC");
+    expect($(".injury-drawer .injury-event-line").textContent).toContain("第 67 分钟");
     expect(($("#injury-days") as HTMLInputElement).value).toBe("14");
     expect(($("#injury-name") as HTMLSelectElement).value).toBe("腿筋拉伤");
     expect(text(".injury-roll-meta")).toMatch(/预计第 \d+ 周 周[一二三四五六日]复出/);
@@ -892,8 +905,8 @@ describe("管理端伤停页", () => {
     click(buttonByText("抽取伤病"));
     await flush();
 
-    expect($(".injury-event-line").textContent).toContain("vs 南港FC");
-    expect($(".injury-event-line").textContent).toContain("第 67 分钟");
+    expect($(".injury-drawer .injury-event-line").textContent).toContain("vs 南港FC");
+    expect($(".injury-drawer .injury-event-line").textContent).toContain("第 67 分钟");
     expect(($("#injury-days") as HTMLInputElement).value).toBe("14");
     expect(($("#injury-name") as HTMLSelectElement).value).toBe("腿筋拉伤");
     expect(bodyText()).toContain("random.org 不可用，已用本地随机。");
@@ -1010,24 +1023,32 @@ describe("管理端伤停页", () => {
 
     click(buttonByText("按当前赛历重算"));
     await flush();
-    expect($(".injury-modal").textContent).toContain(
+    // 重算确认框已迁入统一 Modal（Portal 到 body），用 document 查询
+    const modal = document.querySelector<HTMLElement>(".injury-modal")!;
+    expect(modal).not.toBeNull();
+    expect(modal.textContent).toContain(
       "只替换未开打/进行中的自动场次；自动伤愈可能被撤销或写入，不改伤停天数。",
     );
-    expect($(".injury-modal").textContent).toContain("新增 2 场，移除 1 场");
-    expect($(".injury-modal").textContent).toContain("已开打的场次会保留，不参与增删。");
-    expect($(".injury-modal").textContent).toContain("1 场已开打/已完赛，未按计划写入。");
-    const row = $(".injury-diff-row");
+    expect(modal.textContent).toContain("新增 2 场，移除 1 场");
+    expect(modal.textContent).toContain("已开打的场次会保留，不参与增删。");
+    expect(modal.textContent).toContain("1 场已开打/已完赛，未按计划写入。");
+    const row = modal.querySelector<HTMLElement>(".injury-diff-row")!;
     expect(row.children[0].tagName).toBe("SPAN");
     expect(row.children[1].textContent).toBe("新增");
     const dry = calls.find((call) => /\/injuries\/1\/recalc$/.test(call.url));
     expect(dry?.body).toEqual({ dryRun: true });
 
-    click(buttonByText("确认重算"));
+    const confirmBtn = [...modal.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => (b.textContent ?? "").trim() === "确认重算",
+    )!;
+    click(confirmBtn);
     await flush();
     const posts = calls.filter((call) => call.method === "POST" && /\/injuries\/1\/recalc$/.test(call.url));
     expect(posts).toHaveLength(2);
     expect(posts[1].body).toEqual({});
-    expect($(".injury-modal").textContent).toContain("新增 1 场，移除 1 场");
+    expect(document.querySelector<HTMLElement>(".injury-modal")!.textContent).toContain(
+      "新增 1 场，移除 1 场",
+    );
     expect($(".injury-toast").textContent).toBe("已按当前赛历重算：新增 1 场，移除 1 场");
   });
 
@@ -1053,6 +1074,206 @@ describe("管理端伤停页", () => {
     click(buttonByText("取消"));
     await flush();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("选择事件打开抽屉（选择器关闭与抽屉打开同一次提交）：关闭抽屉后焦点回到「新建伤停登记」", async () => {
+    await mountPage();
+    const opener = $(".injury-primary") as HTMLButtonElement;
+    opener.focus();
+    click(opener);
+    await flush();
+    expect(has(".injury-picker")).toBe(true);
+    expect(document.activeElement).toBe(document.querySelector(".injury-picker"));
+
+    const pickerItem = $(".injury-picker-item") as HTMLButtonElement;
+    expect(pickerItem).toBeTruthy();
+    click(pickerItem);
+    await flush();
+    expect(has(".injury-picker")).toBe(false);
+    expect(has(".injury-drawer")).toBe(true);
+    expect(document.activeElement).toBe(document.querySelector(".injury-drawer-title"));
+
+    click(buttonByText("取消"));
+    await flush();
+    expect(has(".injury-drawer")).toBe(false);
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("抽屉迁入统一 Modal：Portal 渲染、dialog 语义指向标题 h2，初始焦点在标题，host 无残留", async () => {
+    await mountPage();
+    const trigger = buttonByText("编辑登记");
+    trigger.focus();
+    click(trigger);
+    await flush();
+
+    const dialog = document.querySelector<HTMLElement>(".injury-drawer");
+    expect(dialog).not.toBeNull();
+    expect(dialog!.getAttribute("role")).toBe("dialog");
+    expect(dialog!.getAttribute("aria-modal")).toBe("true");
+    const titleId = dialog!.getAttribute("aria-labelledby");
+    expect(titleId).toBeTruthy();
+    const title = document.getElementById(titleId!);
+    expect(title?.tagName).toBe("H2");
+    expect(title?.classList.contains("injury-drawer-title")).toBe(true);
+    expect(dialog!.contains(title!)).toBe(true);
+    // 初始焦点落在标题 h2（tabIndex=-1），而不是面板或首个按钮
+    expect(document.activeElement).toBe(title);
+
+    const wrap = document.querySelector<HTMLElement>(".injury-drawer-wrap");
+    expect(wrap).not.toBeNull();
+    expect(wrap!.contains(dialog!)).toBe(true);
+    expect(wrap!.contains(document.querySelector(".injury-overlay")!)).toBe(true);
+    expect(document.body.contains(wrap!)).toBe(true);
+    // Portal 到 body：根容器 / host 内不残留抽屉层
+    expect(host!.querySelector(".injury-drawer-wrap")).toBeNull();
+    expect(host!.querySelector(".injury-drawer")).toBeNull();
+  });
+
+  it("Esc 与遮罩 mousedown 经 Modal 触发 requestClose；dirty 时按 confirm 决定去留", async () => {
+    await mountPage();
+    click(buttonByText("编辑登记"));
+    await flush();
+
+    const dialog = document.querySelector<HTMLElement>(".injury-drawer")!;
+    // 面板内 mousedown 不关闭
+    act(() => {
+      dialog.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    expect(has(".injury-drawer")).toBe(true);
+
+    // Esc 关闭（未 dirty）
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    await flush();
+    expect(has(".injury-drawer")).toBe(false);
+    expect(document.querySelector(".injury-drawer-wrap")).toBeNull();
+    expect(document.querySelector(".injury-overlay")).toBeNull();
+
+    // 遮罩 mousedown 关闭
+    click(buttonByText("编辑登记"));
+    await flush();
+    const overlay = document.querySelector<HTMLElement>(".injury-overlay")!;
+    act(() => {
+      overlay.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    await flush();
+    expect(has(".injury-drawer")).toBe(false);
+
+    // dirty：confirm=false 留在抽屉，true 关闭
+    click(buttonByText("编辑登记"));
+    await flush();
+    setValue($("#injury-note") as HTMLInputElement, "训练中受伤");
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    await flush();
+    expect(confirmSpy).toHaveBeenCalledWith("有未保存的修改，确定关闭吗？");
+    expect(has(".injury-drawer")).toBe(true);
+
+    confirmSpy.mockReturnValue(true);
+    const overlayDirty = document.querySelector<HTMLElement>(".injury-overlay")!;
+    act(() => {
+      overlayDirty.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }),
+      );
+    });
+    await flush();
+    expect(has(".injury-drawer")).toBe(false);
+  });
+
+  it("Tab 焦点环保持：末元素 Tab 回首个可聚焦，Shift+Tab 反向回绕", async () => {
+    await mountPage();
+    click(buttonByText("编辑登记"));
+    await flush();
+
+    const dialog = document.querySelector<HTMLElement>(".injury-drawer")!;
+    const focusables = [
+      ...dialog.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ];
+    expect(focusables.length).toBeGreaterThan(1);
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    expect(first.getAttribute("aria-label")).toBe("关闭");
+    expect((last.textContent ?? "").trim()).toBe("保存登记");
+
+    last.focus();
+    const forward = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    act(() => {
+      last.dispatchEvent(forward);
+    });
+    expect(forward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+
+    const backward = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+      shiftKey: true,
+    });
+    act(() => {
+      first.dispatchEvent(backward);
+    });
+    expect(backward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
+
+    // 焦点在标题 h2（tabIndex=-1，不在环内）时 Tab 回落到首个可聚焦
+    const title = document.getElementById(dialog.getAttribute("aria-labelledby")!)!;
+    title.focus();
+    const fromTitle = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    act(() => {
+      title.dispatchEvent(fromTitle);
+    });
+    expect(fromTitle.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+  });
+
+  it("保存中（busy）Esc、遮罩与取消都不关闭；请求完成后按结果关闭", async () => {
+    deferWrite = true;
+    await mountPage();
+    click(buttonByText("编辑登记"));
+    await flush();
+
+    // 旧伤名「脚踝扭伤」不在当前池里，先换成池内伤名，确保保存请求真正发出
+    const nameSelect = $("#injury-name") as HTMLSelectElement;
+    const option = [...nameSelect.options].find((item) => item.value === "脑震荡");
+    expect(option).toBeTruthy();
+    setValue(nameSelect, option!.value);
+    await flush();
+
+    click(buttonByText("保存登记"));
+    await flush();
+
+    expect(buttonByText("保存中…").disabled).toBe(true);
+    expect(buttonByText("取消").disabled).toBe(true);
+    expect(buttonByText("撤销").disabled).toBe(true);
+
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    const overlay = document.querySelector<HTMLElement>(".injury-overlay")!;
+    act(() => {
+      overlay.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    click(buttonByText("取消"));
+    await flush();
+    expect(has(".injury-drawer")).toBe(true);
+
+    await act(async () => {
+      resolveWrite?.(json({ ok: true }));
+    });
+    await flush();
+    expect(has(".injury-drawer")).toBe(false);
+    expect($(".injury-toast").textContent).toBe("已保存伤停登记");
   });
 
   it("KPI 待建点击闪一下面板并把焦点送到建立登记", async () => {
@@ -1296,7 +1517,9 @@ describe("管理端伤停页", () => {
 
     click(buttonByText("立即重算"));
     await flush();
-    expect($(".injury-modal").textContent).toContain("1 场进行中还没有缺阵记录，重算会补行并冻结。");
+    const modal = document.querySelector<HTMLElement>(".injury-modal")!;
+    expect(modal).not.toBeNull();
+    expect(modal.textContent).toContain("1 场进行中还没有缺阵记录，重算会补行并冻结。");
     const dry = calls.find((call) => /\/injuries\/1\/recalc$/.test(call.url));
     expect(dry?.body).toEqual({ dryRun: true });
   });

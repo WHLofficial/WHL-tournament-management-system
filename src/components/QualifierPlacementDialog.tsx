@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { api } from "../api";
+import { Modal } from "./Modal";
 import type { QualifierShape } from "../../worker/lib/qualifier";
 
 // GET /qualifier 的 slots 与 PUT 的 slots 同形；worker 侧字段名是 homeEntryId/awayEntryId，
@@ -132,9 +133,10 @@ export default function QualifierPlacementDialog({
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      style={{
+    <Modal
+      labelledBy="qualifier-placement-title"
+      layerClassName="modal-backdrop"
+      layerStyle={{
         position: "fixed",
         inset: 0,
         zIndex: 50,
@@ -144,19 +146,18 @@ export default function QualifierPlacementDialog({
         justifyContent: "center",
         padding: 24,
       }}
+      dialogClassName="card qualifier-dialog"
+      dialogStyle={{
+        width: "min(760px, 100%)",
+        maxHeight: "calc(100vh - 48px)",
+        overflow: "auto",
+      }}
+      closeOnEsc
+      onRequestClose={() => {
+        if (!saving) onClose();
+      }}
     >
-      <div
-        className="card qualifier-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label="资格赛落位"
-        style={{
-          width: "min(760px, 100%)",
-          maxHeight: "calc(100vh - 48px)",
-          overflow: "auto",
-        }}
-      >
-        <h3>资格赛落位</h3>
+        <h3 id="qualifier-placement-title">资格赛落位</h3>
         <p className="muted">
           每棵树的首轮槽位要一次填满；客队选「轮空」表示该队首轮轮空。同一支队只能出现一次。
         </p>
@@ -220,7 +221,6 @@ export default function QualifierPlacementDialog({
             取消
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

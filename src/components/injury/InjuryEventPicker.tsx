@@ -1,5 +1,6 @@
-import { useEffect, useId } from "react";
+import { useId } from "react";
 import type { InjuryEventCandidateDTO } from "../../../shared/types";
+import { Modal } from "../Modal";
 import { COPY } from "./injuryCopy";
 import { eventLine, initials } from "./injuryModel";
 
@@ -12,27 +13,16 @@ export interface InjuryEventPickerProps {
 export function InjuryEventPicker({ events, onSelect, onClose }: InjuryEventPickerProps) {
   const titleId = useId();
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   return (
-    <div
-      className="injury-modal-wrap"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
+    <Modal
+      labelledBy={titleId}
+      layerClassName="injury-modal-wrap"
+      layerIsBackdrop
+      dialogClassName="injury-modal injury-picker"
+      closeOnEsc
+      closeOnBackdrop
+      onRequestClose={onClose}
     >
-      <div
-        className="injury-modal injury-picker"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-      >
         <h3 id={titleId}>{COPY.selectEvent}</h3>
         {events.length === 0 ? (
           <p className="injury-empty-line">{COPY.noPendingEvents}</p>
@@ -65,7 +55,6 @@ export function InjuryEventPicker({ events, onSelect, onClose }: InjuryEventPick
             {COPY.drawer.cancel}
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // 手机底部弹层：槽位标题、候选排序 + 恒末位的「不指定」、选中 / 互斥标记、点行回写草稿。
 // 沿用 tests/public.schedule.ui.test.tsx 的手搓根节点范式（仓库未装 @testing-library）。
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { AssignSheet } from "../src/components/AssignSheet";
@@ -25,6 +25,8 @@ afterEach(() => {
   root = null;
   host?.remove();
   host = null;
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  document.body.style.overflow = "";
 });
 
 function candidate(over: Partial<AssignCandidateItem> & { playerId: number }): AssignCandidateItem {
@@ -32,7 +34,7 @@ function candidate(over: Partial<AssignCandidateItem> & { playerId: number }): A
 }
 
 function rows(): HTMLElement[] {
-  return [...host!.querySelectorAll<HTMLElement>(".asg-row")];
+  return [...document.querySelectorAll<HTMLElement>(".asg-row")];
 }
 
 describe("手机底部弹层（AssignSheet）", () => {
@@ -48,10 +50,10 @@ describe("手机底部弹层（AssignSheet）", () => {
         onClose={() => {}}
       />,
     );
-    const dialog = host!.querySelector(".asg-sheet")!;
+    const dialog = document.querySelector(".asg-sheet")!;
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-label")).toBe("角球进攻 · 左侧角球");
-    expect(host!.querySelector(".asg-sheet-body")!.textContent).toContain("场上 11 个位置还没选满");
+    expect(document.querySelector(".asg-sheet-body")!.textContent).toContain("场上 11 个位置还没选满");
     expect(rows()).toHaveLength(0);
   });
 
@@ -172,12 +174,58 @@ describe("手机底部弹层（AssignSheet）", () => {
       />,
     );
     act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     expect(closed).toBe(0);
     act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
     expect(closed).toBe(1);
+  });
+
+  it("迁入统一 Modal：打开即聚焦面板，aria 完整，遮罩是 div 且 mousedown 才关，面板内点击不关", () => {
+    const closes = vi.fn();
+    mount(
+      <AssignSheet
+        assignKey="ca_left"
+        players={[candidate({ playerId: 7, name: "张三", number: "9" })]}
+        assign={{}}
+        suffixOf={() => ""}
+        onPick={() => {}}
+        onClear={() => {}}
+        onClose={closes}
+      />,
+    );
+    const sheet = document.querySelector<HTMLElement>(".asg-sheet")!;
+    const scrim = document.querySelector<HTMLElement>(".asg-sheet-scrim")!;
+    expect(sheet.getAttribute("role")).toBe("dialog");
+    expect(sheet.getAttribute("aria-modal")).toBe("true");
+    expect(sheet.getAttribute("aria-label")).toBe("角球进攻 · 左侧角球");
+    expect(document.activeElement).toBe(sheet);
+
+    // 遮罩不再是可聚焦的 button（避免焦点落进遮罩或读屏多一个按钮）
+    expect(scrim.tagName).toBe("DIV");
+    expect(scrim.hasAttribute("type")).toBe(false);
+    expect(scrim.closest("button")).toBeNull();
+
+    // 面板内点击 / 下拉行 mousedown 都不关
+    act(() => {
+      rows()[0].dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    });
+    expect(closes).not.toHaveBeenCalled();
+    act(() => {
+      sheet.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    });
+    expect(closes).not.toHaveBeenCalled();
+
+    // 遮罩空白处 mousedown 主键才关
+    act(() => {
+      scrim.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 }));
+    });
+    expect(closes).not.toHaveBeenCalled();
+    act(() => {
+      scrim.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    });
+    expect(closes).toHaveBeenCalledTimes(1);
   });
 });

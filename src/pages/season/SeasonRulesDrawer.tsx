@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Modal } from "../../components/Modal";
 import type { RuleImpactCounts, RuleImpactDto, SeasonRuleDto } from "./data";
 
 type RuleCompetition = SeasonRuleDto["competition"];
@@ -198,10 +199,16 @@ export function SeasonRulesDrawer({
   const allRow = rows.find((r) => r.competition === "all") ?? null;
 
   return (
-    <aside className="season-rule-drawer" aria-label="赛季规则">
+    <Modal
+      labelledBy="season-rule-title"
+      scopeClassName="sp-page"
+      dialogClassName="season-rule-drawer"
+      closeOnEsc
+      onRequestClose={onClose}
+    >
       <div className="season-rule-head">
         <div>
-          <h2>赛季规则</h2>
+          <h2 id="season-rule-title">赛季规则</h2>
           <p className="muted">改完先试算，再保存；保存会全量替换当前赛季的四行规则。</p>
         </div>
         <button type="button" className="season-close" aria-label="关闭" onClick={onClose}>
@@ -334,6 +341,6 @@ export function SeasonRulesDrawer({
           {orderIssue?.message ?? message}
         </p>
       )}
-    </aside>
+    </Modal>
   );
 }

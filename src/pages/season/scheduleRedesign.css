@@ -410,6 +410,7 @@
     display:none;position:fixed;top:0;right:0;bottom:0;width:min(470px,100vw);max-height:none;
     z-index:60;border-radius:14px 0 0 14px;border-right:0;overflow:hidden;
   }
+.sp-page .seg-drawer.modal-open {display:flex}
 .sp-page .workspace.drawer-closed .seg-drawer {display:none}
 .sp-page .drawer-body {overflow-y:auto;flex:1;min-height:0}
 .sp-page .workspace:not(.drawer-closed) .seg-drawer {display:flex}

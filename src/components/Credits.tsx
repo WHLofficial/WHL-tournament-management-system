@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { Modal } from "./Modal";
 
 // 鸣谢语录：战术板助手 v1 的彩蛋，全局弹层（TopBar 入口）
 const QUOTES = [
@@ -22,15 +23,6 @@ export function CreditsButton() {
   const [open, setOpen] = useState(false);
   const [quote, setQuote] = useState(QUOTES[0]);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open]);
-
   function openCredit() {
     let i: number;
     do {
@@ -47,35 +39,33 @@ export function CreditsButton() {
         🏅鸣谢
       </button>
       {open && (
-        <div
-          className="credit"
-          role="dialog"
-          aria-modal="true"
-          aria-label="鸣谢"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setOpen(false);
-          }}
+        <Modal
+          label="鸣谢"
+          layerClassName="credit"
+          layerIsBackdrop
+          dialogClassName="credit-card"
+          closeOnEsc
+          closeOnBackdrop
+          onRequestClose={() => setOpen(false)}
         >
-          <div className="credit-card">
-            <button
-              className="credit-close"
-              aria-label="关闭鸣谢"
-              onClick={() => setOpen(false)}
-            >
-              ✕
-            </button>
-            <p className="credit-title">🏅 鸣谢</p>
-            <p className="credit-main">
-              本项目使用 ZCode 产出。
-              <br />
-              感谢 <b>琛止</b> 赞助 LLM API 费用。
-            </p>
-            <blockquote className="credit-quote">
-              <span>{quote}</span>
-              <cite>—— WHL机器人</cite>
-            </blockquote>
-          </div>
-        </div>
+          <button
+            className="credit-close"
+            aria-label="关闭鸣谢"
+            onClick={() => setOpen(false)}
+          >
+            ✕
+          </button>
+          <p className="credit-title">🏅 鸣谢</p>
+          <p className="credit-main">
+            本项目使用 ZCode 产出。
+            <br />
+            感谢 <b>琛止</b> 赞助 LLM API 费用。
+          </p>
+          <blockquote className="credit-quote">
+            <span>{quote}</span>
+            <cite>—— WHL机器人</cite>
+          </blockquote>
+        </Modal>
       )}
     </>
   );

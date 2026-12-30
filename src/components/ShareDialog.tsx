@@ -5,6 +5,7 @@ import {
   shareFontsTimeoutVersion,
   warmShareFonts,
 } from "../lib/share";
+import { Modal } from "./Modal";
 
 // 分享预览弹窗：绘制分享卡 + 保存/转发 + 复制链接
 // 微信内置浏览器不支持 <a download>，预览必须用 <img>（长按可保存/转发/识别二维码）；
@@ -123,15 +124,6 @@ export function ShareDialog({
     };
   }, [open, imgSrc, title]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
   if (!open) return null;
 
   const copy = async () => {
@@ -166,50 +158,53 @@ export function ShareDialog({
   };
 
   return (
-    <div className="share-dialog-mask" onClick={onClose}>
-      <div
-        className={`share-dialog${controls ? " share-dialog--controls" : ""}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="share-dialog-head">
-          <h3>{title}</h3>
-          <button type="button" className="share-close" onClick={onClose} aria-label="关闭">
-            ✕
-          </button>
-        </div>
-        {!imgSrc && !err && (
-          <div className="share-loading" role="status">
-            正在生成分享图…
-          </div>
-        )}
-        {imgSrc && <img className="share-canvas" src={imgSrc} alt={title} />}
-        {err && (
-          <p className="error-msg" role="alert">
-            {err}
-          </p>
-        )}
-        {isWeChat && <p className="hint share-wx-hint">长按上方图片即可保存或转发给朋友</p>}
-        {copyFallback && (
-          <input
-            className="input"
-            readOnly
-            value={url}
-            onFocus={(e) => e.currentTarget.select()}
-            aria-label="分享链接"
-          />
-        )}
-        {controls}
-        <div className="share-actions">
-          {(canShareFiles || !isWeChat) && (
-            <button type="button" className="btn" onClick={save} disabled={!imgSrc}>
-              {canShareFiles ? "转发 / 保存" : "保存图片"}
-            </button>
-          )}
-          <button type="button" className="btn btn-primary" onClick={copy}>
-            {copied ? "已复制" : "复制链接"}
-          </button>
-        </div>
+    <Modal
+      labelledBy="share-dialog-title"
+      layerClassName="share-dialog-mask"
+      layerIsBackdrop
+      dialogClassName={`share-dialog${controls ? " share-dialog--controls" : ""}`}
+      closeOnEsc
+      closeOnBackdrop
+      onRequestClose={onClose}
+    >
+      <div className="share-dialog-head">
+        <h3 id="share-dialog-title">{title}</h3>
+        <button type="button" className="share-close" onClick={onClose} aria-label="关闭">
+          ✕
+        </button>
       </div>
-    </div>
+      {!imgSrc && !err && (
+        <div className="share-loading" role="status">
+          正在生成分享图…
+        </div>
+      )}
+      {imgSrc && <img className="share-canvas" src={imgSrc} alt={title} />}
+      {err && (
+        <p className="error-msg" role="alert">
+          {err}
+        </p>
+      )}
+      {isWeChat && <p className="hint share-wx-hint">长按上方图片即可保存或转发给朋友</p>}
+      {copyFallback && (
+        <input
+          className="input"
+          readOnly
+          value={url}
+          onFocus={(e) => e.currentTarget.select()}
+          aria-label="分享链接"
+        />
+      )}
+      {controls}
+      <div className="share-actions">
+        {(canShareFiles || !isWeChat) && (
+          <button type="button" className="btn" onClick={save} disabled={!imgSrc}>
+            {canShareFiles ? "转发 / 保存" : "保存图片"}
+          </button>
+        )}
+        <button type="button" className="btn btn-primary" onClick={copy}>
+          {copied ? "已复制" : "复制链接"}
+        </button>
+      </div>
+    </Modal>
   );
 }

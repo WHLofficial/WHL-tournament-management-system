@@ -119,6 +119,8 @@ function stubDownload() {
 afterEach(() => {
   unmountCurrent();
   for (const restore of restorers.splice(0).reverse()) restore();
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  document.body.style.overflow = "";
 });
 
 const baseProps = {
@@ -134,25 +136,25 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     await flush();
     expect(draw).toHaveBeenCalledTimes(1);
     expect(HTMLCanvasElement.prototype.toDataURL).toHaveBeenCalledWith("image/png");
-    const img = host!.querySelector<HTMLImageElement>("img.share-canvas");
+    const img = document.querySelector<HTMLImageElement>("img.share-canvas");
     expect(img).not.toBeNull();
     expect(img!.getAttribute("src")).toBe("data:image/png;base64,1");
-    expect(host!.querySelector(".share-dialog--controls")).toBeNull();
-    expect(host!.querySelector(".share-columns")).toBeNull();
+    expect(document.querySelector(".share-dialog--controls")).toBeNull();
+    expect(document.querySelector(".share-columns")).toBeNull();
 
     // 关闭后不渲染弹窗
     mount(<ShareDialog open={false} {...baseProps} draw={draw} />);
     await flush();
-    expect(host!.querySelector(".share-dialog")).toBeNull();
+    expect(document.querySelector(".share-dialog")).toBeNull();
 
     // 重新打开再次绘制并展示新图
     mount(<ShareDialog open {...baseProps} draw={draw} />);
     await flush();
     expect(draw).toHaveBeenCalledTimes(2);
-    const reopened = host!.querySelector<HTMLImageElement>("img.share-canvas");
+    const reopened = document.querySelector<HTMLImageElement>("img.share-canvas");
     expect(reopened).not.toBeNull();
     expect(reopened!.getAttribute("src")).toBe("data:image/png;base64,2");
-    expect(host!.querySelector(".share-dialog--controls")).toBeNull();
+    expect(document.querySelector(".share-dialog--controls")).toBeNull();
   });
 
   it("传入 controls：根节点带 share-dialog--controls，控件区在 .share-dialog 内、.share-actions 之前，按钮仍可见可点", async () => {
@@ -204,7 +206,7 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     );
     await flush();
 
-    const dialog = host!.querySelector(".share-dialog")!;
+    const dialog = document.querySelector(".share-dialog")!;
     expect(dialog).not.toBeNull();
     expect(dialog.classList.contains("share-dialog--controls")).toBe(true);
 
@@ -259,7 +261,7 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await second.promise;
     });
     await flush();
-    let img = host!.querySelector<HTMLImageElement>("img.share-canvas");
+    let img = document.querySelector<HTMLImageElement>("img.share-canvas");
     expect(img).not.toBeNull();
     expect(img!.getAttribute("src")).toBe("data:image/png;base64,1");
     expect(HTMLCanvasElement.prototype.toDataURL).toHaveBeenCalledTimes(1);
@@ -272,9 +274,9 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     await flush();
     expect(draw).toHaveBeenCalledTimes(2);
     expect(HTMLCanvasElement.prototype.toDataURL).toHaveBeenCalledTimes(1);
-    img = host!.querySelector<HTMLImageElement>("img.share-canvas");
+    img = document.querySelector<HTMLImageElement>("img.share-canvas");
     expect(img!.getAttribute("src")).toBe("data:image/png;base64,1");
-    expect(host!.querySelector(".error-msg")).toBeNull();
+    expect(document.querySelector(".error-msg")).toBeNull();
   });
 
   it("最新绘制失败显示错误，后续 redrawKey 成功清除错误；旧请求在较新成功后失败不覆盖图也不显示错误", async () => {
@@ -297,10 +299,10 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await second.promise.catch(() => {});
     });
     await flush();
-    const errEl = host!.querySelector(".error-msg");
+    const errEl = document.querySelector(".error-msg");
     expect(errEl?.textContent).toBe("生成分享图失败");
     expect(errEl?.getAttribute("role")).toBe("alert");
-    expect(host!.querySelector("img.share-canvas")).toBeNull();
+    expect(document.querySelector("img.share-canvas")).toBeNull();
 
     // redrawKey 再变且成功：清除错误并显示新图
     mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="2" />);
@@ -310,8 +312,8 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await third.promise;
     });
     await flush();
-    expect(host!.querySelector(".error-msg")).toBeNull();
-    let img = host!.querySelector<HTMLImageElement>("img.share-canvas");
+    expect(document.querySelector(".error-msg")).toBeNull();
+    let img = document.querySelector<HTMLImageElement>("img.share-canvas");
     expect(img).not.toBeNull();
     expect(img!.getAttribute("src")).toBe("data:image/png;base64,1");
     expect(HTMLCanvasElement.prototype.toDataURL).toHaveBeenCalledTimes(1);
@@ -322,8 +324,8 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await first.promise.catch(() => {});
     });
     await flush();
-    expect(host!.querySelector(".error-msg")).toBeNull();
-    img = host!.querySelector<HTMLImageElement>("img.share-canvas");
+    expect(document.querySelector(".error-msg")).toBeNull();
+    img = document.querySelector<HTMLImageElement>("img.share-canvas");
     expect(img!.getAttribute("src")).toBe("data:image/png;base64,1");
     expect(HTMLCanvasElement.prototype.toDataURL).toHaveBeenCalledTimes(1);
   });
@@ -342,17 +344,17 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await first.promise;
     });
     await flush();
-    let img = host!.querySelector<HTMLImageElement>("img.share-canvas");
+    let img = document.querySelector<HTMLImageElement>("img.share-canvas");
     expect(img!.getAttribute("src")).toBe("data:image/png;base64,1");
 
     // 第二轮绘制尚未完成：旧图仍在
     mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="1" />);
     expect(draw).toHaveBeenCalledTimes(2);
     await flush();
-    img = host!.querySelector<HTMLImageElement>("img.share-canvas");
+    img = document.querySelector<HTMLImageElement>("img.share-canvas");
     expect(img).not.toBeNull();
     expect(img!.getAttribute("src")).toBe("data:image/png;base64,1");
-    expect(host!.querySelector(".error-msg")).toBeNull();
+    expect(document.querySelector(".error-msg")).toBeNull();
 
     // 新图成功后才替换
     await act(async () => {
@@ -360,7 +362,7 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await second.promise;
     });
     await flush();
-    img = host!.querySelector<HTMLImageElement>("img.share-canvas");
+    img = document.querySelector<HTMLImageElement>("img.share-canvas");
     expect(img!.getAttribute("src")).toBe("data:image/png;base64,2");
     expect(HTMLCanvasElement.prototype.toDataURL).toHaveBeenCalledTimes(2);
   });
@@ -385,8 +387,8 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await first.promise;
     });
     await flush();
-    expect(host!.querySelector("img.share-canvas")).toBeNull();
-    expect(host!.querySelector(".error-msg")).toBeNull();
+    expect(document.querySelector("img.share-canvas")).toBeNull();
+    expect(document.querySelector(".error-msg")).toBeNull();
     expect(HTMLCanvasElement.prototype.toDataURL).not.toHaveBeenCalled();
 
     // 再发起最新请求 3；请求 2 在 3 仍挂起时失败：不能显示错误
@@ -396,8 +398,8 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await second.promise.catch(() => {});
     });
     await flush();
-    expect(host!.querySelector("img.share-canvas")).toBeNull();
-    expect(host!.querySelector(".error-msg")).toBeNull();
+    expect(document.querySelector("img.share-canvas")).toBeNull();
+    expect(document.querySelector(".error-msg")).toBeNull();
 
     // 最新请求 3 成功后才正常出图
     await act(async () => {
@@ -405,10 +407,10 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await third.promise;
     });
     await flush();
-    const img = host!.querySelector<HTMLImageElement>("img.share-canvas");
+    const img = document.querySelector<HTMLImageElement>("img.share-canvas");
     expect(img).not.toBeNull();
     expect(img!.getAttribute("src")).toBe("data:image/png;base64,1");
-    expect(host!.querySelector(".error-msg")).toBeNull();
+    expect(document.querySelector(".error-msg")).toBeNull();
     expect(HTMLCanvasElement.prototype.toDataURL).toHaveBeenCalledTimes(1);
   });
 
@@ -439,7 +441,7 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     });
     await flush();
     expect(
-      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+      document.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
     ).toBe("data:image/png;base64,1");
 
     // 旧请求后完成（重绘了它自己的旧画布）：不影响预览，也不能影响导出
@@ -448,9 +450,9 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await gates[0].promise;
     });
     await flush();
-    expect(host!.querySelector(".error-msg")).toBeNull();
+    expect(document.querySelector(".error-msg")).toBeNull();
 
-    const saveBtn = [...host!.querySelectorAll<HTMLButtonElement>("button")].find(
+    const saveBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
       (b) => b.textContent === "保存图片",
     )!;
     await act(async () => {
@@ -483,17 +485,17 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     });
     await flush();
     expect(
-      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+      document.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
     ).toBe("data:image/png;base64,1");
 
     // 开始重绘但尚未完成：新画布已标记为 2，预览仍是 1
     mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="1" />);
     await flush();
     expect(
-      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+      document.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
     ).toBe("data:image/png;base64,1");
 
-    const saveBtn = [...host!.querySelectorAll<HTMLButtonElement>("button")].find(
+    const saveBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
       (b) => b.textContent === "保存图片",
     )!;
     await act(async () => {
@@ -512,7 +514,7 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     });
     await flush();
     expect(
-      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+      document.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
     ).toBe("data:image/png;base64,2");
   });
 
@@ -533,10 +535,10 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await first.promise;
     });
     await flush();
-    const errEl = host!.querySelector(".error-msg");
+    const errEl = document.querySelector(".error-msg");
     expect(errEl?.textContent).toBe("生成分享图失败");
     expect(errEl?.getAttribute("role")).toBe("alert");
-    expect(host!.querySelector("img.share-canvas")).toBeNull();
+    expect(document.querySelector("img.share-canvas")).toBeNull();
 
     mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="1" />);
     await act(async () => {
@@ -544,9 +546,9 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await second.promise;
     });
     await flush();
-    expect(host!.querySelector(".error-msg")).toBeNull();
+    expect(document.querySelector(".error-msg")).toBeNull();
     expect(
-      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+      document.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
     ).toBe("data:image/png;base64,1");
   });
 
@@ -568,7 +570,7 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
       await first.promise;
     });
     await flush();
-    expect(host!.querySelector(".share-dialog")).toBeNull();
+    expect(document.querySelector(".share-dialog")).toBeNull();
 
     // 重新打开：重新绘制并正常出图
     mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="1" />);
@@ -579,7 +581,7 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     });
     await flush();
     expect(
-      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+      document.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
     ).toBe("data:image/png;base64,1");
 
     // 卸载时在途绘制同样失效
@@ -622,7 +624,7 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     });
 
     const saveBtn = () =>
-      [...host!.querySelectorAll<HTMLButtonElement>("button")].find(
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(
         (b) => b.textContent === "转发 / 保存",
       )!;
 
@@ -633,7 +635,7 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     });
     await flush();
     expect(
-      host!.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
+      document.querySelector<HTMLImageElement>("img.share-canvas")!.getAttribute("src"),
     ).toBe("data:image/png;base64,1");
     expect(saveBtn()).not.toBeNull();
     expect(canShare).toHaveBeenCalledTimes(1);
@@ -643,7 +645,7 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     mount(<ShareDialog open {...baseProps} draw={draw} redrawKey="0" />);
     expect(draw).toHaveBeenCalledTimes(2);
     await flush();
-    expect(host!.querySelector("img.share-canvas")).toBeNull();
+    expect(document.querySelector("img.share-canvas")).toBeNull();
     expect(canShare).toHaveBeenCalledTimes(1);
 
     // 新绘制挂起期间点击保存/转发：快照为空，不得导出上一轮的图
@@ -672,5 +674,78 @@ describe("ShareDialog 可选 controls 与 redrawKey", () => {
     expect(await shared.files[0].text()).toBe("2");
     expect(outlets.blobs).toEqual([]);
     expect(outlets.downloads).toEqual([]);
+  });
+});
+
+describe("ShareDialog 迁移统一 Modal 的焦点与关闭语义", () => {
+  it("打开后焦点落在面板、标题由 aria-labelledby 关联；Esc 请求关闭，关闭后焦点归还触发按钮", async () => {
+    const onClose = vi.fn();
+    const opener = document.createElement("button");
+    opener.type = "button";
+    opener.textContent = "打开分享";
+    document.body.appendChild(opener);
+    restorers.push(() => opener.remove());
+    opener.focus();
+    expect(document.activeElement).toBe(opener);
+
+    mount(<ShareDialog open {...baseProps} onClose={onClose} draw={() => {}} />);
+    await flush();
+
+    const dialog = document.querySelector<HTMLElement>(".share-dialog")!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.getAttribute("role")).toBe("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-labelledby")).toBe("share-dialog-title");
+    expect(document.querySelector("#share-dialog-title")?.textContent).toBe(baseProps.title);
+    expect(document.activeElement).toBe(dialog);
+
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // 父级关闭后卸载 Modal：焦点回到打开前的按钮
+    mount(<ShareDialog open={false} {...baseProps} onClose={onClose} draw={() => {}} />);
+    await flush();
+    expect(document.querySelector(".share-dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("遮罩 mousedown 主键请求关闭，面板内 mousedown 不关闭；关闭按钮仍关闭", async () => {
+    const onClose = vi.fn();
+    mount(<ShareDialog open {...baseProps} onClose={onClose} draw={() => {}} />);
+    await flush();
+
+    const mask = document.querySelector<HTMLElement>(".share-dialog-mask")!;
+    const dialog = document.querySelector<HTMLElement>(".share-dialog")!;
+    expect(mask.contains(dialog)).toBe(true);
+
+    // 面板自身与内部元素上的 mousedown 不触发关闭
+    act(() => {
+      dialog.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => {
+      dialog
+        .querySelector(".share-dialog-head")!
+        .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 遮罩空白处 mousedown 主键触发关闭（非主键不触发）
+    act(() => {
+      mask.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => {
+      mask.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    const closeBtn = dialog.querySelector<HTMLButtonElement>("button.share-close")!;
+    act(() => closeBtn.click());
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });

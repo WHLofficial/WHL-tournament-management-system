@@ -10,6 +10,15 @@ describe("contrast helper", () => {
     expect(contrastRatio("#b91c1c", "#f4f6f3")).toBeGreaterThanOrEqual(4.5);
   });
 
+  it("非法 hex 容错返回 1，3 位 hex 展开后同样计算且对称", () => {
+    expect(contrastRatio("#xyz", "#fff")).toBe(1);
+    expect(contrastRatio("#12", "#ffffff")).toBe(1);
+    expect(contrastRatio("", "#fff")).toBe(1);
+    expect(contrastRatio("#fff", "#000")).toBeCloseTo(21, 1);
+    expect(contrastRatio("#fff", "#000")).toBeCloseTo(contrastRatio("#000", "#fff"), 5);
+    expect(readableTextOn("#zzz")).toBe("#ffffff");
+  });
+
   it("readableTextOn 在白/黑底与已知亮暗色上选可读文字色", () => {
     expect(readableTextOn("#ffffff")).toBe("#000000");
     expect(readableTextOn("#000000")).toBe("#ffffff");
@@ -37,5 +46,11 @@ describe("teamLogoColors", () => {
     expect(teamLogoColorOf("甲队")).toBe(teamLogoColorOf("甲队"));
     expect(TEAM_LOGO_COLORS).toContain(teamLogoColorOf("甲队"));
     expect(TEAM_LOGO_COLORS).toContain(teamLogoColorOf("乙队"));
+  });
+
+  it("teamLogoColorOf 固定映射（hash 算法回归）", () => {
+    expect(teamLogoColorOf("A")).toBe("#a84b00");
+    expect(teamLogoColorOf("球队一")).toBe("#0e7a46");
+    expect(teamLogoColorOf("WHL")).toBe("#b84306");
   });
 });

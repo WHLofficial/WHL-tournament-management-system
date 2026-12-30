@@ -15,7 +15,7 @@
 //   - preview/commit/publish/restore 主链路：commit 落成新 revision、publish 锁段、restore 落 restored 版本；
 //   - 硬冲突 commit 直接 409 且不写库；publish 只认当前排期一致的版本；
 //   - 旧窗口接口不 break：preview/commit 走整季 prospective 体检，单场改期牵出跨赛事冲突。
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -39,6 +39,9 @@ import type {
   SegmentPool,
 } from "../worker/lib/kickoffSeason";
 import { call, freshEnv, fullEnv, post, routeEnvOf } from "./kickoff-season.fixtures";
+
+// 并行全量运行时这组重 SQLite fixture/多请求测试会超过默认 5s；仅本文件放宽，非逻辑挂死。
+vi.setConfig({ testTimeout: 20_000 });
 
 type ArchiveBody = {
   ok: boolean;

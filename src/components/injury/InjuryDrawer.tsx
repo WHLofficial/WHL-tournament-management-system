@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef } from "react";
 import type { InjuryBodyPart, InjuryCatalogItem } from "../../../shared/injuries";
 import type {
   InjuryConfigResp,
@@ -7,6 +7,7 @@ import type {
 } from "../../../shared/types";
 import { missTeamIdOf } from "../../../shared/injuryTeam";
 import { useTimeFmt } from "../../lib/datetime";
+import { Modal } from "../Modal";
 import { BODY_PART_LABELS, COPY } from "./injuryCopy";
 import { isHealed, matchRowTitle, missTitle, modeOf, type DrawerSession } from "./injuryModel";
 import { useInjuryRegistration } from "./useInjuryRegistration";
@@ -22,9 +23,6 @@ export interface InjuryDrawerProps {
   onRecalcRequest: (injury: InjuryStatusDTO) => void;
 }
 
-const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 export function InjuryDrawer({
   session,
   config,
@@ -36,7 +34,6 @@ export function InjuryDrawer({
 }: InjuryDrawerProps) {
   const titleId = useId();
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const drawerRef = useRef<HTMLElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
   const { time } = useTimeFmt();
 
@@ -59,17 +56,6 @@ export function InjuryDrawer({
   const backlogLive = injury?.windowBacklog?.liveMatchIds.length ?? 0;
   const backlogFinished = injury?.windowBacklog?.finishedMatchIds.length ?? 0;
   const busy = reg.saving || reg.healing || reg.unhealing || reg.backfilling;
-
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    titleRef.current?.focus();
-    return () => {
-      document.body.style.overflow = overflow;
-      previous?.focus?.();
-    };
-  }, []);
 
   useEffect(() => {
     if (reg.saveError) errorRef.current?.focus();
@@ -100,26 +86,6 @@ export function InjuryDrawer({
       ? reg.injuryName
       : null;
 
-  function onKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
-    if (event.key === "Escape") {
-      event.stopPropagation();
-      reg.requestClose();
-      return;
-    }
-    if (event.key !== "Tab") return;
-    const nodes = drawerRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE);
-    if (!nodes || nodes.length === 0) return;
-    const first = nodes[0];
-    const last = nodes[nodes.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
   const footerSummary =
     reg.outDaysNum != null
       ? COPY.drawer.footer(reg.mode, reg.outDaysNum, reg.selected.size)
@@ -145,21 +111,16 @@ export function InjuryDrawer({
     reg.selected.size === 0;
 
   return (
-    <div className="injury-drawer-wrap">
-      <div
-        className="injury-overlay"
-        onMouseDown={(event) => {
-          if (event.target === event.currentTarget) reg.requestClose();
-        }}
-      />
-      <aside
-        className="injury-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        ref={drawerRef}
-        onKeyDown={onKeyDown}
-      >
+    <Modal
+      labelledBy={titleId}
+      layerClassName="injury-drawer-wrap"
+      backdropClassName="injury-overlay"
+      dialogClassName="injury-drawer"
+      closeOnEsc
+      closeOnBackdrop
+      onRequestClose={reg.requestClose}
+      initialFocusRef={titleRef}
+    >
         <header className="injury-drawer-head">
           <div className="injury-drawer-heading">
             <h2 id={titleId} className="injury-drawer-title" tabIndex={-1} ref={titleRef}>
@@ -612,7 +573,6 @@ export function InjuryDrawer({
             )}
           </div>
         </footer>
-      </aside>
-    </div>
+    </Modal>
   );
 }

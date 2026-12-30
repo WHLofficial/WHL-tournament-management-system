@@ -65,8 +65,8 @@ function impactFixture(
 }
 
 function button(label: string): HTMLButtonElement {
-  const found = [...(host?.querySelectorAll("button") ?? [])].find((b) => (b.textContent ?? "").trim() === label);
-  if (!found) throw new Error(`找不到按钮「${label}」，当前有：${[...(host?.querySelectorAll("button") ?? [])].map((b) => (b.textContent ?? "").trim()).join(" / ")}`);
+  const found = [...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === label);
+  if (!found) throw new Error(`找不到按钮「${label}」，当前有：${[...document.querySelectorAll("button")].map((b) => (b.textContent ?? "").trim()).join(" / ")}`);
   return found as HTMLButtonElement;
 }
 
@@ -95,7 +95,7 @@ async function typeNumber(el: HTMLInputElement, value: string): Promise<void> {
 
 /** 第 rowIndex 行（0=all，1=top…）的第 fieldIndex 个数字输入（0=最短，1=软提醒，2=报告） */
 function numberInput(rowIndex: number, fieldIndex: number): HTMLInputElement {
-  const row = host!.querySelectorAll(".season-rule-row")[rowIndex];
+  const row = document.querySelectorAll(".season-rule-row")[rowIndex];
   const input = row?.querySelectorAll<HTMLInputElement>('input[type="number"]')[fieldIndex];
   if (!input) throw new Error(`找不到第 ${rowIndex} 行的第 ${fieldIndex} 个数字输入`);
   return input;
@@ -152,6 +152,9 @@ function unmountCurrent(): void {
   }
   host?.remove();
   host = null;
+  // 抽屉经 Modal Portal 到 body：兜底清掉残留层与滚动锁
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  document.body.style.overflow = "";
 }
 
 function installApiMock(rules?: SeasonRuleDto[], impact: RuleImpactDto = impactFixture()): void {
@@ -182,10 +185,10 @@ describe("赛季规则抽屉", () => {
     await mountPage();
 
     await click(button("规则与约束"));
-    expect(host!.querySelector(".season-rule-drawer")).not.toBeNull();
-    expect(host!.querySelectorAll(".season-rule-row")).toHaveLength(4);
+    expect(document.querySelector(".season-rule-drawer")).not.toBeNull();
+    expect(document.querySelectorAll(".season-rule-row")).toHaveLength(4);
 
-    const globalMin = host!.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
+    const globalMin = document.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
     expect(globalMin).not.toBeNull();
     await typeNumber(globalMin!, "36");
 
@@ -201,16 +204,16 @@ describe("赛季规则抽屉", () => {
       ],
       dryRun: true,
     });
-    expect(host!.textContent).toContain("硬冲突 2 → 0");
-    expect(host!.textContent).toContain("软提醒 1 → 1");
-    expect(host!.textContent).toContain("报告 1 → 0");
+    expect(document.body.textContent).toContain("硬冲突 2 → 0");
+    expect(document.body.textContent).toContain("软提醒 1 → 1");
+    expect(document.body.textContent).toContain("报告 1 → 0");
   });
 
   it("清空数字输入不会写成 0", async () => {
     await mountPage();
     await click(button("规则与约束"));
 
-    const globalMin = host!.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
+    const globalMin = document.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
     expect(globalMin!.value).toBe("48");
     await typeNumber(globalMin!, "");
 
@@ -253,7 +256,7 @@ describe("赛季规则抽屉", () => {
     await mountPage();
     await click(button("规则与约束"));
 
-    const globalMin = host!.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
+    const globalMin = document.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
     await typeNumber(globalMin!, "36");
     await click(button("保存规则"));
 
@@ -282,11 +285,11 @@ describe("赛季规则抽屉", () => {
     await click(button("试算影响"));
 
     // totals 行不变：总数仍是 all + 各赛事桶的总和
-    expect(host!.textContent).toContain("硬冲突 2 → 0");
-    expect(host!.textContent).toContain("软提醒 1 → 1");
-    expect(host!.textContent).toContain("报告 1 → 0");
+    expect(document.body.textContent).toContain("硬冲突 2 → 0");
+    expect(document.body.textContent).toContain("软提醒 1 → 1");
+    expect(document.body.textContent).toContain("报告 1 → 0");
 
-    const table = host!.querySelector(".season-rule-impact-table");
+    const table = document.querySelector(".season-rule-impact-table");
     expect(table).not.toBeNull();
     const rows = [...table!.querySelectorAll("tbody tr")];
     // 后端返回 all + 每个有场次的赛事（缺失桶按零），不是只回非零桶
@@ -319,7 +322,7 @@ describe("赛季规则抽屉", () => {
     await click(button("规则与约束"));
     await click(button("试算影响"));
 
-    const rows = [...host!.querySelectorAll(".season-rule-impact-table tbody tr")];
+    const rows = [...document.querySelectorAll(".season-rule-impact-table tbody tr")];
     expect(rows).toHaveLength(4);
     expect(rows[0].querySelector("th")!.textContent).toBe("容量/未归类");
     for (const row of rows) {
@@ -344,7 +347,7 @@ describe("赛季规则抽屉", () => {
     await click(button("规则与约束"));
     await click(button("试算影响"));
 
-    const rows = [...host!.querySelectorAll(".season-rule-impact-table tbody tr")];
+    const rows = [...document.querySelectorAll(".season-rule-impact-table tbody tr")];
     expect(rows).toHaveLength(4);
     for (const row of rows) {
       expect([...row.querySelectorAll("td")].map((td) => td.textContent)).toEqual([
@@ -371,7 +374,7 @@ describe("赛季规则抽屉", () => {
     await mountPage();
     await click(button("规则与约束"));
 
-    const fieldsets = [...host!.querySelectorAll(".season-rule-row")];
+    const fieldsets = [...document.querySelectorAll(".season-rule-row")];
     expect(fieldsets).toHaveLength(4);
     expect(fieldsets[0].querySelector(".season-rule-badge")).toBeNull();
     expect(fieldsets[1].querySelector(".season-rule-badge")?.textContent).toBe("覆盖全部赛事");
@@ -383,11 +386,11 @@ describe("赛季规则抽屉", () => {
     await mountPage();
     await click(button("规则与约束"));
     await click(button("试算影响"));
-    expect(host!.querySelector(".season-rule-impact")).not.toBeNull();
+    expect(document.querySelector(".season-rule-impact")).not.toBeNull();
 
-    const globalMin = host!.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
+    const globalMin = document.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
     await typeNumber(globalMin!, "50");
-    expect(host!.querySelector(".season-rule-impact")).toBeNull();
+    expect(document.querySelector(".season-rule-impact")).toBeNull();
   });
 
   it("抽屉打开时服务端 rules 变化：重建四行并清掉旧试算表", async () => {
@@ -404,7 +407,7 @@ describe("赛季规则抽屉", () => {
       );
     });
     await flush();
-    expect(host.querySelector(".season-rule-impact")).not.toBeNull();
+    expect(document.querySelector(".season-rule-impact")).not.toBeNull();
 
     await act(async () => {
       root!.render(
@@ -414,8 +417,8 @@ describe("赛季规则抽屉", () => {
     await flush();
 
     expect(onClearImpact).toHaveBeenCalledTimes(1);
-    expect(host.querySelector(".season-rule-impact")).toBeNull();
-    expect(host.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]')!.value).toBe("40");
+    expect(document.querySelector(".season-rule-impact")).toBeNull();
+    expect(document.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]')!.value).toBe("40");
   });
 
   it("非法行编辑后仍非法：行内错误不闪没；改到合法后错误消失", async () => {
@@ -424,17 +427,17 @@ describe("赛季规则抽屉", () => {
 
     await typeNumber(numberInput(0, 0), "80");
     await click(button("试算影响"));
-    expect(host!.querySelectorAll(".season-rule-row")[0].className).toContain("is-invalid");
+    expect(document.querySelectorAll(".season-rule-row")[0].className).toContain("is-invalid");
 
     // 改软提醒：80 ≤ 90 仍不满足 90 ≤ 72，行还是非法，错误必须留着
     await typeNumber(numberInput(0, 1), "90");
-    expect(host!.querySelectorAll(".season-rule-row")[0].className).toContain("is-invalid");
-    expect(host!.querySelectorAll(".season-rule-row")[0].textContent).toContain("「全部赛事」需满足 最短 ≤ 软提醒 ≤ 报告");
+    expect(document.querySelectorAll(".season-rule-row")[0].className).toContain("is-invalid");
+    expect(document.querySelectorAll(".season-rule-row")[0].textContent).toContain("「全部赛事」需满足 最短 ≤ 软提醒 ≤ 报告");
 
     // 报告改到 120：80 ≤ 90 ≤ 120，错误整体消失
     await typeNumber(numberInput(0, 2), "120");
-    expect(host!.querySelectorAll(".season-rule-row")[0].className).not.toContain("is-invalid");
-    expect(host!.querySelector(".season-rule-error")).toBeNull();
+    expect(document.querySelectorAll(".season-rule-row")[0].className).not.toContain("is-invalid");
+    expect(document.querySelector(".season-rule-error")).toBeNull();
   });
 
   it("软提醒 > 报告：试算/保存都拦住，行内与底部都报错", async () => {
@@ -445,10 +448,10 @@ describe("赛季规则抽屉", () => {
     await click(button("试算影响"));
 
     expect(apiCalls.filter((c) => c.method === "PUT")).toHaveLength(0);
-    const allRow = host!.querySelectorAll(".season-rule-row")[0];
+    const allRow = document.querySelectorAll(".season-rule-row")[0];
     expect(allRow.className).toContain("is-invalid");
     expect(allRow.textContent).toContain("「全部赛事」需满足 最短 ≤ 软提醒 ≤ 报告");
-    const errors = [...host!.querySelectorAll(".season-rule-error")];
+    const errors = [...document.querySelectorAll(".season-rule-error")];
     expect(errors.at(-1)!.textContent).toContain("「全部赛事」需满足 最短 ≤ 软提醒 ≤ 报告");
 
     await click(button("保存规则"));
@@ -475,13 +478,13 @@ describe("赛季规则抽屉", () => {
     await click(button("试算影响"));
 
     expect(apiCalls.filter((c) => c.method === "PUT")).toHaveLength(0);
-    const fieldsets = [...host!.querySelectorAll(".season-rule-row")];
+    const fieldsets = [...document.querySelectorAll(".season-rule-row")];
     expect(fieldsets[0].className).not.toContain("is-invalid");
     expect(fieldsets[1].className).toContain("is-invalid");
     expect(fieldsets[2].className).not.toContain("is-invalid");
     expect(fieldsets[3].className).not.toContain("is-invalid");
     expect(fieldsets[1].textContent).toContain("「顶级联赛」需满足 最短 ≤ 软提醒 ≤ 报告");
-    expect([...host!.querySelectorAll(".season-rule-error")].at(-1)!.textContent).toContain("「顶级联赛」");
+    expect([...document.querySelectorAll(".season-rule-error")].at(-1)!.textContent).toContain("「顶级联赛」");
   });
 
   it("试算后改非 all 行也会清掉旧影响表", async () => {
@@ -499,10 +502,10 @@ describe("赛季规则抽屉", () => {
     await mountPage();
     await click(button("规则与约束"));
     await click(button("试算影响"));
-    expect(host!.querySelector(".season-rule-impact")).not.toBeNull();
+    expect(document.querySelector(".season-rule-impact")).not.toBeNull();
 
     await typeNumber(numberInput(1, 0), "70");
-    expect(host!.querySelector(".season-rule-impact")).toBeNull();
+    expect(document.querySelector(".season-rule-impact")).toBeNull();
   });
 
   it("赛事行只与 all 差一个布尔值也显示「覆盖全部赛事」", async () => {
@@ -513,7 +516,7 @@ describe("赛季规则抽屉", () => {
     await mountPage();
     await click(button("规则与约束"));
 
-    const fieldsets = [...host!.querySelectorAll(".season-rule-row")];
+    const fieldsets = [...document.querySelectorAll(".season-rule-row")];
     expect(fieldsets[0].querySelector(".season-rule-badge")).toBeNull();
     expect(fieldsets[1].querySelector(".season-rule-badge")?.textContent).toBe("覆盖全部赛事");
     expect(fieldsets[2].querySelector(".season-rule-badge")).toBeNull();
@@ -527,7 +530,7 @@ describe("赛季规则抽屉", () => {
     await typeNumber(numberInput(0, 0), "80");
     await click(button("试算影响"));
 
-    const fieldset = host!.querySelectorAll(".season-rule-row")[0];
+    const fieldset = document.querySelectorAll(".season-rule-row")[0];
     const inputs = [...fieldset.querySelectorAll<HTMLInputElement>('input[type="number"]')];
     expect(inputs).toHaveLength(3);
     for (const input of inputs) {
@@ -538,14 +541,14 @@ describe("赛季规则抽屉", () => {
         "「全部赛事」需满足 最短 ≤ 软提醒 ≤ 报告",
       );
     }
-    const bottom = [...host!.querySelectorAll(".season-rule-error")].at(-1)!;
+    const bottom = [...document.querySelectorAll(".season-rule-error")].at(-1)!;
     expect(bottom.getAttribute("role")).toBe("alert");
   });
 
   it("合法时数字输入不带 aria-invalid/aria-describedby", async () => {
     await mountPage();
     await click(button("规则与约束"));
-    const inputs = [...host!.querySelectorAll<HTMLInputElement>('.season-rule-row input[type="number"]')];
+    const inputs = [...document.querySelectorAll<HTMLInputElement>('.season-rule-row input[type="number"]')];
     expect(inputs.length).toBe(12);
     for (const input of inputs) {
       expect(input.getAttribute("aria-invalid")).toBeNull();
@@ -557,15 +560,15 @@ describe("赛季规则抽屉", () => {
     await mountPage();
     await click(button("规则与约束"));
 
-    const globalMin = host!.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
+    const globalMin = document.querySelector<HTMLInputElement>('.season-rule-row input[type="number"]');
     await typeNumber(globalMin!, "80");
     await click(button("试算影响"));
 
     expect(apiCalls.filter((c) => c.method === "PUT")).toHaveLength(0);
-    const allRow = host!.querySelectorAll(".season-rule-row")[0];
+    const allRow = document.querySelectorAll(".season-rule-row")[0];
     expect(allRow.className).toContain("is-invalid");
     expect(allRow.textContent).toContain("「全部赛事」需满足 最短 ≤ 软提醒 ≤ 报告");
-    const errors = [...host!.querySelectorAll(".season-rule-error")];
+    const errors = [...document.querySelectorAll(".season-rule-error")];
     // 行内错误（四个继承 all 的行都非法）+ 底部消息，不能只有其中一处
     expect(errors.length).toBeGreaterThanOrEqual(2);
     expect(errors.at(-1)!.textContent).toContain("「全部赛事」需满足 最短 ≤ 软提醒 ≤ 报告");
@@ -586,5 +589,100 @@ describe("赛季规则抽屉", () => {
       /\.season-rule-impact-table tbody tr\.is-zero \{ color: var\(--muted\); \}/,
     );
     expect(styles).not.toMatch(/season-rule-impact-table tbody tr\.is-zero[^}]*opacity/);
+  });
+
+  it("迁入统一 Modal：Portal 到 body、aria-labelledby 指向标题 h2、初始焦点在面板、无遮罩", async () => {
+    await mountPage();
+    await click(button("规则与约束"));
+
+    const layer = document.querySelector<HTMLElement>("[data-whl-modal-layer]");
+    expect(layer).not.toBeNull();
+    expect(layer!.classList.contains("sp-page")).toBe(true);
+    const dialog = document.querySelector<HTMLElement>(".season-rule-drawer");
+    expect(dialog).not.toBeNull();
+    expect(layer!.contains(dialog!)).toBe(true);
+    // Portal：页面根容器内不残留抽屉
+    expect(host!.querySelector(".season-rule-drawer")).toBeNull();
+
+    expect(dialog!.getAttribute("role")).toBe("dialog");
+    expect(dialog!.getAttribute("aria-modal")).toBe("true");
+    expect(dialog!.getAttribute("aria-labelledby")).toBe("season-rule-title");
+    expect(dialog!.getAttribute("aria-label")).toBeNull();
+    const title = document.getElementById("season-rule-title");
+    expect(title?.tagName).toBe("H2");
+    expect(title?.textContent).toBe("赛季规则");
+    expect(dialog!.contains(title!)).toBe(true);
+    // 初始焦点落在面板本身
+    expect(document.activeElement).toBe(dialog);
+
+    // 无视觉遮罩（不传 backdropClassName / closeOnBackdrop）
+    expect(document.querySelector(".season-rule-backdrop")).toBeNull();
+    expect(document.querySelector("[data-whl-modal-layer] .modal-backdrop")).toBeNull();
+  });
+
+  it("Esc 经 Modal 调用 onClose 关闭抽屉；busy 时仍可关闭", async () => {
+    const pressEscape = async () => {
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      await flush();
+    };
+
+    await mountPage();
+    await click(button("规则与约束"));
+    expect(document.querySelector(".season-rule-drawer")).not.toBeNull();
+    await pressEscape();
+    expect(document.querySelector(".season-rule-drawer")).toBeNull();
+
+    // busy 时不加额外关闭守卫：Esc 仍调用 onClose
+    unmountCurrent();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const onClose = vi.fn();
+    await act(async () => {
+      root!.render(
+        <SeasonRulesDrawer
+          open
+          rules={[{ competition: "all", ...DEFAULT_RULE }]}
+          busy
+          impact={null}
+          message={null}
+          onClose={onClose}
+          onPreview={() => {}}
+          onSave={() => {}}
+          onClearImpact={() => {}}
+        />,
+      );
+    });
+    await flush();
+    expect(document.activeElement).toBe(document.querySelector(".season-rule-drawer"));
+    await pressEscape();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("open=false 仍返回 null：不渲染抽屉也不产生 Modal 层", async () => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <SeasonRulesDrawer
+          open={false}
+          rules={[{ competition: "all", ...DEFAULT_RULE }]}
+          busy={false}
+          impact={null}
+          message={null}
+          onClose={() => {}}
+          onPreview={() => {}}
+          onSave={() => {}}
+          onClearImpact={() => {}}
+        />,
+      );
+    });
+    await flush();
+    expect(document.querySelector(".season-rule-drawer")).toBeNull();
+    expect(document.querySelector("[data-whl-modal-layer]")).toBeNull();
+    expect(host.textContent).toBe("");
   });
 });

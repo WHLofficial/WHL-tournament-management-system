@@ -3,8 +3,11 @@
 //   1. 总览 → 预览 → 提交 → 版本列表 → 公布 → 回滚 一条链跑通，revision 状态与哈希连贯；
 //   2. 旧 …/windows/:wid/… 接口在赛季级改动后不 break（列表 / 预览 / 提交 / 下钻 / 改期 / 解锁），
 //      且赛季 publish 与旧窗口共享 round_window.locked_at。
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { call, fullEnv, post, routeEnvOf } from "./kickoff-season.fixtures";
+
+// 并行全量运行时这组重 SQLite fixture/多请求测试会超过默认 5s；仅本文件放宽，非逻辑挂死。
+vi.setConfig({ testTimeout: 20_000 });
 
 type RevisionDto = {
   revision: number;

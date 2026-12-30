@@ -11,8 +11,9 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation, useSearchParams } from "react-router";
 import { SeasonScheduleEntry, SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
-import { boardMinWidth, BOARD_COL, BOARD_LANE_COL, BoardView } from "../src/pages/season/BoardView";
-import { displayRoundOf, roundDisplayOf, segmentRoundDisplay, type OverviewDto } from "../src/pages/season/data";
+import { boardMinWidth, BOARD_COL, BOARD_LANE_COL, BoardView, ProposalSheet } from "../src/pages/season/BoardView";
+import { displayRoundOf, roundDisplayOf, segmentRoundDisplay, type OverviewDto, type PreviewDto } from "../src/pages/season/data";
+import { buildLanes } from "../src/pages/season/CalendarView";
 import KickoffTab from "../src/pages/KickoffTab";
 import { TournamentManage } from "../src/pages/TournamentManage";
 import type { TournamentDetailDTO } from "../shared/types";
@@ -312,6 +313,15 @@ function unmountCurrent() {
   root = null;
   host?.remove();
   host = null;
+  // 兜底清掉测试中断时残留的 Portal 层与滚动锁
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  for (const el of document.querySelectorAll("[data-whl-portal]")) el.remove();
+  document.body.style.overflow = "";
+}
+
+/** 弹层迁入 Portal（document.body）后，用 document 查询 */
+function docQ<T extends Element = HTMLElement>(sel: string): T | null {
+  return document.querySelector<T>(sel);
 }
 
 function mount(node: ReactNode) {
@@ -338,11 +348,11 @@ async function click(el: Element) {
 }
 
 function text(): string {
-  return host?.textContent ?? "";
+  return document.body.textContent ?? "";
 }
 
 function buttons(): HTMLButtonElement[] {
-  return [...(host?.querySelectorAll("button") ?? [])] as HTMLButtonElement[];
+  return [...document.querySelectorAll<HTMLButtonElement>("button")];
 }
 
 function button(label: string): HTMLButtonElement {
@@ -412,8 +422,26 @@ beforeEach(() => {
 
 afterEach(() => {
   unmountCurrent();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+/** Modal 在 document 捕获阶段监听 Escape */
+async function pressEscape() {
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await flush();
+}
+
+/** Modal 的遮罩只认主键 mousedown（click 不触发关闭） */
+async function backdropMouseDown(backdrop: Element | null = docQ(".modal-backdrop")) {
+  if (!backdrop) throw new Error("找不到遮罩 .modal-backdrop");
+  await act(async () => {
+    backdrop.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+  });
+  await flush();
+}
 
 /** W 卡里的某个段块（按 gridColumn 定位） */
 function calBlock(week: number, gridColumn: string): HTMLElement {
@@ -430,7 +458,7 @@ describe("赛季排期页 · 重做工作台", () => {
     return host!.querySelector<HTMLElement>(`.seg-tile[data-seg="${id}"]`);
   }
   function drawer(): HTMLElement | null {
-    return host!.querySelector<HTMLElement>(".seg-drawer");
+    return docQ<HTMLElement>(".seg-drawer");
   }
   async function selectValue(el: HTMLSelectElement, value: string) {
     await act(async () => {
@@ -440,8 +468,14 @@ describe("赛季排期页 · 重做工作台", () => {
     await flush();
   }
   async function confirmModal() {
-    const modal = host!.querySelector<HTMLElement>(".modal[role='dialog']") ?? host!.querySelector<HTMLElement>(".modal");
+    const modal =
+      docQ<HTMLElement>(".modal.confirm [role='dialog']") ??
+      [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find((d) =>
+        d.classList.contains("modal-dialog"),
+      ) ??
+      null;
     if (!modal) throw new Error("确认弹层没有打开");
+    expect(modal.classList.contains("modal-dialog")).toBe(true);
     const ok = [...modal.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "确认");
     if (!ok) throw new Error(`确认弹层里没有确认按钮：${modal.textContent}`);
     await click(ok);
@@ -560,7 +594,7 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(patch?.method).toBe("PATCH");
     expect(patch?.body).toEqual({ week: 1, day: 7, time: "18:00" });
     expect(apiCalls.filter((c) => c.path === "/api/admin/seasons/1/schedule").length).toBeGreaterThanOrEqual(2);
-    expect(host!.querySelector(".toast")?.textContent).toContain("已改期到 周日 18:00");
+    expect(docQ(".toast")?.textContent).toContain("已改期到 周日 18:00");
   });
 
   it("生成新排法：三套候选、指标与策略说明；用这套 → 自定义确认 → commit key/hash 并刷新", async () => {
@@ -571,7 +605,7 @@ describe("赛季排期页 · 重做工作台", () => {
     await flush();
     const previewCall = apiCalls.find((c) => c.path.endsWith("/preview"));
     expect(previewCall?.body).toEqual({});
-    const cards = [...host!.querySelectorAll<HTMLElement>(".cand")];
+    const cards = [...document.querySelectorAll<HTMLElement>(".cand")];
     expect(cards).toHaveLength(3);
     expect(cards[0].textContent).toContain("排法 A");
     expect(cards[2].textContent).toContain("早场偏好策略");
@@ -584,11 +618,11 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(button("用这套排法").disabled).toBe(false);
     await click(button("用这套排法"));
     // 自定义确认弹层（替代 window.confirm）
-    expect(host!.querySelector(".modal")).toBeTruthy();
+    expect(docQ(".modal")).toBeTruthy();
     await confirmModal();
     const commitCall = apiCalls.find((c) => c.path.endsWith("/commit"));
     expect(commitCall?.body).toEqual({ key: "A", hash: HASH_A });
-    expect(host!.querySelector(".toast")?.textContent).toContain("已应用方案 A");
+    expect(docQ(".toast")?.textContent).toContain("已应用方案 A");
   });
 
   it("公布：整季硬冲突时禁用；无硬冲突经自定义确认后 POST publish 并刷新", async () => {
@@ -611,11 +645,54 @@ describe("赛季排期页 · 重做工作台", () => {
     const publishBtn = button("公布第 2 版");
     expect(publishBtn.disabled).toBe(false);
     await click(publishBtn);
-    expect(host!.querySelector(".modal")).toBeTruthy();
+    expect(docQ(".modal")).toBeTruthy();
     await confirmModal();
     const call = apiCalls.find((c) => c.path.endsWith("/publish"));
     expect(call?.body).toEqual({ revision: 2 });
-    expect(host!.querySelector(".toast")?.textContent).toContain("已公布 r2");
+    expect(docQ(".toast")?.textContent).toContain("已公布 r2");
+  });
+
+  it("toast 经 Portal 渲染在 #root 之外：Modal 打开使 #root inert 时仍可读，live region 持续挂载", async () => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      const base = overviewFixture();
+      if (path === "/api/admin/seasons/1/schedule") {
+        return {
+          ...base,
+          violations: base.violations.filter((v) => v.level === "report"),
+          revisions: [{ ...base.revisions[0], status: "committed" }, base.revisions[1]],
+        };
+      }
+      if (path === "/api/admin/seasons/1/schedule/publish") return publishFixture();
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+    mountPage();
+    host!.id = "root";
+    await flush();
+    await flush();
+
+    const liveRegion = () => document.querySelector<HTMLElement>("[data-whl-portal] .toast");
+    const initial = liveRegion()!;
+    expect(initial).toBeTruthy();
+    expect(initial.getAttribute("role")).toBe("status");
+    expect(initial.getAttribute("aria-live")).toBe("polite");
+    expect(initial.textContent).toBe("");
+    expect(host!.contains(initial)).toBe(false);
+    expect(initial.closest("#root")).toBeNull();
+    expect(initial.parentElement?.hasAttribute("data-whl-portal")).toBe(true);
+    expect(initial.parentElement?.classList.contains("sp-page")).toBe(true);
+
+    await click(button("公布第 2 版"));
+    expect(host!.hasAttribute("inert")).toBe(true);
+    const whileOpen = liveRegion()!;
+    expect(whileOpen).toBe(initial);
+    expect(whileOpen.closest("[inert]")).toBeNull();
+    expect(host!.contains(whileOpen)).toBe(false);
+
+    await confirmModal();
+    expect(host!.hasAttribute("inert")).toBe(false);
+    expect(liveRegion()!.textContent).toContain("已公布 r2");
+    expect(host!.contains(liveRegion()!)).toBe(false);
   });
 
   it("公布禁用：整季硬冲突时 disabled 且 title 给出原因", async () => {
@@ -659,7 +736,7 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(legacyCell.querySelector(".health-val")?.textContent).toContain("1");
     expect(button("公布第 2 版").disabled).toBe(false);
     await click([...legacyCell.querySelectorAll("button")].find((b) => b.textContent?.includes("查看明细"))!);
-    const modal = host!.querySelector(".modal")!;
+    const modal = docQ(".modal")!;
     expect(modal.textContent).toContain("历史遗留");
     expect(modal.textContent).toContain("遗留硬冲突");
   });
@@ -679,31 +756,231 @@ describe("赛季排期页 · 重做工作台", () => {
     await flush();
     await flush();
     await click(button("版本记录 2"));
-    expect(host!.querySelector(".modal")).toBeTruthy();
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    await flush();
-    expect(host!.querySelector(".modal")).toBeNull();
+    expect(docQ(".modal")).toBeTruthy();
+    await pressEscape();
+    expect(docQ(".modal")).toBeNull();
 
     await click(button("生成新排法"));
     await flush();
     await flush();
     await click(button("用这套排法"));
-    const modals = [...host!.querySelectorAll<HTMLElement>(".modal")];
+    const modals = [...document.querySelectorAll<HTMLElement>(".modal")];
     expect(modals).toHaveLength(2);
-    const confirm = host!.querySelector<HTMLElement>(".modal.confirm");
+    const confirm = docQ<HTMLElement>(".modal.confirm");
     expect(confirm).toBeTruthy();
     expect(confirm!.textContent).toContain("把方案 A 写进赛程");
     const cancel = [...confirm!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "取消")!;
     await click(cancel);
-    expect(host!.querySelector(".modal.confirm")).toBeNull();
-    expect(host!.querySelector(".modal")).toBeTruthy(); // 候选弹层仍在
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(docQ(".modal.confirm")).toBeNull();
+    expect(docQ(".modal")).toBeTruthy(); // 候选弹层仍在
+    await pressEscape();
+    expect(docQ(".modal")).toBeNull();
+  });
+
+  it("迁入统一 Modal：5 个弹层 role 落在 .modal-dialog，Esc 与遮罩 mousedown 都能关闭", async () => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      const base = overviewFixture();
+      if (path === "/api/admin/seasons/1/schedule") {
+        return {
+          ...base,
+          violations: [
+            base.violations[0],
+            { ...base.violations[1], legacy: true },
+          ],
+          revisions: [{ ...base.revisions[0], status: "committed" }, base.revisions[1]],
+        };
+      }
+      if (path === "/api/admin/seasons/1/schedule/preview") return previewFixture();
+      throw new Error(`意外的 api 调用：${path}`);
     });
+    mountPage();
     await flush();
-    expect(host!.querySelector(".modal")).toBeNull();
+    await flush();
+
+    const openByHealth = async (cellLabel: string) => {
+      const cell = [...host!.querySelectorAll<HTMLElement>(".health-cell")].find((c) =>
+        c.textContent?.includes(cellLabel),
+      )!;
+      await click([...cell.querySelectorAll("button")].find((b) => b.textContent?.includes("查看明细"))!);
+    };
+    const expectDialogShape = (dialogClass: string) => {
+      const layer = docQ(".modal")!;
+      expect(layer.getAttribute("role")).toBeNull();
+      expect(layer.closest("[data-whl-modal-layer]")?.classList.contains("sp-page")).toBe(true);
+      const dialog = layer.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(dialog.classList.contains("modal-dialog")).toBe(true);
+      expect(dialog.classList.contains(dialogClass)).toBe(true);
+      expect(dialog.getAttribute("aria-modal")).toBe("true");
+      expect(dialog.parentElement).toBe(layer);
+      expect(dialog.querySelector("h2[id]")?.id).toBe(dialog.getAttribute("aria-labelledby"));
+      return dialog;
+    };
+
+    // 待解决告警（issues）：Esc 关，遮罩 mousedown 也关
+    await openByHealth("待解决硬冲突");
+    expectDialogShape("mid");
+    expect(docQ(".modal")!.textContent).toContain("待解决告警");
+    await pressEscape();
+    expect(docQ(".modal")).toBeNull();
+    await openByHealth("待解决硬冲突");
+    expectDialogShape("mid");
+    await backdropMouseDown();
+    expect(docQ(".modal")).toBeNull();
+
+    // 历史遗留（legacy）
+    await openByHealth("历史遗留");
+    expectDialogShape("mid");
+    expect(docQ(".modal")!.textContent).toContain("历史遗留");
+    await pressEscape();
+    expect(docQ(".modal")).toBeNull();
+    await openByHealth("历史遗留");
+    await backdropMouseDown();
+    expect(docQ(".modal")).toBeNull();
+
+    // 版本记录（versions）
+    await click(button("版本记录 2"));
+    expectDialogShape("wide");
+    expect(docQ(".modal")!.textContent).toContain("版本记录");
+    await pressEscape();
+    expect(docQ(".modal")).toBeNull();
+    await click(button("版本记录 2"));
+    await backdropMouseDown();
+    expect(docQ(".modal")).toBeNull();
+
+    // 生成新排法（plans）：候选弹层本身也可 Esc / 遮罩关闭
+    await click(button("生成新排法"));
+    await flush();
+    await flush();
+    expectDialogShape("wide");
+    expect(docQ(".modal")!.textContent).toContain("生成新排法");
+    await pressEscape();
+    expect(docQ(".modal")).toBeNull();
+    await click(button("生成新排法"));
+    await flush();
+    await flush();
+    await backdropMouseDown();
+    expect(docQ(".modal")).toBeNull();
+  });
+
+  it("confirm 弹层：aria/初始焦点、Esc 与遮罩取消不提交、确认提交、焦点归还触发按钮", async () => {
+    apiMock.mockImplementation(async (path: string, opts?: { method?: string; body?: unknown }) => {
+      apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
+      if (path === "/api/admin/seasons/1/schedule") return overviewFixture();
+      if (path === "/api/admin/tournaments/13/windows/201/schedule") return {};
+      throw new Error(`意外的 api 调用：${path}`);
+    });
+    mountPage("/admin/seasons/1/schedule?segment=201");
+    await flush();
+    await flush();
+    const trigger = button("清空时刻");
+    trigger.focus();
+    await click(trigger);
+
+    const layer = docQ(".modal.confirm")!;
+    expect(layer).toBeTruthy();
+    expect(layer.closest("[data-whl-modal-layer]")?.classList.contains("sp-page")).toBe(true);
+    expect(layer.getAttribute("role")).toBeNull(); // role 在 .modal-dialog 上
+    const dialog = docQ<HTMLElement>(".modal.confirm .modal-dialog")!;
+    expect(dialog.classList.contains("narrow")).toBe(true);
+    expect(dialog.getAttribute("role")).toBe("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-labelledby")).toBe("sp-confirm-title");
+    expect(dialog.contains(document.getElementById("sp-confirm-title")!)).toBe(true);
+    // 初始焦点落在面板本身
+    expect(document.activeElement).toBe(dialog);
+
+    // Esc → resolveConfirm(false)：不提交，焦点归还触发按钮
+    await pressEscape();
+    expect(docQ(".modal.confirm")).toBeNull();
+    expect(apiCalls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+
+    // 遮罩 mousedown → 取消：不提交，焦点归还触发按钮
+    await click(trigger);
+    expect(docQ(".modal.confirm")).toBeTruthy();
+    await backdropMouseDown(docQ(".modal.confirm .modal-backdrop"));
+    expect(docQ(".modal.confirm")).toBeNull();
+    expect(apiCalls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+
+    // 确认按钮 → resolveConfirm(true)：提交清空
+    await click(trigger);
+    await confirmModal();
+    const call = apiCalls.find((c) => c.path === "/api/admin/tournaments/13/windows/201/schedule");
+    expect(call?.method).toBe("DELETE");
+  });
+
+  it("宽屏 seg-drawer 保持页内 aside：不进 Portal、不带 role=dialog", async () => {
+    mountPage();
+    await flush();
+    await flush();
+    await click(button("开局 1–10"));
+    await click(tile(201)!);
+    const d = drawer()!;
+    expect(d).toBeTruthy();
+    expect(d.closest("[data-whl-modal-layer]")).toBeNull();
+    expect(d.getAttribute("role")).toBeNull();
+    expect(d.getAttribute("aria-label")).toBe("排期段详情");
+    expect(d.parentElement?.classList.contains("workspace")).toBe(true);
+    expect(docQ(".modal")).toBeNull();
+  });
+
+  it("窄屏 seg-drawer 迁入统一 Modal：Portal/sp-page、role=dialog、Esc 与遮罩关闭并归还焦点", async () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        matches: query.includes("max-width: 1080px"),
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      })),
+    );
+    mountPage();
+    await flush();
+    await flush();
+    await click(button("开局 1–10"));
+    // 窄屏不自动选中，抽屉初始关闭
+    expect(docQ(".seg-drawer")).toBeNull();
+    const trigger = tile(201)!;
+    trigger.focus();
+    await click(trigger);
+
+    const layer = docQ(".seg-drawer")!.closest<HTMLElement>("[data-whl-modal-layer]")!;
+    expect(layer).toBeTruthy();
+    expect(layer.classList.contains("sp-page")).toBe(true);
+    const dialog = docQ<HTMLElement>(".seg-drawer")!;
+    expect(dialog.classList.contains("modal-open")).toBe(true);
+    expect(dialog.getAttribute("role")).toBe("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-label")).toBe("排期段详情");
+    expect(layer.contains(dialog)).toBe(true);
+    // 工作区里不再渲染 aside
+    expect(host!.querySelector(".seg-drawer")).toBeNull();
+    const backdrop = docQ(".drawer-backdrop")!;
+    expect(backdrop.classList.contains("show")).toBe(true);
+    expect(backdrop.getAttribute("aria-hidden")).toBe("true");
+    expect(dialog.parentElement?.classList.contains("drawer-layer")).toBe(true);
+    expect(dialog.querySelector(".drawer-head h2")?.textContent).toContain("S9");
+    expect(document.activeElement).toBe(dialog);
+
+    // Esc → closeDrawer，抽屉卸载，焦点归还触发 tile
+    await pressEscape();
+    expect(docQ(".seg-drawer")).toBeNull();
+    expect(docQ(".drawer-backdrop")).toBeNull();
+    expect(docQ(".modal")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // 重新打开：遮罩 mousedown 也能关闭
+    await click(tile(201)!);
+    expect(docQ(".seg-drawer")).toBeTruthy();
+    await backdropMouseDown(docQ(".drawer-backdrop"));
+    expect(docQ(".seg-drawer")).toBeNull();
+    expect(docQ(".drawer-backdrop")).toBeNull();
   });
 
   it("告警可读化与未挂段入口：matches 队名替换 id，无 legacy 标记不按已完赛放行，未挂段告警可从明细查看", async () => {
@@ -779,7 +1056,7 @@ describe("赛季排期页 · 重做工作台", () => {
       c.textContent?.includes("待解决硬冲突"),
     )!;
     await click([...hardCell.querySelectorAll("button")].find((b) => b.textContent?.includes("查看明细"))!);
-    const modal = host!.querySelector<HTMLElement>(".modal")!;
+    const modal = docQ<HTMLElement>(".modal")!;
     expect(modal.textContent).toContain("待解决告警 · 2 处");
     expect(modal.textContent).toContain("未挂到任何排期段");
     expect(modal.textContent).toContain("绿七 间隔 30.0h < 48h");
@@ -828,7 +1105,7 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(apply.disabled).toBe(false);
 
     await click(apply);
-    let confirm = host!.querySelector<HTMLElement>(".modal.confirm")!;
+    let confirm = docQ<HTMLElement>(".modal.confirm")!;
     expect(confirm.textContent).toContain("只重排选中的段");
     const cancel = [...confirm.querySelectorAll("button")].find((b) => b.textContent?.trim() === "取消")!;
     await click(cancel);
@@ -837,7 +1114,7 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(button("应用这套")).toBeTruthy();
 
     await click(button("应用这套"));
-    confirm = host!.querySelector<HTMLElement>(".modal.confirm")!;
+    confirm = docQ<HTMLElement>(".modal.confirm")!;
     await confirmModal();
     const commit = apiCalls.find((c) => c.path.endsWith("/commit"));
     expect(commit?.body).toEqual({ key: "A", hash: HASH_A, segmentIds: [211] });
@@ -909,6 +1186,125 @@ describe("赛季排期页 · 重做工作台", () => {
     expect(text()).toContain("网络异常");
     expect(button("重试")).toBeTruthy();
   });
+
+  it("BoardView 冲突弹层迁入统一 Modal：Portal/sp-page、Esc 与遮罩 mousedown 都能关闭、Esc 不再清选中", async () => {
+    const overview = overviewFixture() as unknown as OverviewDto;
+    const violationsBySegment = new Map<number, OverviewDto["violations"]>();
+    for (const v of overview.violations) {
+      if (v.segmentId == null) continue;
+      violationsBySegment.set(v.segmentId, [...(violationsBySegment.get(v.segmentId) ?? []), v]);
+    }
+    const noop = async () => {};
+    mount(
+      <MemoryRouter>
+        <BoardView
+          overview={overview}
+          lanes={buildLanes(overview)}
+          violationsBySegment={violationsBySegment}
+          pins={[]}
+          busy={false}
+          ops={{
+            genPreview: noop,
+            commitCandidate: noop,
+            applySuggestion: noop,
+            publishRevision: noop,
+            restoreRevision: noop,
+          }}
+          onPin={() => {}}
+          onUnpin={() => {}}
+          onExplain={() => {}}
+        />
+      </MemoryRouter>,
+    );
+    host!.id = "root";
+    await flush();
+    await click(host!.querySelector('.sb-tile[data-seg="211"]')!);
+    expect(host!.querySelector(".sb-inspector")!.textContent).toContain("来自第 2 周");
+    await click(button("看全部冲突"));
+
+    const dialog = docQ<HTMLElement>(".season-sheet[role='dialog']")!;
+    expect(dialog).toBeTruthy();
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-label")).toBe("全季时间冲突");
+    expect(dialog.textContent).toContain("全季时间冲突 · 3 处");
+    const layer = docQ<HTMLElement>(".season-modal-backdrop")!;
+    expect(layer).toBeTruthy();
+    expect(layer.getAttribute("role")).toBeNull();
+    expect(layer.closest("[data-whl-modal-layer]")?.classList.contains("sp-page")).toBe(true);
+    expect(dialog.parentElement).toBe(layer);
+    expect(layer.parentElement?.hasAttribute("data-whl-modal-layer")).toBe(true);
+    expect(layer.closest("#root")).toBeNull();
+    expect(host!.querySelector(".season-sheet")).toBeNull();
+    expect(document.getElementById("root")!.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(dialog);
+
+    // Esc 关闭弹层，且不误清矩阵选中态（此前全局 keydown 早退，Esc 关不掉冲突弹层）
+    await pressEscape();
+    expect(docQ(".season-modal-backdrop")).toBeNull();
+    expect(host!.querySelector(".sb-inspector")!.textContent).toContain("来自第 2 周");
+    expect(document.getElementById("root")!.hasAttribute("inert")).toBe(false);
+
+    // 遮罩 mousedown 也关闭
+    await click(button("看全部冲突"));
+    expect(docQ(".season-modal-backdrop")).toBeTruthy();
+    await backdropMouseDown(docQ(".season-modal-backdrop"));
+    expect(docQ(".season-modal-backdrop")).toBeNull();
+    expect(host!.querySelector(".sb-inspector")!.textContent).toContain("来自第 2 周");
+
+    // 没有弹层时 Esc 清选中
+    await pressEscape();
+    expect(host!.querySelector(".sb-inspector")!.textContent).toContain("点一个格子看详情");
+  });
+
+  it("ProposalSheet 迁入统一 Modal：Esc/遮罩关闭、busy 仍可关", async () => {
+    const onClose = vi.fn();
+    const preview = previewFixture() as unknown as PreviewDto;
+    const renderSheet = (busy: boolean, close: () => void) => (
+      <ProposalSheet
+        preview={preview}
+        mode="preview"
+        busy={busy}
+        onCommit={async () => {}}
+        onClose={close}
+      />
+    );
+    mount(renderSheet(false, onClose));
+    host!.id = "root";
+    await flush();
+
+    const dialog = docQ<HTMLElement>(".season-sheet[role='dialog']")!;
+    expect(dialog).toBeTruthy();
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-label")).toBe("全季排法预览");
+    expect(dialog.textContent).toContain("全季预览 · 三套排法");
+    const layer = docQ<HTMLElement>(".season-modal-backdrop")!;
+    expect(layer.closest("[data-whl-modal-layer]")?.classList.contains("sp-page")).toBe(true);
+    expect(dialog.parentElement).toBe(layer);
+    expect(layer.closest("#root")).toBeNull();
+    expect(host!.querySelector(".season-sheet")).toBeNull();
+
+    await pressEscape();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose.mock.calls[0][0]).toBe("escape");
+
+    await backdropMouseDown(layer);
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onClose.mock.calls[1][0]).toBe("backdrop");
+
+    // busy 时仍可关闭（只读预览，关闭无副作用）
+    const onCloseBusy = vi.fn();
+    mount(renderSheet(true, onCloseBusy));
+    host!.id = "root";
+    await flush();
+    const busySheet = docQ<HTMLElement>(".season-sheet[role='dialog']")!;
+    expect(busySheet.textContent).toContain("全季预览 · 三套排法");
+    await pressEscape();
+    expect(onCloseBusy).toHaveBeenCalledTimes(1);
+    expect(onCloseBusy.mock.calls[0][0]).toBe("escape");
+    await backdropMouseDown(docQ(".season-modal-backdrop")!);
+    expect(onCloseBusy).toHaveBeenCalledTimes(2);
+    expect(onCloseBusy.mock.calls[1][0]).toBe("backdrop");
+  });
 });
 
 describe("旧入口重定向：/admin/t/:id?tab=kickoff&segment=… → 赛季排期页抽屉", () => {
@@ -977,7 +1373,7 @@ describe("旧入口重定向：/admin/t/:id?tab=kickoff&segment=… → 赛季�
     await flush();
     expect(text()).toContain("该赛事还没有关联赛季");
     expect(text()).toContain("原下钻排期段 #211");
-    expect(host!.querySelector(".seg-drawer")).toBeNull();
+    expect(docQ(".seg-drawer")).toBeNull();
   });
 });
 
@@ -1237,14 +1633,14 @@ describe("0039 §4.4 · stage_round_window 映射驱动的轮次展示", () => {
     await flush();
     await click(button("收官 21–31"));
     await click(host!.querySelector('.seg-tile[data-seg="37"]')!);
-    expect(host!.querySelector(".seg-drawer h2")?.textContent).toBe("S9 | 次级联赛 · 决赛阶段第 15 轮");
+    expect(docQ(".seg-drawer h2")?.textContent).toBe("S9 | 次级联赛 · 决赛阶段第 15 轮");
     await click(host!.querySelector('.seg-tile[data-seg="43"]')!);
-    expect(host!.querySelector(".seg-drawer h2")?.textContent).toBe("S9 | 次级联赛 · 升级附加赛 · 首回合");
+    expect(docQ(".seg-drawer h2")?.textContent).toBe("S9 | 次级联赛 · 升级附加赛 · 首回合");
     await click(button("中段 11–20"));
     await click(host!.querySelector('.seg-tile[data-seg="48"]')!);
-    expect(host!.querySelector(".seg-drawer h2")?.textContent).toBe("S9 | 冠军杯 · 1/4 决赛（第 1 回合）");
+    expect(docQ(".seg-drawer h2")?.textContent).toBe("S9 | 冠军杯 · 1/4 决赛（第 1 回合）");
     await click(host!.querySelector('.seg-tile[data-seg="99"]')!);
-    expect(host!.querySelector(".seg-drawer h2")?.textContent).toBe("S9 | 顶级联赛 · 联赛第 5 轮");
+    expect(docQ(".seg-drawer h2")?.textContent).toBe("S9 | 顶级联赛 · 联赛第 5 轮");
   });
 
   it("宽屏总览 tile 与抽屉同走映射口径；无映射的 99 回落「联赛」", async () => {
@@ -1253,12 +1649,12 @@ describe("0039 §4.4 · stage_round_window 映射驱动的轮次展示", () => {
     await flush();
     expect(host!.querySelector('.seg-tile[data-seg="99"]')?.getAttribute("title")).toContain("联赛第 5 轮");
     await click(host!.querySelector('.seg-tile[data-seg="48"]')!);
-    expect(host!.querySelector(".seg-drawer h2")?.textContent).toBe("S9 | 冠军杯 · 1/4 决赛（第 1 回合）");
+    expect(docQ(".seg-drawer h2")?.textContent).toBe("S9 | 冠军杯 · 1/4 决赛（第 1 回合）");
     await click(button("收官 21–31"));
     expect(host!.querySelector('.seg-tile[data-seg="37"]')?.getAttribute("title")).toContain("决赛阶段第 15 轮");
     expect(host!.querySelector('.seg-tile[data-seg="39"]')?.getAttribute("title")).toContain("决赛阶段第 20 轮");
     await click(host!.querySelector('.seg-tile[data-seg="44"]')!);
-    expect(host!.querySelector(".seg-drawer h2")?.textContent).toBe("S9 | 次级联赛 · 升级附加赛 · 次回合");
+    expect(docQ(".seg-drawer h2")?.textContent).toBe("S9 | 次级联赛 · 升级附加赛 · 次回合");
   });
 
   it("旧 KickoffTab 映射套件入口：重定向到赛季排期页并保留 segment（轮次文案由新页映射口径覆盖）", async () => {

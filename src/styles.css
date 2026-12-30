@@ -1225,7 +1225,7 @@ button.btn.ghost:hover:not(:disabled) {
 .standings-legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
 .standings-divider td { border-bottom: none; padding: 0; background: transparent !important; }
 .standings-divider-line { position: relative; border-top: 3px solid; margin: 2px 0; }
-.standings-divider-label { position: absolute; right: 4px; top: -9px; font-size: 10.5px; line-height: 18px; padding: 0 7px; border-radius: 9px; color: #fff; font-weight: 600; white-space: nowrap; }
+.standings-divider-label { position: absolute; right: 4px; top: -9px; font-size: 10.5px; line-height: 18px; padding: 0 7px; border-radius: 9px; font-weight: 600; white-space: nowrap; }
 
 /* 管理端「排名段标记」卡 */
 .rank-zone-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
@@ -4776,7 +4776,7 @@ button.add-stage {
   width: 14px;
   height: 14px;
   border-radius: 4px;
-  background: var(--live);
+  background: var(--live-text);
   color: #fff;
   font: 700 10px/1 var(--mono);
 }
@@ -4803,7 +4803,7 @@ button.add-stage {
   height: 15px;
   margin-left: 5px;
   border-radius: 4px;
-  background: var(--live);
+  background: var(--live-text);
   color: #fff;
   font: 700 10px/1 var(--mono);
   vertical-align: middle;
