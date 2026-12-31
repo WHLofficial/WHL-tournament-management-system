@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api";
+import { confirmAction, toast } from "../lib/feedback";
 import { Page, SubmitButton, useSubmit } from "../components/ui";
 import { TeamLogo } from "../components/TeamLogo";
 import { fc26TeamName } from "../../shared/fc26Teams";
@@ -73,7 +74,7 @@ export function AdminTeams() {
           .map((x) => `#${x.id}（${x.message}）`)
           .join("、")}`;
       }
-      window.alert(m);
+      toast(m, { tone: "info" });
       setPaste("");
       bulkForm.setError(null);
       await reload();
@@ -90,12 +91,12 @@ export function AdminTeams() {
   }
 
   async function remove(team: TeamDTO) {
-    if (!window.confirm(`删除球队「${team.name}」？`)) return;
+    if (!(await confirmAction({ message: `删除球队「${team.name}」？`, tone: "danger" }))) return;
     try {
       await api(`/api/admin/teams/${team.id}`, { method: "DELETE" });
       await reload();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "删除失败");
+      toast(err instanceof Error ? err.message : "删除失败", { tone: "error" });
     }
   }
 
@@ -106,7 +107,7 @@ export function AdminTeams() {
           <p className="muted">
             <Link to="/admin">← 赛事管理</Link>
           </p>
-          <h2>球队库</h2>
+          <h1>球队库</h1>
         </div>
       </div>
 
@@ -169,11 +170,11 @@ export function AdminTeams() {
         <table className="table">
           <thead>
             <tr>
-              <th>游戏 ID</th>
-              <th>球队</th>
-              <th>名单</th>
-              <th>已报名赛事</th>
-              <th></th>
+              <th scope="col">游戏 ID</th>
+              <th scope="col">球队</th>
+              <th scope="col">名单</th>
+              <th scope="col">已报名赛事</th>
+              <th scope="col"></th>
             </tr>
           </thead>
           <tbody>

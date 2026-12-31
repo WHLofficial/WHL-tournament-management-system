@@ -79,7 +79,7 @@ function RankTable({
         <thead>
           <tr>
             {head.map((h) => (
-              <th key={h}>{h}</th>
+              <th scope="col" key={h}>{h}</th>
             ))}
           </tr>
         </thead>

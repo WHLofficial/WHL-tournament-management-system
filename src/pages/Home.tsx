@@ -39,11 +39,11 @@ export const KIND_HOT: Partial<Record<FeedKind, boolean>> = {
   injury: true,
 };
 
-const EMOJIS: { key: "fire" | "thumb" | "mind" | "cry"; label: string }[] = [
-  { key: "fire", label: "🔥" },
-  { key: "thumb", label: "👍" },
-  { key: "mind", label: "🤯" },
-  { key: "cry", label: "😢" },
+const EMOJIS: { key: "fire" | "thumb" | "mind" | "cry"; emoji: string; name: string }[] = [
+  { key: "fire", emoji: "🔥", name: "火" },
+  { key: "thumb", emoji: "👍", name: "赞" },
+  { key: "mind", emoji: "🤯", name: "惊" },
+  { key: "cry", emoji: "😢", name: "哭" },
 ];
 const REACT_LS = (itemId: string) => `whl.react.${itemId}`;
 
@@ -85,23 +85,35 @@ export function ReactionBar({
   onReact: (itemId: string, emoji: "fire" | "thumb" | "mind" | "cry") => void;
 }) {
   return (
-    <div className="reaction-bar" onClick={(e) => e.stopPropagation()}>
-      {EMOJIS.map(({ key, label }) => (
-        <button
-          key={key}
-          type="button"
-          className={`react-btn${mine.has(key) ? " on" : ""}`}
-          disabled={mine.has(key)}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onReact(itemId, key);
-          }}
-        >
-          {label}
-          {counts?.[key] ? ` ${counts[key]}` : ""}
-        </button>
-      ))}
+    <div
+      className="reaction-bar"
+      role="group"
+      aria-label="表态"
+      onClick={(e) => e.stopPropagation()}
+    >
+      {EMOJIS.map(({ key, emoji, name }) => {
+        const pressed = mine.has(key);
+        const count = counts?.[key] ?? 0;
+        return (
+          <button
+            key={key}
+            type="button"
+            className={`react-btn${pressed ? " on" : ""}`}
+            aria-pressed={pressed}
+            aria-disabled={pressed || undefined}
+            aria-label={`${name}：${count} 人表态${pressed ? "，已表态" : ""}`}
+            onClick={(e) => {
+              if (pressed) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onReact(itemId, key);
+            }}
+          >
+            <span aria-hidden="true">{emoji}</span>
+            {count > 0 && <span aria-hidden="true">{` ${count}`}</span>}
+          </button>
+        );
+      })}
     </div>
   );
 }

@@ -183,7 +183,7 @@ describe("StandingsTables 下轮列", () => {
     const img = opp1.querySelector("img.team-logo") as HTMLImageElement;
     expect(img).not.toBeNull();
     expect(img.getAttribute("src")).toBe("https://cdn.example/b.png");
-    expect(img.getAttribute("alt")).toBe("乙队");
+    expect(img.getAttribute("alt")).toBe("");
     expect(img.style.width).toBe("20px");
     expect(img.style.height).toBe("20px");
 
@@ -200,7 +200,8 @@ describe("StandingsTables 下轮列", () => {
     expect(opp3.getAttribute("aria-label")).toBe("下一场对手：戊队");
     const fallback = opp3.querySelector(".team-logo-fallback")!;
     expect(fallback.textContent).toBe("戊");
-    expect(fallback.getAttribute("aria-label")).toBe("戊队");
+    expect(fallback.getAttribute("aria-hidden")).toBe("true");
+    expect(fallback.hasAttribute("aria-label")).toBe(false);
   });
 
   it("finished: true 阶段：不渲染「下轮」表头与单元格，列数回到 11", () => {
@@ -227,7 +228,7 @@ describe("StandingsTables 下轮列", () => {
     expect(table.querySelector(".next-opp")).toBeNull();
     expect(table.textContent).not.toContain("下轮");
     const tr = table.querySelector("tbody tr")!;
-    expect(tr.querySelectorAll("td")).toHaveLength(11);
+    expect(tr.children).toHaveLength(11);
   });
 
   it("finished 缺省（旧接口）视为未打完：仍显示「下轮」列", () => {
@@ -246,7 +247,7 @@ describe("StandingsTables 下轮列", () => {
     expect(headers[10]?.textContent?.trim()).toBe("近 5 场");
     expect(headers[11]?.textContent?.trim()).toBe("下轮");
     expect(table.querySelector("th.next-col")?.textContent?.trim()).toBe("下轮");
-    expect(table.querySelector("tbody tr")?.querySelectorAll("td")).toHaveLength(12);
+    expect(table.querySelector("tbody tr")?.children).toHaveLength(12);
   });
 
   it("多组阶段：每张表都有「下轮」列，分隔线 colSpan 跟随动态列数", () => {
@@ -658,6 +659,89 @@ describe("StandingsTables 下轮列", () => {
     expect(css).toMatch(/\.standings-table\s+\.next-col\s*\{[^}]*display:\s*none/);
     expect(css).toMatch(/\.standings-table\s+\.form-col\s*\{[^}]*display:\s*none/);
     expect(css).not.toContain("「下轮」列窄屏不隐藏");
+  });
+});
+
+describe("StandingsTables M4 表头语义", () => {
+  it("主表：列头全部 th[scope=col]，队名是 th[scope=row] 且保留队徽与队名", () => {
+    const st = stage({
+      groups: [
+        {
+          groupId: 21,
+          name: "A",
+          rows: [
+            row({ entryId: 1, teamId: 1, teamName: "甲队", rank: 1 }),
+            row({ entryId: 2, teamId: 2, teamName: "乙队", rank: 2 }),
+          ],
+        },
+      ],
+    });
+    mount(<StandingsTables standings={[st]} />);
+    const table = host!.querySelector("table.standings-table")!;
+    const headers = [...table.querySelectorAll("thead th")];
+    expect(headers).toHaveLength(12);
+    expect(headers.every((th) => th.getAttribute("scope") === "col")).toBe(true);
+    expect(table.querySelectorAll('thead th[scope="col"]')).toHaveLength(12);
+    // 队名不再用 td，全部改为行头
+    expect(table.querySelectorAll("td.team-col")).toHaveLength(0);
+    const rowHeads = [...table.querySelectorAll('tbody th[scope="row"]')];
+    expect(rowHeads).toHaveLength(2);
+    for (const th of rowHeads) {
+      expect(th.tagName).toBe("TH");
+      expect(th.classList.contains("team-col")).toBe(true);
+      expect(th.querySelector(".cell-with-logo")).not.toBeNull();
+    }
+    expect(rowHeads[0].textContent).toContain("甲队");
+    expect(rowHeads[0].querySelector(".team-logo-fallback")?.textContent).toBe("甲");
+    expect(rowHeads[1].textContent).toContain("乙队");
+    // 行结构保持：排名仍是 TD，队名行头位于第 2 列，整行 12 格
+    const firstRow = table.querySelector("tbody tr")!;
+    expect(firstRow.children).toHaveLength(12);
+    expect(firstRow.children[0].tagName).toBe("TD");
+    expect(firstRow.children[1]).toBe(rowHeads[0]);
+  });
+
+  it("分组表：每张表列头 th[scope=col]，队名行头 th[scope=row] 含队徽与文本", () => {
+    const st = stage({
+      groups: [
+        {
+          groupId: 21,
+          name: "A",
+          rows: [
+            row({
+              entryId: 1,
+              teamId: 1,
+              teamName: "甲队",
+              rank: 1,
+              teamLogoUrl: "https://cdn.example/a.png",
+            }),
+          ],
+        },
+        {
+          groupId: 22,
+          name: "B",
+          rows: [row({ entryId: 2, teamId: 2, teamName: "乙队", rank: 1 })],
+        },
+      ],
+    });
+    mount(<StandingsTables standings={[st]} />);
+    const tables = [...host!.querySelectorAll("table.standings-table")];
+    expect(tables).toHaveLength(2);
+    const expectedNames = ["甲队", "乙队"];
+    tables.forEach((t, i) => {
+      const headers = [...t.querySelectorAll("thead th")];
+      expect(headers).toHaveLength(12);
+      expect(headers.every((th) => th.getAttribute("scope") === "col")).toBe(true);
+      expect(t.querySelectorAll("td.team-col")).toHaveLength(0);
+      const rowHeads = [...t.querySelectorAll('tbody th[scope="row"]')];
+      expect(rowHeads).toHaveLength(1);
+      expect(rowHeads[0].classList.contains("team-col")).toBe(true);
+      expect(rowHeads[0].textContent).toContain(expectedNames[i]);
+    });
+    const logo = tables[0].querySelector('tbody th[scope="row"] img.team-logo') as HTMLImageElement;
+    expect(logo).not.toBeNull();
+    expect(logo.getAttribute("src")).toBe("https://cdn.example/a.png");
+    expect(logo.getAttribute("alt")).toBe("");
   });
 });
 

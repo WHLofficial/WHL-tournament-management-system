@@ -4,6 +4,7 @@ import { api } from "../api";
 import { Page } from "../components/ui";
 import { useAuth } from "../auth";
 import { useTimeFmt } from "../lib/datetime";
+import { confirmAction } from "../lib/feedback";
 
 // v2.0.0：账号真源在认证中心（auth）。本页只出界面——列表/角色/权限点/会话/停用全部经
 // /api/admin/accounts/* 转发给 auth，本仓不再有自己的 user 表可写。
@@ -135,7 +136,12 @@ export function Accounts() {
   }
 
   async function resetPassword(a: Account) {
-    if (!window.confirm(`重置「${a.name}」的密码？\n会生成临时密码，旧密码立即失效，且该账号所有登录（含其他设备、各系统）立即被踢下线。`))
+    if (
+      !(await confirmAction({
+        message: `重置「${a.name}」的密码？\n会生成临时密码，旧密码立即失效，且该账号所有登录（含其他设备、各系统）立即被踢下线。`,
+        tone: "danger",
+      }))
+    )
       return;
     await run(async () => {
       const r = await api<{ tempPassword: string; sessionsRevoked: number }>(
@@ -149,7 +155,13 @@ export function Accounts() {
   }
 
   async function unlock(a: Account) {
-    if (!window.confirm(`解锁「${a.name}」？解锁后就能凭认证码绑定球队。`)) return;
+    if (
+      !(await confirmAction({
+        message: `解锁「${a.name}」？解锁后就能凭认证码绑定球队。`,
+        tone: "default",
+      }))
+    )
+      return;
     await run(async () => {
       await api(`/api/admin/accounts/${a.id}/unlock`, { method: "POST" });
       await Promise.all([load(), selId === a.id ? open(a.id) : Promise.resolve()]);
@@ -160,7 +172,10 @@ export function Accounts() {
     const next = !a.disabled;
     if (
       next &&
-      !window.confirm(`停用「${a.name}」？\n停用后对方无法登录，且所有会话（含各系统）立即失效。`)
+      !(await confirmAction({
+        message: `停用「${a.name}」？\n停用后对方无法登录，且所有会话（含各系统）立即失效。`,
+        tone: "danger",
+      }))
     )
       return;
     await run(async () => {
@@ -181,7 +196,7 @@ export function Accounts() {
 
   async function revokeSessions(a: Account, sessionHash?: string) {
     const tip = sessionHash ? "把这条登录踢下线？" : `把「${a.name}」的全部登录踢下线？`;
-    if (!window.confirm(tip)) return;
+    if (!(await confirmAction({ message: tip, tone: "danger" }))) return;
     await run(async () => {
       const r = await api<{ revoked: number }>(`/api/admin/accounts/${a.id}/sessions/revoke`, {
         method: "POST",
@@ -223,7 +238,7 @@ export function Accounts() {
           <p className="muted">
             <Link to="/admin">← 赛事管理</Link>
           </p>
-          <h2>账号管理</h2>
+          <h1>账号管理</h1>
         </div>
       </div>
 
@@ -279,12 +294,12 @@ export function Accounts() {
           <table className="table">
             <thead>
               <tr>
-                <th>昵称</th>
-                <th>邮箱</th>
-                <th>角色</th>
-                <th>绑定球队</th>
-                <th>状态</th>
-                <th>操作</th>
+                <th scope="col">昵称</th>
+                <th scope="col">邮箱</th>
+                <th scope="col">角色</th>
+                <th scope="col">绑定球队</th>
+                <th scope="col">状态</th>
+                <th scope="col">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -458,11 +473,11 @@ export function Accounts() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>登录 IP</th>
-                    <th>登录时间</th>
-                    <th>最后活跃</th>
-                    <th>过期时间</th>
-                    <th>操作</th>
+                    <th scope="col">登录 IP</th>
+                    <th scope="col">登录时间</th>
+                    <th scope="col">最后活跃</th>
+                    <th scope="col">过期时间</th>
+                    <th scope="col">操作</th>
                   </tr>
                 </thead>
                 <tbody>

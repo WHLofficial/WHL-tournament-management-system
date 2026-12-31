@@ -87,7 +87,7 @@ export function AdminCodes() {
   return (
     <Page>
       <div className="page-head">
-        <h2>注册码</h2>
+        <h1>注册码</h1>
       </div>
       <p className="hint">
         注册码选填：有码注册可直接绑队；开关打开后没码也能注册，会建「观众」账号（锁定绑队，需在账号管理解锁）。
@@ -163,10 +163,10 @@ export function AdminCodes() {
           <table className="table">
             <thead>
               <tr>
-                <th>生成时间</th>
-                <th>已用 / 上限</th>
-                <th>过期时间</th>
-                <th>状态</th>
+                <th scope="col">生成时间</th>
+                <th scope="col">已用 / 上限</th>
+                <th scope="col">过期时间</th>
+                <th scope="col">状态</th>
               </tr>
             </thead>
             <tbody>

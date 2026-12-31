@@ -42,15 +42,25 @@ afterEach(() => {
   for (const el of document.querySelectorAll("[data-whl-portal]")) el.remove();
   document.getElementById("root")?.remove();
   document.body.style.overflow = "";
+  document.body.style.paddingRight = "";
+  vi.restoreAllMocks();
 });
 
-function keydown(target: EventTarget, key: string, opts: { shiftKey?: boolean } = {}): KeyboardEvent {
+function keydown(
+  target: EventTarget,
+  key: string,
+  opts: { shiftKey?: boolean; repeat?: boolean; keyCode?: number } = {},
+): KeyboardEvent {
   const ev = new KeyboardEvent("keydown", {
     key,
     bubbles: true,
     cancelable: true,
     shiftKey: opts.shiftKey ?? false,
+    repeat: opts.repeat ?? false,
   });
+  if (opts.keyCode !== undefined) {
+    Object.defineProperty(ev, "keyCode", { value: opts.keyCode });
+  }
   act(() => {
     target.dispatchEvent(ev);
   });
@@ -76,6 +86,20 @@ function createRootHost(): HTMLDivElement {
   rootEl.id = "root";
   document.body.appendChild(rootEl);
   return rootEl;
+}
+
+// 用于滚动条补偿：分别覆盖 window.innerWidth 与 documentElement.clientWidth，返回还原函数。
+function withViewportWidths(innerWidth: number, clientWidth: number): () => void {
+  const prevWin = Object.getOwnPropertyDescriptor(window, "innerWidth");
+  const prevDoc = Object.getOwnPropertyDescriptor(document.documentElement, "clientWidth");
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: innerWidth });
+  Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, value: clientWidth });
+  return () => {
+    if (prevWin) Object.defineProperty(window, "innerWidth", prevWin);
+    else delete (window as unknown as { innerWidth?: number }).innerWidth;
+    if (prevDoc) Object.defineProperty(document.documentElement, "clientWidth", prevDoc);
+    else delete (document.documentElement as unknown as { clientWidth?: number }).clientWidth;
+  };
 }
 
 // 父层 Modal 内嵌子层 Modal（确认框类场景）：子层在父层挂载后再打开，走同一模态栈。
@@ -329,6 +353,113 @@ describe("初始焦点", () => {
     );
     expect(document.activeElement).toBe(dialogOf(".fallback-panel"));
   });
+
+  it('initialFocusRef 为空且 initialFocus="first" 时回退到首个可用元素', () => {
+    const emptyRef = createRef<HTMLElement>();
+    mount(
+      <Modal
+        dialogClassName="fallback-first-panel"
+        label="回退首个"
+        initialFocus="first"
+        initialFocusRef={emptyRef}
+      >
+        <button type="button" id="fallback-first-button">
+          按钮
+        </button>
+      </Modal>,
+    );
+    expect(document.activeElement).toBe(document.getElementById("fallback-first-button"));
+  });
+
+  it('initialFocusRef 指向 disabled 按钮时回退到 initialFocus="first" 首个可用元素', () => {
+    const disabledRef = createRef<HTMLButtonElement>();
+    mount(
+      <Modal
+        dialogClassName="ref-disabled-panel"
+        label="引用禁用"
+        initialFocus="first"
+        initialFocusRef={disabledRef}
+      >
+        <button type="button" ref={disabledRef} disabled>
+          禁用
+        </button>
+        <button type="button" id="ref-disabled-fallback">
+          可用
+        </button>
+      </Modal>,
+    );
+    expect(document.activeElement).toBe(document.getElementById("ref-disabled-fallback"));
+  });
+
+  it('initialFocusRef 指向已断开连接的元素时回退到 initialFocus="first" 首个可用元素', () => {
+    const detached = document.createElement("button");
+    detached.textContent = "已卸载";
+    const detachedRef = { current: detached } as { current: HTMLElement | null };
+    mount(
+      <Modal
+        dialogClassName="ref-detached-panel"
+        label="引用断开"
+        initialFocus="first"
+        initialFocusRef={detachedRef}
+      >
+        <button type="button" id="ref-detached-fallback">
+          可用
+        </button>
+      </Modal>,
+    );
+    expect(document.activeElement).toBe(document.getElementById("ref-detached-fallback"));
+  });
+
+  it('initialFocusRef 指向 hidden / display:none / aria-hidden 元素时回退到 initialFocus="first"', () => {
+    const variants: Array<{
+      name: string;
+      render: (ref: { current: HTMLButtonElement | null }) => ReactNode;
+    }> = [
+      {
+        name: "hidden 属性",
+        render: (ref) => (
+          <button type="button" ref={ref} hidden>
+            隐藏
+          </button>
+        ),
+      },
+      {
+        name: "display:none",
+        render: (ref) => (
+          <button type="button" ref={ref} style={{ display: "none" }}>
+            样式隐藏
+          </button>
+        ),
+      },
+      {
+        name: "aria-hidden",
+        render: (ref) => (
+          <div aria-hidden="true">
+            <button type="button" ref={ref}>
+              遮蔽
+            </button>
+          </div>
+        ),
+      },
+    ];
+    for (const variant of variants) {
+      const ref = createRef<HTMLButtonElement>();
+      mount(
+        <Modal
+          dialogClassName="ref-hidden-panel"
+          label="引用隐藏"
+          initialFocus="first"
+          initialFocusRef={ref}
+        >
+          {variant.render(ref as { current: HTMLButtonElement | null })}
+          <button type="button" id="ref-hidden-fallback">
+            可用
+          </button>
+        </Modal>,
+      );
+      expect(document.activeElement, variant.name).toBe(document.getElementById("ref-hidden-fallback"));
+    }
+  });
 });
 
 function RingModal() {
@@ -451,6 +582,96 @@ describe("Tab 焦点环", () => {
     expect(back.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(dialog);
   });
+
+  it("summary 可聚焦：initialFocus=first 首选 summary，Tab 环首尾包含；显式 tabIndex=-1 仍被排除", () => {
+    mount(
+      <Modal dialogClassName="summary-ring-panel" label="概要焦点" initialFocus="first">
+        <details>
+          <summary id="summary-first">概要</summary>
+          <p>详情</p>
+        </details>
+        <button type="button" id="summary-last">
+          末按钮
+        </button>
+      </Modal>,
+    );
+    const summary = document.getElementById("summary-first")!;
+    const last = document.getElementById("summary-last")!;
+    expect(document.activeElement).toBe(summary);
+
+    last.focus();
+    const wrap = keydown(last, "Tab");
+    expect(wrap.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(summary);
+
+    const back = keydown(summary, "Tab", { shiftKey: true });
+    expect(back.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
+
+    unmountNode();
+    mount(
+      <Modal dialogClassName="summary-neg-panel" label="概要排除" initialFocus="first">
+        <details>
+          <summary id="summary-negative" tabIndex={-1}>
+            概要
+          </summary>
+        </details>
+        <button type="button" id="summary-fallback">
+          按钮
+        </button>
+      </Modal>,
+    );
+    expect(document.activeElement).toBe(document.getElementById("summary-fallback"));
+  });
+
+  it("带 controls 的 audio/video 可聚焦（jsdom 下 tabIndex=-1 也纳入焦点环）；无 controls 的不纳入", () => {
+    for (const kind of ["audio", "video"] as const) {
+      mount(
+        <Modal dialogClassName={`media-${kind}-panel`} label="媒体焦点" initialFocus="first">
+          {kind === "audio" ? (
+            <audio id="media-control" controls />
+          ) : (
+            <video id="media-control" controls />
+          )}
+          <button type="button" id="media-fallback">
+            按钮
+          </button>
+        </Modal>,
+      );
+      const media = document.getElementById("media-control") as HTMLMediaElement;
+      // jsdom 对带 controls 的媒体元素未实现默认可聚焦，tabIndex 报 -1；真实浏览器可 Tab。
+      expect(media.tabIndex).toBe(-1);
+      const focusSpy = vi.spyOn(media, "focus");
+      const dialog = dialogOf(`.media-${kind}-panel`);
+      const ev = keydown(dialog, "Tab");
+      expect(ev.defaultPrevented).toBe(true);
+      expect(focusSpy).toHaveBeenCalled();
+      focusSpy.mockRestore();
+    }
+
+    mount(
+      <Modal dialogClassName="media-no-controls-panel" label="无控件媒体" initialFocus="first">
+        <audio id="media-no-controls" />
+        <video id="media-no-controls-video" />
+        <button type="button" id="media-only-button">
+          唯一按钮
+        </button>
+      </Modal>,
+    );
+    const plainAudio = document.getElementById("media-no-controls") as HTMLMediaElement;
+    const plainVideo = document.getElementById("media-no-controls-video") as HTMLMediaElement;
+    expect(document.activeElement).toBe(document.getElementById("media-only-button"));
+    const audioSpy = vi.spyOn(plainAudio, "focus");
+    const videoSpy = vi.spyOn(plainVideo, "focus");
+    const noControlsDialog = dialogOf(".media-no-controls-panel");
+    const noControlsTab = keydown(noControlsDialog, "Tab");
+    expect(noControlsTab.defaultPrevented).toBe(true);
+    expect(audioSpy).not.toHaveBeenCalled();
+    expect(videoSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.getElementById("media-only-button"));
+    audioSpy.mockRestore();
+    videoSpy.mockRestore();
+  });
 });
 
 describe("Esc 关闭", () => {
@@ -511,6 +732,91 @@ describe("Esc 关闭", () => {
     expect(normal.defaultPrevented).toBe(true);
     expect(onRequestClose).toHaveBeenCalledTimes(1);
     expect(onRequestClose).toHaveBeenCalledWith("escape");
+  });
+
+  it("Safari 输入法 Esc（isComposing=false 但 keyCode=229）被忽略；普通 Escape 仍关闭", () => {
+    const onRequestClose = vi.fn();
+    mount(
+      <Modal dialogClassName="ime-keycode-panel" label="Safari 输入法" onRequestClose={onRequestClose}>
+        <input id="ime-keycode-input" />
+      </Modal>,
+    );
+    const input = document.getElementById("ime-keycode-input")!;
+    input.focus();
+
+    const ime = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+      isComposing: false,
+    });
+    Object.defineProperty(ime, "keyCode", { value: 229 });
+    expect(ime.keyCode).toBe(229);
+    act(() => {
+      input.dispatchEvent(ime);
+    });
+    expect(onRequestClose).not.toHaveBeenCalled();
+    expect(ime.defaultPrevented).toBe(false);
+
+    const normal = keydown(input, "Escape");
+    expect(normal.defaultPrevented).toBe(true);
+    expect(onRequestClose).toHaveBeenCalledTimes(1);
+    expect(onRequestClose).toHaveBeenCalledWith("escape");
+  });
+
+  it("长按 Escape（repeat=true）被吞掉但不重复关闭；不误关父层、不泄漏给页面处理器", () => {
+    const onParentClose = vi.fn();
+    const onChildClose = vi.fn();
+    mount(
+      <NestedModals
+        onParentClose={onParentClose}
+        onChildClose={onChildClose}
+        parentProps={{ layerClassName: "parent-layer" }}
+        childProps={{ layerClassName: "child-layer" }}
+      />,
+    );
+    setChildOpen(true);
+    const pageKeydown = vi.fn();
+    document.addEventListener("keydown", pageKeydown);
+    try {
+      const childBtn = document.getElementById("child-btn")!;
+      childBtn.focus();
+
+      const repeatedOnChild = keydown(childBtn, "Escape", { repeat: true });
+      expect(repeatedOnChild.defaultPrevented).toBe(true);
+      expect(pageKeydown).not.toHaveBeenCalled();
+      expect(onChildClose).not.toHaveBeenCalled();
+      expect(onParentClose).not.toHaveBeenCalled();
+
+      // 连续重复事件仍不关闭任何一层
+      const repeatedAgain = keydown(childBtn, "Escape", { repeat: true });
+      expect(repeatedAgain.defaultPrevented).toBe(true);
+      expect(pageKeydown).not.toHaveBeenCalled();
+      expect(onChildClose).not.toHaveBeenCalled();
+
+      const first = keydown(childBtn, "Escape");
+      expect(first.defaultPrevented).toBe(true);
+      expect(pageKeydown).not.toHaveBeenCalled();
+      expect(onChildClose).toHaveBeenCalledTimes(1);
+      expect(onChildClose).toHaveBeenCalledWith("escape");
+      expect(onParentClose).not.toHaveBeenCalled();
+
+      setChildOpen(false);
+      const parentBtn = document.getElementById("parent-btn")!;
+      parentBtn.focus();
+      const repeatedOnParent = keydown(parentBtn, "Escape", { repeat: true });
+      expect(repeatedOnParent.defaultPrevented).toBe(true);
+      expect(pageKeydown).not.toHaveBeenCalled();
+      expect(onParentClose).not.toHaveBeenCalled();
+
+      const parentEsc = keydown(parentBtn, "Escape");
+      expect(parentEsc.defaultPrevented).toBe(true);
+      expect(pageKeydown).not.toHaveBeenCalled();
+      expect(onParentClose).toHaveBeenCalledTimes(1);
+      expect(onParentClose).toHaveBeenCalledWith("escape");
+    } finally {
+      document.removeEventListener("keydown", pageKeydown);
+    }
   });
 
   it("Escape 事件已 defaultPrevented 时忽略（不回调）", () => {
@@ -821,6 +1127,112 @@ describe("滚动锁", () => {
     unmountNode();
     expect(document.body.style.overflow).toBe("scroll");
   });
+
+  it("首次锁滚动按滚动条宽度补偿 body paddingRight（保留已有 padding）；嵌套不叠加；最后解锁精确恢复", () => {
+    const restoreWidths = withViewportWidths(1017, 1000); // gap = 17
+    try {
+      document.body.style.paddingRight = "12px";
+      mount(<NestedModals />);
+      expect(document.body.style.paddingRight).toBe("29px");
+      setChildOpen(true);
+      expect(document.body.style.paddingRight).toBe("29px");
+      setChildOpen(false);
+      expect(document.body.style.paddingRight).toBe("29px");
+      unmountNode();
+      expect(document.body.style.paddingRight).toBe("12px");
+    } finally {
+      restoreWidths();
+    }
+  });
+
+  it("无已有 padding 时从 0 叠加滚动条宽度并在解锁后恢复空值", () => {
+    const restoreWidths = withViewportWidths(1024, 1009); // gap = 15
+    try {
+      document.body.style.paddingRight = "";
+      mount(
+        <Modal dialogClassName="padding-panel" label="滚动条补偿">
+          <button type="button">确定</button>
+        </Modal>,
+      );
+      expect(document.body.style.paddingRight).toBe("15px");
+      unmountNode();
+      expect(document.body.style.paddingRight).toBe("");
+    } finally {
+      restoreWidths();
+    }
+  });
+
+  it("滚动条宽度在设置 overflow=hidden 前读取（顺序敏感）：隐藏后才铺满的 clientWidth 仍能算出 gap", () => {
+    const prevWin = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const prevDoc = Object.getOwnPropertyDescriptor(document.documentElement, "clientWidth");
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
+    Object.defineProperty(document.documentElement, "clientWidth", {
+      configurable: true,
+      get: () => (document.body.style.overflow === "hidden" ? 1000 : 983),
+    });
+    try {
+      document.body.style.paddingRight = "";
+      mount(
+        <Modal dialogClassName="order-sensitive-panel" label="顺序敏感">
+          <button type="button">确定</button>
+        </Modal>,
+      );
+      expect(document.body.style.overflow).toBe("hidden");
+      expect(document.body.style.paddingRight).toBe("17px");
+      unmountNode();
+      expect(document.body.style.paddingRight).toBe("");
+    } finally {
+      if (prevWin) Object.defineProperty(window, "innerWidth", prevWin);
+      else delete (window as unknown as { innerWidth?: number }).innerWidth;
+      if (prevDoc) Object.defineProperty(document.documentElement, "clientWidth", prevDoc);
+      else delete (document.documentElement as unknown as { clientWidth?: number }).clientWidth;
+    }
+  });
+
+  it("clientWidth<=0、innerWidth<=0 或 gap<=0 时不修改 paddingRight（兼容 jsdom 默认布局）", () => {
+    const restoreWidths = withViewportWidths(1024, 0);
+    try {
+      document.body.style.paddingRight = "8px";
+      mount(
+        <Modal dialogClassName="no-compensate-panel" label="不补偿">
+          <button type="button">确定</button>
+        </Modal>,
+      );
+      expect(document.body.style.paddingRight).toBe("8px");
+      unmountNode();
+      expect(document.body.style.paddingRight).toBe("8px");
+    } finally {
+      restoreWidths();
+    }
+    const restoreGapZero = withViewportWidths(1000, 1000);
+    try {
+      document.body.style.paddingRight = "8px";
+      mount(
+        <Modal dialogClassName="gap-zero-panel" label="零间距">
+          <button type="button">确定</button>
+        </Modal>,
+      );
+      expect(document.body.style.paddingRight).toBe("8px");
+      unmountNode();
+      expect(document.body.style.paddingRight).toBe("8px");
+    } finally {
+      restoreGapZero();
+    }
+    const restoreInnerZero = withViewportWidths(0, 0);
+    try {
+      document.body.style.paddingRight = "6px";
+      mount(
+        <Modal dialogClassName="inner-zero-panel" label="零视口">
+          <button type="button">确定</button>
+        </Modal>,
+      );
+      expect(document.body.style.paddingRight).toBe("6px");
+      unmountNode();
+      expect(document.body.style.paddingRight).toBe("6px");
+    } finally {
+      restoreInnerZero();
+    }
+  });
 });
 
 describe("关闭后焦点归还", () => {
@@ -923,6 +1335,58 @@ describe("卸载清理与 StrictMode", () => {
     });
     expect(onRequestClose).not.toHaveBeenCalled();
     expect(ev.defaultPrevented).toBe(false);
+  });
+
+  it("父子嵌套 Modal 同一提交双卸载：portal/层/inert/滚动锁/Esc 监听全部清干净，后续可正常复用", () => {
+    const rootEl = createRootHost();
+    document.body.style.overflow = "auto";
+    const onParentClose = vi.fn();
+    const onChildClose = vi.fn();
+    mount(
+      <NestedModals
+        onParentClose={onParentClose}
+        onChildClose={onChildClose}
+        parentProps={{ layerClassName: "parent-layer" }}
+        childProps={{ layerClassName: "child-layer" }}
+      />,
+    );
+    setChildOpen(true);
+    expect(document.querySelectorAll("[data-whl-modal-layer]")).toHaveLength(2);
+    expect(document.body.style.overflow).toBe("hidden");
+    expect(rootEl.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(dialogOf(".child-panel"));
+
+    unmountNode(); // 父子在同一次渲染卸载
+    expect(document.querySelectorAll("[data-whl-modal-layer]")).toHaveLength(0);
+    expect(document.querySelector(".parent-panel")).toBeNull();
+    expect(document.querySelector(".child-panel")).toBeNull();
+    expect(rootEl.hasAttribute("inert")).toBe(false);
+    expect(document.body.style.overflow).toBe("auto");
+
+    const ev = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => {
+      document.dispatchEvent(ev);
+    });
+    expect(ev.defaultPrevented).toBe(false);
+    expect(onParentClose).not.toHaveBeenCalled();
+    expect(onChildClose).not.toHaveBeenCalled();
+
+    // 复位后重新打开最外层：栈/滚动锁计数未被污染
+    renderNode(
+      <Modal dialogClassName="after-dual-panel" label="复用">
+        <button type="button" id="after-dual-btn">
+          确定
+        </button>
+      </Modal>,
+    );
+    expect(document.querySelectorAll("[data-whl-modal-layer]")).toHaveLength(1);
+    expect(document.body.style.overflow).toBe("hidden");
+    expect(rootEl.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(dialogOf(".after-dual-panel"));
+    unmountNode();
+    expect(document.querySelectorAll("[data-whl-modal-layer]")).toHaveLength(0);
+    expect(document.body.style.overflow).toBe("auto");
+    expect(rootEl.hasAttribute("inert")).toBe(false);
   });
 
   it("StrictMode 双挂载：只保留一个 portal 层，无重复栈/inert/滚动锁残留，焦点在面板", () => {

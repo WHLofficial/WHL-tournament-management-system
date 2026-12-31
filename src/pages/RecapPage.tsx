@@ -68,10 +68,10 @@ export default function RecapPage() {
             <table className="st-mini">
               <thead>
                 <tr>
-                  <th>#</th>
-                  <th>球队</th>
-                  <th>赛</th>
-                  <th>积分</th>
+                  <th scope="col">#</th>
+                  <th scope="col">球队</th>
+                  <th scope="col">赛</th>
+                  <th scope="col">积分</th>
                 </tr>
               </thead>
               <tbody>

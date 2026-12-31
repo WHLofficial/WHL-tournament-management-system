@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api } from "../api";
+import { confirmAction, toast } from "../lib/feedback";
 import { Page, SubmitButton, useSubmit } from "../components/ui";
 import { TeamLogo } from "../components/TeamLogo";
 import { InjuryRegPanel } from "../components/InjuryRegPanel";
@@ -88,17 +89,17 @@ export function TeamDetailPage() {
       setNewCode(r.code);
       await reload();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "生成失败");
+      toast(err instanceof Error ? err.message : "生成失败", { tone: "error" });
     }
   }
 
   async function unbind(m: MemberRow) {
-    if (!window.confirm(`将「${m.name}」移出球队？`)) return;
+    if (!(await confirmAction({ message: `将「${m.name}」移出球队？`, tone: "danger" }))) return;
     try {
       await api(`/api/admin/teams/${teamId}/members/${m.userId}`, { method: "DELETE" });
       await reload();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "解绑失败");
+      toast(err instanceof Error ? err.message : "解绑失败", { tone: "error" });
     }
   }
 
@@ -111,7 +112,7 @@ export function TeamDetailPage() {
       });
       await reload();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "上传失败");
+      toast(err instanceof Error ? err.message : "上传失败", { tone: "error" });
     }
   }
 
@@ -120,7 +121,7 @@ export function TeamDetailPage() {
       await api(`/api/admin/teams/${teamId}/logo`, { method: "DELETE" });
       await reload();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "删除失败");
+      toast(err instanceof Error ? err.message : "删除失败", { tone: "error" });
     }
   }
   useEffect(() => {
@@ -156,7 +157,7 @@ export function TeamDetailPage() {
           <p className="muted">
             <Link to="/admin/teams">← 球队库</Link>
           </p>
-          <h2>{data.team.name}</h2>
+          <h1>{data.team.name}</h1>
         </div>
       </div>
 
@@ -207,11 +208,11 @@ export function TeamDetailPage() {
           <table className="table">
             <thead>
               <tr>
-                <th>球员</th>
-                <th>伤情</th>
-                <th>受伤那一场</th>
-                <th>缺阵</th>
-                <th></th>
+                <th scope="col">球员</th>
+                <th scope="col">伤情</th>
+                <th scope="col">受伤那一场</th>
+                <th scope="col">缺阵</th>
+                <th scope="col"></th>
               </tr>
             </thead>
             <tbody>
@@ -293,9 +294,9 @@ export function TeamDetailPage() {
           <table className="table">
             <thead>
               <tr>
-                <th>生成时间</th>
-                <th>过期时间</th>
-                <th>状态</th>
+                <th scope="col">生成时间</th>
+                <th scope="col">过期时间</th>
+                <th scope="col">状态</th>
               </tr>
             </thead>
             <tbody>
@@ -315,9 +316,9 @@ export function TeamDetailPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>昵称</th>
-                  <th>绑定时间</th>
-                  <th></th>
+                  <th scope="col">昵称</th>
+                  <th scope="col">绑定时间</th>
+                  <th scope="col"></th>
                 </tr>
               </thead>
               <tbody>
@@ -350,8 +351,8 @@ export function TeamDetailPage() {
           <table className="table">
             <thead>
               <tr>
-                <th>号码</th>
-                <th>姓名</th>
+                <th scope="col">号码</th>
+                <th scope="col">姓名</th>
               </tr>
             </thead>
             <tbody>

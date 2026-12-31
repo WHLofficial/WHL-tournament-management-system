@@ -4,6 +4,7 @@ import { act, useCallback, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { readFileSync } from "node:fs";
+import { FeedbackProvider } from "../src/components/FeedbackProvider";
 import { SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
 import { SeasonRulesDrawer } from "../src/pages/season/SeasonRulesDrawer";
 import type { OverviewDto, RuleImpactDto, SeasonRuleDto } from "../src/pages/season/data";
@@ -135,11 +136,13 @@ async function mountPage(): Promise<void> {
   root = createRoot(host);
   await act(async () => {
     root?.render(
-      <MemoryRouter initialEntries={["/admin/seasons/1/schedule"]}>
-        <Routes>
-          <Route path="/admin/seasons/:id/schedule" element={<SeasonSchedulePage />} />
-        </Routes>
-      </MemoryRouter>,
+      <FeedbackProvider>
+        <MemoryRouter initialEntries={["/admin/seasons/1/schedule"]}>
+          <Routes>
+            <Route path="/admin/seasons/:id/schedule" element={<SeasonSchedulePage />} />
+          </Routes>
+        </MemoryRouter>
+      </FeedbackProvider>,
     );
   });
   await flush();
@@ -154,6 +157,7 @@ function unmountCurrent(): void {
   host = null;
   // 抽屉经 Modal Portal 到 body：兜底清掉残留层与滚动锁
   for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  for (const el of document.querySelectorAll("[data-whl-portal]")) el.remove();
   document.body.style.overflow = "";
 }
 

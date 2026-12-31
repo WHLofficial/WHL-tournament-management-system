@@ -87,7 +87,7 @@ export function NextMatchCard({
     return (
       <section className="card mt-card mt-next" aria-labelledby="mt-next-title">
         <div className="mt-card-head">
-          <h3 id="mt-next-title">下一场</h3>
+          <h2 id="mt-next-title">下一场</h2>
         </div>
         <p className="warn-msg">赛程暂时不可用</p>
       </section>
@@ -98,7 +98,7 @@ export function NextMatchCard({
     return (
       <section className="card mt-card mt-next" aria-labelledby="mt-next-title">
         <div className="mt-card-head">
-          <h3 id="mt-next-title">下一场</h3>
+          <h2 id="mt-next-title">下一场</h2>
         </div>
         <p className="muted">加载中…</p>
       </section>
@@ -110,7 +110,7 @@ export function NextMatchCard({
     return (
       <section className="card mt-card mt-next" aria-labelledby="mt-next-title">
         <div className="mt-card-head">
-          <h3 id="mt-next-title">下一场</h3>
+          <h2 id="mt-next-title">下一场</h2>
         </div>
         <div className="mt-empty">
           <strong>赛程未定</strong>
@@ -188,7 +188,7 @@ export function NextMatchCard({
 
   return (
     <section className="card mt-card mt-next" aria-labelledby="mt-next-title">
-      <h3 id="mt-next-title" className="mt-sr-only">下一场</h3>
+      <h2 id="mt-next-title" className="mt-sr-only">下一场</h2>
       <div className="mt-next-head">
         <div className="mt-next-head-main">
           <p className="mt-next-eyebrow">下一场 · {season.tournamentName}</p>

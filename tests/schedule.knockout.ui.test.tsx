@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import KnockoutStageView, { slotScoreLabel } from "../src/components/KnockoutStageView";
 import ScheduleTab from "../src/pages/ScheduleTab";
+import { FeedbackProvider } from "../src/components/FeedbackProvider";
 import type {
   EntryDTO,
   GroupDTO,
@@ -109,6 +110,18 @@ function koRow(slot: number): HTMLTableRowElement {
 
 function rowButtonLabels(slot: number): string[] {
   return [...koRow(slot).querySelectorAll("button")].map((b) => (b.textContent ?? "").trim());
+}
+
+function dialog(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(".feedback-confirm-dialog");
+}
+
+function dialogButton(label: string): HTMLButtonElement {
+  const found = [
+    ...document.querySelectorAll<HTMLButtonElement>(".feedback-confirm-actions button"),
+  ].find((b) => (b.textContent ?? "").trim() === label);
+  if (!found) throw new Error(`确认框里找不到按钮「${label}」`);
+  return found;
 }
 
 function lastCall() {
@@ -221,14 +234,16 @@ function renderKo(
 ) {
   refreshSpy = vi.fn();
   mount(
-    <KnockoutStageView
-      detail={opts.detail ?? detail()}
-      stage={opts.stage ?? STAGE}
-      matches={matches}
-      qualifiers={opts.qualifiers}
-      busy={false}
-      onRefresh={refreshSpy}
-    />,
+    <FeedbackProvider>
+      <KnockoutStageView
+        detail={opts.detail ?? detail()}
+        stage={opts.stage ?? STAGE}
+        matches={matches}
+        qualifiers={opts.qualifiers}
+        busy={false}
+        onRefresh={refreshSpy}
+      />
+    </FeedbackProvider>,
   );
 }
 
@@ -238,14 +253,15 @@ beforeEach(() => {
     apiCalls.push({ path, method: opts?.method ?? "GET", body: opts?.body });
     return {};
   });
-  vi.stubGlobal("confirm", () => true);
 });
 
 afterEach(() => {
   unmountCurrent();
   apiMock.mockReset();
-  vi.unstubAllGlobals();
   window.sessionStorage.clear();
+  for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  for (const el of document.querySelectorAll("[data-whl-portal]")) el.remove();
+  document.body.style.overflow = "";
 });
 
 describe("slotScoreLabel 视角（行主客取首回合，文案同向）", () => {
@@ -532,6 +548,11 @@ describe("KnockoutStageView 分层列表", () => {
     expect(button("保存").disabled).toBe(true);
 
     await click(button("放弃"));
+    expect(dialog()?.querySelector(".feedback-confirm-message")?.textContent).toBe(
+      "放弃这些未保存的更改？",
+    );
+    expect(dialogButton("确认").classList.contains("btn-danger")).toBe(true);
+    await click(dialogButton("确认"));
     expect(hasButton("保存")).toBe(false);
     expect(rowButtonLabels(1)).toContain(EMPTY_LABEL);
     expect(rowButtonLabels(2)).toContain(EMPTY_LABEL);
@@ -595,6 +616,10 @@ describe("淘汰赛草稿与一键铺位", () => {
     expect(text()).toContain("有未保存的更改 · 1 处");
 
     await click(button("放弃"));
+    expect(dialog()?.querySelector(".feedback-confirm-message")?.textContent).toBe(
+      "放弃这些未保存的更改？",
+    );
+    await click(dialogButton("确认"));
     expect(koRow(1).textContent).toContain(EMPTY_LABEL);
     expect(text()).not.toContain("有未保存的更改");
     expect(window.sessionStorage.getItem("whl.ko.draft.1.7")).toBe(null);
@@ -643,7 +668,11 @@ describe("KnockoutStageView 后续轮与季军赛", () => {
 describe("ScheduleTab 淘汰阶段接入", () => {
   it("移除自动生成按钮、配置锁定，并把 qualifiers 传给落位面板", async () => {
     prime([shell(1, 1)], { "7": [13] });
-    mount(<ScheduleTab detail={detail()} reload={vi.fn()} />);
+    mount(
+      <FeedbackProvider>
+        <ScheduleTab detail={detail()} reload={vi.fn()} />
+      </FeedbackProvider>,
+    );
     await flush();
 
     expect(apiCalls.find((c) => c.path.endsWith("/matches"))).toMatchObject({

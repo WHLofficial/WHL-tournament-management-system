@@ -92,7 +92,7 @@ export function RosterTable({
   return (
     <section className="card mt-card mt-roster-card" aria-labelledby="mt-roster-title">
       <div className="mt-card-head">
-        <h3 id="mt-roster-title">球员名单</h3>
+        <h2 id="mt-roster-title">球员名单</h2>
         <div className="mt-roster-tools">
           <span className="muted">{players.length} 人</span>
           {players.length > COLLAPSED_COUNT && (

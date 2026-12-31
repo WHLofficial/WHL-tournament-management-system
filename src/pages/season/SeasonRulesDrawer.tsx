@@ -107,10 +107,10 @@ function ImpactTable({ impact }: { impact: RuleImpactDto }) {
     <table className="season-rule-impact-table">
       <thead>
         <tr>
-          <th>范围</th>
-          <th>硬</th>
-          <th>软</th>
-          <th>报告</th>
+          <th scope="col">范围</th>
+          <th scope="col">硬</th>
+          <th scope="col">软</th>
+          <th scope="col">报告</th>
         </tr>
       </thead>
       <tbody>

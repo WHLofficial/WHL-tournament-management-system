@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from "react-router";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { useTimeFmt } from "../lib/datetime";
+import { toast } from "../lib/feedback";
 import {
   ASSIGN_GROUP_OF,
   ASSIGN_GROUPS,
@@ -163,7 +164,6 @@ export default function Tactics() {
   const [selected, setSelected] = useState<number | null>(null);
   const [codeInput, setCodeInput] = useState("");
   const [msg, setMsg] = useState<{ t: "ok" | "err"; text: string } | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
   const [armReset, setArmReset] = useState(false);
   const [selfPlayers, setSelfPlayers] = useState<TeamPlayer[] | null>(null);
   const [selfTeamName, setSelfTeamName] = useState<string | null>(null);
@@ -213,7 +213,6 @@ export default function Tactics() {
   const mineCache = useRef(new Map<number, { v: TeamLineupDTO | null; at: number }>());
   const matchesAt = useRef(0);
   const wantMidApplied = useRef(false); // ?mid= 只在首次成功加载时生效，之后不覆盖用户手选
-  const toastTimer = useRef<number | null>(null);
   const armTimer = useRef<number | null>(null);
   const subArmTimer = useRef<number | null>(null);
   const armDelTimer = useRef<number | null>(null);
@@ -467,19 +466,12 @@ export default function Tactics() {
 
   useEffect(
     () => () => {
-      if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
       if (armTimer.current !== null) window.clearTimeout(armTimer.current);
       if (subArmTimer.current !== null) window.clearTimeout(subArmTimer.current);
       if (armDelTimer.current !== null) window.clearTimeout(armDelTimer.current);
     },
     [],
   );
-
-  function showToast(text: string) {
-    setToast(text);
-    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 1800);
-  }
 
   const form = FORMS.find((f) => f.value === state.form) ?? FORMS[0];
 
@@ -773,7 +765,7 @@ export default function Tactics() {
       return next;
     });
     setRecOpen(false);
-    showToast("已按推荐写回首发");
+    toast("已按推荐写回首发");
   }
 
   function setPair(lid: number, pos: string, role: string, focus: string) {
@@ -826,7 +818,7 @@ export default function Tactics() {
       for (const k of bad) delete next[k];
       return next;
     });
-    showToast("已清除冲突项");
+    toast("已清除冲突项");
   }
   function toggleAssignOpen() {
     const next = !assignOpen;
@@ -845,7 +837,7 @@ export default function Tactics() {
     setAssign(Object.fromEntries((l.assign ?? []).map((a) => [a.key, a.playerId])));
     setSelected(null);
     setMsg(null);
-    showToast("已载入该场提交的阵容");
+    toast("已载入该场提交的阵容");
   }
 
   function importCode(raw?: string) {
@@ -868,20 +860,20 @@ export default function Tactics() {
     setState({ form: t.form, bu: t.bu, lh: t.lh, roles });
     setSelected(null);
     if (fromArchive) {
-      showToast("已载入存档");
+      toast("已载入存档");
       return;
     }
     setMsg({
       t: "ok",
       text: `已导入：${formTitle(t.form)}，防线 ${lhName(t.lh)}，${BU_ZH[t.bu]}`,
     });
-    showToast("战术码已导入");
+    toast("战术码已导入");
   }
 
   async function saveArchive() {
     if (archBusy) return;
     if (code === "------------") {
-      showToast("当前战术无效，不能存档");
+      toast("当前战术无效，不能存档");
       return;
     }
     setArchBusy(true);
@@ -901,9 +893,9 @@ export default function Tactics() {
       setSaveNote("");
       const b = await api<{ tactics: TacticArchiveDTO[] }>("/api/coach/tactics");
       setArchives(b.tactics ?? []);
-      showToast("已存档");
+      toast("已存档");
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "存档失败");
+      toast(e instanceof Error ? e.message : "存档失败");
     } finally {
       setArchBusy(false);
     }
@@ -938,16 +930,16 @@ export default function Tactics() {
     try {
       await api(`/api/coach/tactics/${id}`, { method: "DELETE" });
       setArchives((list) => (list ? list.filter((x) => x.id !== id) : list));
-      showToast("已删除存档");
+      toast("已删除存档");
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "删除失败");
+      toast(e instanceof Error ? e.message : "删除失败");
     } finally {
       setArchBusy(false);
     }
   }
 
   function copyCode() {
-    const done = () => showToast(`已复制 ${code}`);
+    const done = () => toast(`已复制 ${code}`);
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(code).then(done, fallbackCopy);
     } else {
@@ -964,7 +956,7 @@ export default function Tactics() {
         document.execCommand("copy");
         done();
       } catch {
-        showToast("复制失败，请手动选择");
+        toast("复制失败，请手动选择");
       }
       document.body.removeChild(ta);
     }
@@ -992,7 +984,7 @@ export default function Tactics() {
     setSelected(null);
     setCodeInput("");
     setMsg(null);
-    showToast("已重置");
+    toast("已重置");
   }
 
   // ---------- 阵容提交（登录绑队后可见；两击确认沿用重置的 arm 模式） ----------
@@ -1109,7 +1101,7 @@ export default function Tactics() {
           t: "ok",
           text: proxy ? `已代 ${who} 提交，开赛前可覆盖` : "已提交，开赛前随时可回来覆盖",
         });
-        showToast(proxy ? `已代 ${who} 提交` : "阵容已提交");
+        toast(proxy ? `已代 ${who} 提交` : "阵容已提交");
         if (proxy) {
           refetchProxy();
           setBoardNonce((n) => n + 1);
@@ -2191,7 +2183,6 @@ export default function Tactics() {
       </footer>
 
       {selected != null && <button className="tac-scrim" aria-label="关闭球员卡" onClick={() => setSelected(null)} />}
-      {toast && <div className="tac-toast">{toast}</div>}
       {/* 窄屏开的是底部弹层（桌面深链去编排页）：选完即写草稿，面板上的 chip 跟着刷新 */}
       {narrow && sheetKey && (
         <AssignSheet

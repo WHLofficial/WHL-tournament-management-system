@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router";
+import { FeedbackProvider } from "../src/components/FeedbackProvider";
 import { SeasonSchedulePage } from "../src/pages/season/SeasonSchedulePage";
 import { PinDialog } from "../src/pages/season/BoardView";
 import { ApiError } from "../src/api";
@@ -266,11 +267,13 @@ async function mountPage(): Promise<void> {
   root = createRoot(host);
   await act(async () => {
     root?.render(
-      <MemoryRouter initialEntries={["/admin/seasons/1/schedule?view=board"]}>
-        <Routes>
-          <Route path="/admin/seasons/:seasonId/schedule" element={<SeasonSchedulePage />} />
-        </Routes>
-      </MemoryRouter>,
+      <FeedbackProvider>
+        <MemoryRouter initialEntries={["/admin/seasons/1/schedule?view=board"]}>
+          <Routes>
+            <Route path="/admin/seasons/:seasonId/schedule" element={<SeasonSchedulePage />} />
+          </Routes>
+        </MemoryRouter>
+      </FeedbackProvider>,
     );
   });
   await flush();
@@ -627,7 +630,9 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     await click([...dialog()!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "保存钉子")!);
 
     expect(dialog()!.textContent).toContain("钉子冲突：第 2 天 18:00 档超出容量 2/1");
-    expect(document.querySelector(".toast")?.textContent).toContain("钉子冲突：第 2 天 18:00 档超出容量 2/1");
+    expect(document.querySelector(".toast-viewport .toast-item")?.textContent).toContain(
+      "钉子冲突：第 2 天 18:00 档超出容量 2/1",
+    );
   });
 
   it("候选排法备注：「已钉 N 场」只出现在有钉子的候选上（缺键也当 0）", async () => {
@@ -730,7 +735,9 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     );
     await mountPage();
     await click(pageButton("开局 1–10"));
-    await click(host!.querySelector('[data-seg="201"]')!);
+    const triggerTile = host!.querySelector<HTMLElement>('[data-seg="201"]')!;
+    triggerTile.focus();
+    await click(triggerTile);
 
     const drawer = document.querySelector<HTMLElement>(".seg-drawer")!;
     expect(drawer).toBeTruthy();
@@ -739,6 +746,7 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
       (r) => r.dataset.matchId === "9001",
     )!;
     const pinBtn = [...row.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "钉住")!;
+    pinBtn.focus();
     await click(pinBtn);
 
     const sheet = document.querySelector<HTMLElement>(".pin-sheet")!;
@@ -757,7 +765,7 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     expect(drawerLayer.hasAttribute("inert")).toBe(true);
     expect(pinLayer.hasAttribute("inert")).toBe(false);
 
-    // Esc 只关钉子层，抽屉保持打开
+    // Esc 只关钉子层，抽屉保持打开，焦点回到抽屉里的「钉住」触发按钮
     await pressEscape();
     expect(document.querySelector(".pin-sheet")).toBeNull();
     const stillOpen = document.querySelector<HTMLElement>(".seg-drawer");
@@ -765,11 +773,13 @@ describe("赛季排期 · 钉子（宽屏总览 inspector）", () => {
     expect(stillOpen!.getAttribute("role")).toBe("dialog");
     expect(drawerLayer.hasAttribute("inert")).toBe(false);
     expect(document.getElementById("root")!.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(pinBtn);
 
-    // 再按 Esc 关闭抽屉
+    // 再按 Esc 关闭抽屉，焦点归还打开抽屉的段块触发按钮
     await pressEscape();
     expect(document.querySelector(".seg-drawer")).toBeNull();
     expect(document.querySelectorAll("[data-whl-modal-layer]")).toHaveLength(0);
     expect(document.getElementById("root")!.hasAttribute("inert")).toBe(false);
+    expect(document.activeElement).toBe(triggerTile);
   });
 });

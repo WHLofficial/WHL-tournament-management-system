@@ -6,6 +6,7 @@ import { act } from "react";
 import type { ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ScheduleTab from "../src/pages/ScheduleTab";
+import { FeedbackProvider } from "../src/components/FeedbackProvider";
 import type {
   EntryDTO,
   MatchDTO,
@@ -331,7 +332,11 @@ function prime(opts: PrimeOpts = {}) {
 function renderTab(opts: PrimeOpts = {}) {
   prime(opts);
   reload = vi.fn();
-  mount(<ScheduleTab detail={detail(opts.stages ?? [], opts.entries)} reload={reload} />);
+  mount(
+    <FeedbackProvider>
+      <ScheduleTab detail={detail(opts.stages ?? [], opts.entries)} reload={reload} />
+    </FeedbackProvider>
+  );
   return flush();
 }
 
@@ -342,14 +347,13 @@ function calls(method: string, suffix: string) {
 beforeEach(() => {
   apiCalls = [];
   window.sessionStorage.clear();
-  vi.stubGlobal("confirm", () => true);
 });
 
 afterEach(() => {
   unmountCurrent();
   for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
+  for (const el of document.querySelectorAll("[data-whl-portal]")) el.remove();
   document.body.style.overflow = "";
-  vi.unstubAllGlobals();
 });
 
 // ---------- tests ----------
@@ -591,16 +595,42 @@ describe("资格赛落位与清空", () => {
     });
   });
 
-  it("清空赛程二次确认后 DELETE qualifier", async () => {
-    const confirmMock = vi.fn(() => true);
-    vi.stubGlobal("confirm", confirmMock);
+  it("清空赛程先弹确认框：取消不发 DELETE，确认后才 DELETE qualifier", async () => {
     // 清空只对未开打的场次开放（服务端 started>0 会 409）
     await renderTab({
       stages: [qualifierStage()],
       matches: [match({ id: 301, treeNo: 1, round: 1, slot: 1, homeEntryId: 11, awayEntryId: 12 })],
     });
+
+    const confirmButton = (label: string) => {
+      const found = [
+        ...document.querySelectorAll<HTMLButtonElement>(".feedback-confirm-actions button"),
+      ].find((b) => (b.textContent ?? "").trim() === label);
+      if (!found) throw new Error(`确认框里找不到按钮「${label}」`);
+      return found;
+    };
+
     await click(button("清空赛程"));
-    expect(confirmMock).toHaveBeenCalledWith("清空资格赛全部场次？");
+    const dialog = document.querySelector<HTMLElement>(".feedback-confirm-dialog");
+    expect(dialog).not.toBeNull();
+    expect(dialog!.querySelector(".feedback-confirm-message")?.textContent).toBe(
+      "清空资格赛全部场次？",
+    );
+    expect(confirmButton("确认").classList.contains("btn-danger")).toBe(true);
+
+    await click(confirmButton("取消"));
+    expect(document.querySelector(".feedback-confirm-dialog")).toBeNull();
+    expect(calls("DELETE", "/qualifier")).toHaveLength(0);
+
+    await click(button("清空赛程"));
+    expect(document.querySelector<HTMLElement>(".feedback-confirm-message")?.textContent).toBe(
+      "清空资格赛全部场次？",
+    );
+    await click(confirmButton("确认"));
+    expect(document.querySelector(".feedback-confirm-dialog")).toBeNull();
     expect(calls("DELETE", "/qualifier")).toHaveLength(1);
+    expect(calls("DELETE", "/qualifier")[0].path).toBe(
+      "/api/admin/tournaments/1/stages/10/qualifier",
+    );
   });
 });

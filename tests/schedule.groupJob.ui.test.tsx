@@ -9,11 +9,20 @@ import { createRoot, type Root } from "react-dom/client";
 import ScheduleTab from "../src/pages/ScheduleTab";
 import type { EntryDTO, StageDTO, TournamentDetailDTO } from "../shared/types";
 
-const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }));
+const { apiMock, confirmActionMock } = vi.hoisted(() => ({
+  apiMock: vi.fn(),
+  confirmActionMock: vi.fn(async () => true),
+}));
 
 vi.mock("../src/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/api")>();
   return { ...actual, api: apiMock };
+});
+
+// 本文件只验证生成任务结果，不验证确认框本身：用反馈层 mock 放行确认，不 stub 原生 confirm。
+vi.mock("../src/lib/feedback", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/lib/feedback")>();
+  return { ...actual, confirmAction: confirmActionMock };
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -145,12 +154,12 @@ async function runPolling() {
 }
 
 beforeEach(() => {
-  vi.stubGlobal("confirm", () => true);
+  confirmActionMock.mockClear();
+  confirmActionMock.mockResolvedValue(true);
 });
 
 afterEach(() => {
   unmountCurrent();
-  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -179,6 +188,9 @@ describe("ScheduleTab 小组赛异步任务结果", () => {
     expect(text()).toContain("未生成：C（不足 2 队）");
     expect(text()).not.toContain("改用");
     expect(reload).toHaveBeenCalled();
+    expect(confirmActionMock).toHaveBeenCalledWith(
+      "将清空该阶段全部未开打的场次并重新生成，确认？",
+    );
   });
 
   it("done（loops=1 结果无 balanced）：不显示硬约束告警", async () => {

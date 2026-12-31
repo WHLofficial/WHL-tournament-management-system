@@ -223,7 +223,7 @@ describe("TeamLogo", () => {
     const img = host!.querySelector("img.team-logo") as HTMLImageElement;
     expect(img).toBeTruthy();
     expect(img.getAttribute("src")).toBe("/bad.png");
-    expect(img.getAttribute("alt")).toBe("红队");
+    expect(img.getAttribute("alt")).toBe("");
     expect(img.style.width).toBe("48px");
 
     act(() => {
@@ -232,8 +232,9 @@ describe("TeamLogo", () => {
     const fallback = host!.querySelector(".team-logo-fallback") as HTMLElement;
     expect(host!.querySelector("img.team-logo")).toBeNull();
     expect(fallback.textContent).toBe("红");
-    expect(fallback.getAttribute("role")).toBe("img");
-    expect(fallback.getAttribute("aria-label")).toBe("红队");
+    expect(fallback.getAttribute("aria-hidden")).toBe("true");
+    expect(fallback.hasAttribute("role")).toBe(false);
+    expect(fallback.hasAttribute("aria-label")).toBe(false);
 
     rerender(<TeamLogo name="红队" url="/good.png" size={48} />);
     expect(host!.querySelector("img.team-logo")?.getAttribute("src")).toBe("/good.png");

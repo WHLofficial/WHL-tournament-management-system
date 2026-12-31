@@ -206,10 +206,10 @@ export default function PublicMatchDetail() {
       ) : (
         <>
           <div className="md-title-row">
-            <h2 className="md-title">
+            <h1 className="md-title">
               {m.stageKind ? STAGE_TITLE[m.stageKind] : ""} 第{m.round}轮
               {m.leg ? ` · 第${m.leg}回合` : ""}
-            </h2>
+            </h1>
             {tInfo && (
               <ShareButton
                 title={`分享这场比赛`}

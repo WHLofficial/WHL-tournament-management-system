@@ -19,7 +19,7 @@ export function ChangePassword({ forced = false }: { forced?: boolean }) {
       <Page>
         <div className="page-head">
           <div>
-            <h2>改密码</h2>
+            <h1>改密码</h1>
           </div>
         </div>
         <div className="card">
@@ -58,7 +58,7 @@ export function ChangePassword({ forced = false }: { forced?: boolean }) {
     <Page>
       <div className="page-head">
         <div>
-          <h2>改密码</h2>
+          <h1>改密码</h1>
         </div>
       </div>
 

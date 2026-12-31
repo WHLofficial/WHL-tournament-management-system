@@ -116,7 +116,7 @@ export function SeasonRail({
     <div className="mt-rail">
       <section className="card mt-card mt-season" aria-labelledby="mt-season-title">
         <div className="mt-card-head">
-          <h3 id="mt-season-title">赛季状态</h3>
+          <h2 id="mt-season-title">赛季状态</h2>
           {season && (
             <div className="mt-season-links">
               <span className="muted">阶段榜</span>
@@ -206,7 +206,7 @@ export function SeasonRail({
 
       <section className="card mt-card mt-form" aria-labelledby="mt-form-title">
         <div className="mt-card-head">
-          <h3 id="mt-form-title">最近五场</h3>
+          <h2 id="mt-form-title">最近五场</h2>
           <button type="button" className="btn btn-ghost mt-schedule-btn" onClick={onSchedule}>
             完整赛程
           </button>

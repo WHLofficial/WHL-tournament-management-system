@@ -135,7 +135,9 @@ body {
    13–16px 的卡片小标题与反白头条标题保持黑体——实测小字号衬线发虚、反白显细。 */
 h1,
 .art-title,
+.page-head h1,
 .page-head h2,
+.whl-masthead h1,
 .whl-masthead h2 {
   font-family: var(--font-display);
   font-weight: 600;
@@ -176,6 +178,19 @@ h1,
 }
 .skip-link:focus { transform: none; }
 #main-content:focus { outline: none; }
+
+/* 全局视觉隐藏工具类（读屏可读、布局不可见）：顶栏登出播报等 live region 用 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 
 /* ---- 顶栏：记分牌墨绿横带 ---- */
 .topbar {
@@ -247,6 +262,13 @@ h1,
   max-width: 380px;
   margin: 48px auto;
   border-top: 3px solid var(--pitch);
+}
+/* 登录/注册页标题改用 h1（M3）：视觉沿用原 h2 的正文字体、字号、字重与边距 */
+.auth-card h1 {
+  margin: 0.83em 0;
+  font-family: var(--font-sans);
+  font-size: 1.5em;
+  font-weight: 700;
 }
 label.field {
   display: block;
@@ -438,7 +460,7 @@ button.btn.ghost:hover:not(:disabled) {
   color: var(--pitch);
   font-weight: 600;
 }
-.user-menu-nav + .user-menu-head {
+.user-menu-nav + [role="group"] .user-menu-head {
   margin-top: 6px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
@@ -527,6 +549,11 @@ button.btn.ghost:hover:not(:disabled) {
   color: var(--muted);
   white-space: nowrap;
 }
+/* 时区按钮组：保持纵向排列、按钮铺满整行（与原直接挂在弹层下的视觉一致） */
+.user-menu [role="group"] {
+  display: flex;
+  flex-direction: column;
+}
 .user-menu button {
   padding: 8px 10px;
   border: none;
@@ -542,7 +569,7 @@ button.btn.ghost:hover:not(:disabled) {
 .user-menu button:hover {
   background: var(--chalk);
 }
-.user-menu button[aria-checked="true"] {
+.user-menu button[aria-pressed="true"] {
   color: var(--pitch);
   font-weight: 600;
 }
@@ -566,8 +593,26 @@ button.btn.ghost:hover:not(:disabled) {
   gap: 16px;
   margin-bottom: 16px;
 }
+.page-head h1:not(:where(.mt-h1)),
 .page-head h2 {
   margin: 4px 0;
+}
+/* 页面主标题改用 h1（M3）：沿用原 h2 的字号，不改动全局 h1 规则；
+   用 :where() 排除带独立样式的 .mt-h1（我的球队未绑定/观众账号态）且保持零额外优先级，
+   避免压过 .sp-page .page-head h1 等页面级标题规则 */
+.page-head h1:not(:where(.mt-h1)) {
+  font-size: 1.5em;
+}
+/* 快讯档案 / 周报页报头标题改用 h1（M3）：沿用 portal.css 中 .whl-masthead h2 的报头样式 */
+.whl-masthead h1 {
+  margin: 0;
+  font-size: 24px;
+  letter-spacing: 6px;
+  color: var(--pitch-deep);
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .whl-masthead h1 { font-size: 19px; letter-spacing: 4px; }
 }
 .btn-row {
   display: flex;
@@ -1203,6 +1248,8 @@ button.btn.ghost:hover:not(:disabled) {
 .standings-table th { color: var(--muted); font-weight: 600; background: #eef3ee; }
 .standings-table .num { text-align: center; font-family: var(--mono); font-variant-numeric: tabular-nums; width: 2.4em; }
 .standings-table .team-col { text-align: left; min-width: 7em; }
+/* 队名行头 th.team-col 视觉对齐旧 td：继承行文本色/字重并透出斑马纹，不套用表头灰底粗体 */
+.standings-table tbody th.team-col { color: inherit; font-weight: inherit; background: transparent; }
 .standings-table .pts { font-weight: 700; }
 /* 近 5 场列：表格里是圆点，整组贴列右缘（场次少的行从左边参差、最近一场上下对齐）；
    居中会左右都不齐，窄屏整列隐藏（见下面的 640px 规则）。
@@ -1911,6 +1958,7 @@ button.add-stage {
 }
 .md-title {
   margin: 10px 0;
+  font-family: var(--font-sans);
   font-size: 15px;
   color: var(--muted);
   font-weight: 600;
@@ -3270,19 +3318,6 @@ button.add-stage {
   padding: 0;
   z-index: 25;
   cursor: pointer;
-}
-.tac-toast {
-  position: fixed;
-  left: 50%;
-  bottom: 26px;
-  transform: translateX(-50%);
-  background: var(--ink);
-  color: var(--chalk);
-  padding: 10px 18px;
-  border-radius: 999px;
-  font-size: 14px;
-  box-shadow: 0 6px 24px rgba(26, 36, 32, 0.35);
-  z-index: 50;
 }
 
 @media (max-width: 979px) {
@@ -7011,12 +7046,14 @@ button.add-stage {
   gap: 12px;
   margin-bottom: 12px;
 }
-.mt-card-head h3 { margin: 0; font-size: 16px; min-width: 0; }
+.mt-card-head h2 { margin: 0; font-size: 16px; min-width: 0; }
 .mt-card-head .muted { font-size: 12px; text-align: right; }
 .mt-empty { padding: 8px 0 4px; }
 .mt-empty strong { display: block; margin-bottom: 4px; }
 .mt-empty p { margin: 0; font-size: 13px; }
 .mt-error-title { margin-top: 0; }
+/* 未绑定/观众账号提示卡标题由 h3 改为 h2（M3）：保持原 h3 的默认字号与间距 */
+.mt-state-title { margin: 1em 0; font-size: 1.17em; }
 
 /* ---------- 下一场 ---------- */
 .mt-sr-only {
@@ -8190,21 +8227,6 @@ button.injury-kpi-action:hover {
   50% { opacity: 0.55; }
 }
 
-.injury-toast {
-  position: fixed;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
-  z-index: 80;
-  max-width: calc(100vw - 32px);
-  padding: 9px 16px;
-  border-radius: 8px;
-  background: var(--pitch-deep);
-  color: #fff;
-  font-size: 12px;
-  box-shadow: 0 8px 24px rgba(9, 24, 16, 0.22);
-}
-
 /* 抽屉 */
 
 .injury-drawer-wrap { position: fixed; inset: 0; z-index: 60; }
@@ -8939,8 +8961,6 @@ button.injury-kpi-action:hover {
   .injury-table td[data-label="球员 / 球队"]::before,
   .injury-table td[data-label="伤情"]::before,
   .injury-table td[data-label="伤停"]::before { display: none; }
-
-  .injury-toast { bottom: 82px; }
 }
 
 @media (max-width: 360px) {
@@ -9122,4 +9142,120 @@ button.injury-kpi-action:hover {
   .cal-editor-table td { padding: 4px 5px; }
   .cal-editor-table input[type="number"] { width: 54px; }
   .cal-editor-row-actions .btn { margin-right: 2px; padding: 4px 6px; }
+}
+
+/* ---------- 全局反馈底座：Toast 与 Confirm（M5，批 3） ---------- */
+/* 通过 ModalPortal 挂到 body：z=300 高于 Modal 最高层（200），#root inert 时读屏仍可感知。 */
+.toast-viewport {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 300;
+  width: min(92vw, 480px);
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+.toast-region {
+  display: flex;
+  flex-direction: column;
+}
+.toast-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 10px 12px 10px 16px;
+  border-radius: 8px;
+  background: var(--pitch-deep);
+  color: #fff;
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-line;
+  box-shadow: 0 10px 30px rgba(6, 18, 12, 0.25);
+  pointer-events: auto;
+}
+.toast-item--info {
+  background: var(--pitch-deep);
+  color: #fff;
+}
+.toast-item--error {
+  background: var(--live-text);
+  color: #fff;
+}
+.toast-message {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.toast-close {
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+  padding: 2px 5px;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.toast-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+.toast-close:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+
+.feedback-confirm-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.feedback-confirm-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(8, 20, 14, 0.48);
+}
+.feedback-confirm-dialog {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 440px);
+  max-height: 88vh;
+  overflow: auto;
+  padding: 20px 22px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 24px 60px rgba(6, 18, 12, 0.25);
+}
+.feedback-confirm-title {
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 20px;
+  line-height: 1.3;
+  color: var(--ink);
+  font-synthesis-weight: none;
+}
+.feedback-confirm-message {
+  margin: 0 0 18px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--ink);
+  white-space: pre-line;
+}
+.feedback-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
 }

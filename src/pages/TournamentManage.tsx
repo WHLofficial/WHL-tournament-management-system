@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api } from "../api";
+import { confirmAction, toast } from "../lib/feedback";
 import ScheduleTab from "./ScheduleTab";
 import KickoffTab from "./KickoffTab";
 import MatchesTab from "./MatchesTab";
@@ -165,7 +166,7 @@ export function TournamentManage() {
   }, [tournamentId]);
 
   async function transition(to: TournamentStatus, confirm?: string) {
-    if (confirm && !window.confirm(confirm)) return;
+    if (confirm && !(await confirmAction({ message: confirm }))) return;
     setActionBusy(true);
     setActionError(null);
     try {
@@ -183,7 +184,12 @@ export function TournamentManage() {
 
   // 一键全量重算：欠账多半是「某个阶段的下游没跟上」，从头算一遍最省事（重算幂等）
   async function rebuildStandings() {
-    if (!window.confirm("重算本赛事积分榜？按现在的完赛结果与带入配置从头算一遍。")) return;
+    if (
+      !(await confirmAction({
+        message: "重算本赛事积分榜？按现在的完赛结果与带入配置从头算一遍。",
+      }))
+    )
+      return;
     setRebuildBusy(true);
     setRebuildMsg(null);
     try {
@@ -222,9 +228,9 @@ export function TournamentManage() {
             {/* 赛季排期已升为一级页（IA 迁移 §7.1）；/admin/seasons 会重定向到当前赛季 */}
             <Link to="/admin/seasons">赛季排期 →</Link>
           </p>
-          <h2>
+          <h1>
             {t.name} <span className={`status-badge st-${t.status}`}>{STATUS_LABEL[t.status]}</span>
-          </h2>
+          </h1>
           <p className="muted">
             {FORMAT_LABEL[t.format]} · {t.entryCount} 支球队
           </p>
@@ -404,12 +410,18 @@ function EntriesTab({ detail, reload }: { detail: TournamentDetailDTO; reload: (
   }
 
   async function removeEntry(entry: EntryDTO) {
-    if (!window.confirm(`把「${entry.teamName}」移出本赛事？`)) return;
+    if (
+      !(await confirmAction({
+        message: `把「${entry.teamName}」移出本赛事？`,
+        tone: "danger",
+      }))
+    )
+      return;
     try {
       await api(`/api/admin/tournaments/${t.id}/entries/${entry.id}`, { method: "DELETE" });
       await reload();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "移除失败");
+      toast(err instanceof Error ? err.message : "移除失败", { tone: "error" });
     }
   }
 
@@ -460,11 +472,11 @@ function EntriesTab({ detail, reload }: { detail: TournamentDetailDTO; reload: (
         <table className="table">
           <thead>
             <tr>
-              <th>#</th>
-              <th>球队</th>
-              <th>名单人数</th>
-              {isSuper && <th>扣分</th>}
-              {editable && <th></th>}
+              <th scope="col">#</th>
+              <th scope="col">球队</th>
+              <th scope="col">名单人数</th>
+              {isSuper && <th scope="col">扣分</th>}
+              {editable && <th scope="col"></th>}
             </tr>
           </thead>
           <tbody>
@@ -563,12 +575,18 @@ function SettingsTab({
   }
 
   async function remove() {
-    if (!window.confirm(`删除赛事「${t.name}」？此操作不可恢复。`)) return;
+    if (
+      !(await confirmAction({
+        message: `删除赛事「${t.name}」？此操作不可恢复。`,
+        tone: "danger",
+      }))
+    )
+      return;
     try {
       await api(`/api/admin/tournaments/${t.id}`, { method: "DELETE" });
       onDeleted();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "删除失败");
+      toast(err instanceof Error ? err.message : "删除失败", { tone: "error" });
     }
   }
 
@@ -581,7 +599,7 @@ function SettingsTab({
       });
       await reload();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "上传失败");
+      toast(err instanceof Error ? err.message : "上传失败", { tone: "error" });
     }
   }
 
@@ -590,7 +608,7 @@ function SettingsTab({
       await api(`/api/admin/tournaments/${t.id}/cover`, { method: "DELETE" });
       await reload();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : "删除失败");
+      toast(err instanceof Error ? err.message : "删除失败", { tone: "error" });
     }
   }
 

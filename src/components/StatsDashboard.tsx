@@ -346,11 +346,11 @@ export function StatsDashboard({ tid, base }: { tid: number; base: string }) {
           <table className="table">
             <thead>
               <tr>
-                <th>#</th>
-                <th>对阵</th>
-                <th>比分</th>
-                <th>进球</th>
-                <th>轮次</th>
+                <th scope="col">#</th>
+                <th scope="col">对阵</th>
+                <th scope="col">比分</th>
+                <th scope="col">进球</th>
+                <th scope="col">轮次</th>
               </tr>
             </thead>
             <tbody>

@@ -271,12 +271,12 @@ function RankZoneTable({
           style={z ? ({ "--zone-color": z.color } as CSSProperties) : undefined}
         >
           <td className="num">{r.rank}</td>
-          <td className="team-col">
+          <th scope="row" className="team-col">
             <span className="cell-with-logo">
               <TeamLogo name={r.teamName} url={r.teamLogoUrl} size={20} />
               {r.teamName}
             </span>
-          </td>
+          </th>
           <td className="num">{r.played}</td>
           <td className="num">{r.won}</td>
           <td className="num">{r.drawn}</td>
@@ -293,12 +293,12 @@ function RankZoneTable({
       bodyRows.push(
         <tr key={r.entryId}>
           <td className="num">{r.rank}</td>
-          <td className="team-col">
+          <th scope="row" className="team-col">
             <span className="cell-with-logo">
               <TeamLogo name={r.teamName} url={r.teamLogoUrl} size={20} />
               {r.teamName}
             </span>
-          </td>
+          </th>
           <td className="num">{r.played}</td>
           <td className="num">{r.won}</td>
           <td className="num">{r.drawn}</td>
@@ -334,22 +334,22 @@ function RankZoneTable({
       {group.name && <caption>{group.name} 组</caption>}
       <thead>
         <tr>
-          <th className="num">#</th>
-          <th className="team-col">球队</th>
-          <th className="num">赛</th>
-          <th className="num">胜</th>
-          <th className="num">平</th>
-          <th className="num">负</th>
-          <th className="num">进</th>
-          <th className="num">失</th>
-          <th className="num">净</th>
-          <th className="num">
+          <th scope="col" className="num">#</th>
+          <th scope="col" className="team-col">球队</th>
+          <th scope="col" className="num">赛</th>
+          <th scope="col" className="num">胜</th>
+          <th scope="col" className="num">平</th>
+          <th scope="col" className="num">负</th>
+          <th scope="col" className="num">进</th>
+          <th scope="col" className="num">失</th>
+          <th scope="col" className="num">净</th>
+          <th scope="col" className="num">
             积分<span className="pen-hint">*</span>
           </th>
-          <th className="form-col" title="近 5 场：本赛事全部已完赛场次，绿=胜、灰=平、红=负，最近一场在最右">
+          <th scope="col" className="form-col" title="近 5 场：本赛事全部已完赛场次，绿=胜、灰=平、红=负，最近一场在最右">
             近 5 场
           </th>
-          {showNext && <th className="next-col">下轮</th>}
+          {showNext && <th scope="col" className="next-col">下轮</th>}
         </tr>
       </thead>
       <tbody>{bodyRows}</tbody>

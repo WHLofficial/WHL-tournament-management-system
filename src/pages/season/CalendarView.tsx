@@ -487,10 +487,10 @@ function CalendarDetail({
         <table className="cal-match-table">
           <thead>
             <tr>
-              <th>主队</th>
-              <th>客队</th>
-              <th>开球档位</th>
-              <th>状态</th>
+              <th scope="col">主队</th>
+              <th scope="col">客队</th>
+              <th scope="col">开球档位</th>
+              <th scope="col">状态</th>
             </tr>
           </thead>
           <tbody>
