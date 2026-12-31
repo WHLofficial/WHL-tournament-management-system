@@ -5,6 +5,9 @@
  * 而不是把半截写入当成功。freeze 的 finally（§13.6 legacy 闸门 + 伤停 sweep 入队）刻意
  * 绕开预算、直接用原始 env.DB：它是「冻结失败也要跑」的收尾，不能因预算耗尽而一起丢掉。
  *
+ * 整点是固定触发，不等于数据一定变了：freeze 只在真的冻结到伤停、roster 只在名册有榜单
+ * 相关变化时才入队 toplists 重建，没变化就不烧 D1；history 链与服务端兜底分支照旧。
+ *
  * roster/history/heal/recover 是「分片 + 游标」的链：每个 job 只跑一片，跑满就用
  * lastId/lastStageId 入队下一片；partial 批（deadline 截断、人数不够）停在原地等下一小时，
  * 绝不能跳过没执行的人。后继 payload 一律走 buildCronTaskPayload，键序固定，pending 去重
@@ -21,6 +24,7 @@ import { syncClubSeasonFromApi } from "./seasonSync";
 import { runAccountMirror } from "./accountMirror";
 import { enqueueBackgroundJob } from "./background-jobs";
 import { runRosterSync } from "./clubRoster";
+import type { SyncSummary } from "./clubRoster";
 import { runHistoryBackfill } from "./playerHistory";
 import { healPendingRebuilds } from "./rebuild-guard";
 import { recoverScheduleJobs } from "./schedule-jobs";
@@ -65,7 +69,10 @@ async function runFreeze(env: Bindings): Promise<void> {
   const db = budget.db;
   try {
     const frozen = await freezeClosedSeasonInjuries(db);
-    await enqueueReadModelRebuildSafe({ ...env, DB: db }, TOPLISTS_READ_MODEL);
+    // 没冻结到任何伤停 = 公开小组状态/榜单口径不变，没必要整点重建 toplists。
+    if (frozen > 0) {
+      await enqueueReadModelRebuildSafe({ ...env, DB: db }, TOPLISTS_READ_MODEL);
+    }
     console.log(`cron_task task=freeze frozen=${frozen} used=${budget.used()}`);
   } finally {
     // 收尾不依赖冻结成功与否；budget.assert() 必须留在 finally 之后，
@@ -108,11 +115,29 @@ async function runFreezeFinally(env: Bindings): Promise<void> {
       generation: 0,
       trigger: "cron",
       actorUserId: null,
-      readModelQueries: [ACTIVE_READ_MODEL],
+      // 伤停重算只写 injury* 表，公开 standings/toplists/stats/matches 不读它们；
+      // feed 变更由 chunk 的 enqueueFeedForChanges 按需触发，正常 sweep 不再顺带重建 active。
+      readModelQueries: [],
     });
   } catch (err) {
     console.error("cron_freeze_finally_failed", errText(err));
   }
+}
+
+/**
+ * 名册同步是否动了榜单可见的内容：现役归属（新增/换队/开窗/关窗/离队）或球员姓名。
+ * 只改号码（renumbered）或计划关窗数（stale）不改变榜单输出，不该触发重建。
+ */
+function rosterAffectsToplists(s: SyncSummary | null): boolean {
+  return (
+    !!s &&
+    (s.inserted > 0 ||
+      s.teamMoved > 0 ||
+      s.renamed > 0 ||
+      s.closed > 0 ||
+      s.opened > 0 ||
+      s.departed > 0)
+  );
 }
 
 async function runSeason(env: Bindings): Promise<void> {
@@ -137,7 +162,10 @@ async function runRoster(env: Bindings): Promise<void> {
   // 失败的那一轮库可能只写了一半：不开 history 链，也不按半截状态重建读模型。
   if (!sync.ok) throw new Error("roster sync failed");
   // 伤停归属跟随与 players 分片扫描在 runRosterSync 内部（afterRosterSyncScan），这里不重复入队。
-  await enqueueReadModelRebuildSafe({ ...env, DB: budget.db }, TOPLISTS_READ_MODEL);
+  // 名册快照每次都全量对账，但只有榜单可见字段真的变了才需要重建 toplists。
+  if (rosterAffectsToplists(sync.summary)) {
+    await enqueueReadModelRebuildSafe({ ...env, DB: budget.db }, TOPLISTS_READ_MODEL);
+  }
   await enqueueBackgroundJob(
     budget.db,
     "cron-task",

@@ -602,7 +602,7 @@ describe("读模型触发：伤病/名单/球队", () => {
     });
   });
 
-  it("球队改名 PATCH 成功入队 rebuild=active&kinds=toplists,stats", async () => {
+  it("球队改名 PATCH 成功入队 rebuild=active&kinds=standings,toplists,stats", async () => {
     const { env, sqlite } = freshEnv();
     const compute = stubCompute(env);
 
@@ -620,7 +620,7 @@ describe("读模型触发：伤病/名单/球队", () => {
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=active&kinds=toplists,stats", status: "pending" },
+      { kind: "read-model", payload: "rebuild=active&kinds=standings,toplists,stats", status: "pending" },
     ]);
   });
 
@@ -642,7 +642,7 @@ describe("读模型触发：伤病/名单/球队", () => {
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=active&kinds=toplists,stats", status: "pending" },
+      { kind: "read-model", payload: "rebuild=active&kinds=standings,toplists,stats", status: "pending" },
       { kind: "read-model", payload: "rebuild=matches&tid=8", status: "pending" },
     ]);
   });

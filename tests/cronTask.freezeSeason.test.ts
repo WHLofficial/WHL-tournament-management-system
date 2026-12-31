@@ -20,13 +20,14 @@ vi.mock("../worker/lib/accountMirror", () => ({ runAccountMirror: vi.fn() }));
 
 const ACTIVE_READ_MODEL = "rebuild=active&kinds=standings,toplists,stats";
 const TOPLISTS = "rebuild=active&kinds=toplists";
+// 伤停重算正常 sweep 不再顺带重建 active 读模型（只写 injury* 表）。
 const SWEEP_DESCRIPTOR = {
   scope: "sweep",
   scopeKey: "hour",
   generation: 0,
   trigger: "cron",
   actorUserId: null,
-  readModelQueries: [ACTIVE_READ_MODEL],
+  readModelQueries: [],
 };
 
 /**
@@ -93,7 +94,7 @@ afterEach(() => {
 });
 
 describe("cron-task freeze", () => {
-  it("冻结成功入队 toplists 重建；finally 闸门放行后入队 sweep 扫描", async () => {
+  it("冻结到伤停（frozen=3）入队 toplists 重建；finally 闸门放行后入队 sweep 扫描", async () => {
     vi.mocked(freezeClosedSeasonInjuries).mockResolvedValue(3);
     const db = fakeDb();
     const env = envWith(db);
@@ -120,14 +121,25 @@ describe("cron-task freeze", () => {
     expect(rebuildOrder).toBeLessThan(scanOrder);
   });
 
+  it("默认 frozen=0 不入队 toplists：finally 仍入队 sweep 扫描", async () => {
+    const env = envWith(fakeDb());
+
+    await runCronTaskJob(env, buildCronTaskPayload({ task: "freeze" }));
+
+    expect(freezeClosedSeasonInjuries).toHaveBeenCalledTimes(1);
+    expect(enqueueReadModelRebuildSafe).not.toHaveBeenCalled();
+    expect(enqueueInjuryRecalcScan).toHaveBeenCalledTimes(1);
+    expect(enqueueInjuryRecalcScan).toHaveBeenCalledWith(env, SWEEP_DESCRIPTOR);
+  });
+
   it("legacy 回填闸门命中：不入队 sweep，入队 active 三件套兜底", async () => {
     const env = envWith(fakeDb({ legacy: true }));
 
     await runCronTaskJob(env, buildCronTaskPayload({ task: "freeze" }));
 
     expect(enqueueInjuryRecalcScan).not.toHaveBeenCalled();
-    // 第一条是冻结成功后的 toplists，第二条是闸门兜底的 active 三件套。
-    expect(enqueueReadModelRebuildSafe).toHaveBeenCalledTimes(2);
+    // frozen=0 不重建 toplists，闸门兜底的 active 三件套是唯一一条重建。
+    expect(enqueueReadModelRebuildSafe).toHaveBeenCalledTimes(1);
     expect(enqueueReadModelRebuildSafe).toHaveBeenLastCalledWith(env, ACTIVE_READ_MODEL);
   });
 
@@ -137,6 +149,7 @@ describe("cron-task freeze", () => {
     await runCronTaskJob(env, buildCronTaskPayload({ task: "freeze" }));
 
     expect(enqueueInjuryRecalcScan).not.toHaveBeenCalled();
+    expect(enqueueReadModelRebuildSafe).toHaveBeenCalledTimes(1);
     expect(enqueueReadModelRebuildSafe).toHaveBeenLastCalledWith(env, ACTIVE_READ_MODEL);
   });
 
@@ -148,7 +161,7 @@ describe("cron-task freeze", () => {
       "freeze boom",
     );
 
-    // toplists 只在冻结成功后入队；finally 的 sweep 不依赖冻结结果。
+    // toplists 只在冻结到伤停后入队；finally 的 sweep 不依赖冻结结果。
     expect(enqueueReadModelRebuildSafe).not.toHaveBeenCalled();
     expect(enqueueInjuryRecalcScan).toHaveBeenCalledWith(env, SWEEP_DESCRIPTOR);
   });
