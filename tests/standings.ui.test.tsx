@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { StandingsTables } from "../src/pages/StandingsTab";
+import StandingsTab, { StandingsTables } from "../src/pages/StandingsTab";
 import type { TableCardData } from "../src/lib/share";
 import type {
   RankZone,
@@ -17,10 +17,17 @@ import type {
   StandingRowDTO,
 } from "../shared/types";
 
-const { drawTableCardMock } = vi.hoisted(() => ({ drawTableCardMock: vi.fn() }));
+const { drawTableCardMock, apiMock } = vi.hoisted(() => ({
+  drawTableCardMock: vi.fn(),
+  apiMock: vi.fn(),
+}));
 vi.mock("../src/lib/share", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/lib/share")>();
   return { ...actual, drawTableCard: drawTableCardMock };
+});
+vi.mock("../src/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/api")>();
+  return { ...actual, api: apiMock };
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -78,6 +85,7 @@ afterEach(() => {
   for (const el of document.querySelectorAll("[data-whl-modal-layer]")) el.remove();
   document.body.style.overflow = "";
   drawTableCardMock.mockReset();
+  apiMock.mockReset();
   window.localStorage.clear();
 });
 
@@ -99,6 +107,7 @@ function row(over: Partial<StandingRowDTO> = {}): StandingRowDTO {
     pts: 7,
     pointsDeducted: 0,
     carriedPts: 0,
+    fairPlay: 0,
     form: ["W", "D", "W"],
     nextOpponent: null,
     rank: 1,
@@ -767,5 +776,68 @@ describe("StandingsTables 排名段分隔线文字色", () => {
     label = host!.querySelector("tr.standings-divider .standings-divider-label") as HTMLElement;
     expect(label).not.toBeNull();
     expect(label.style.color).toBe("rgb(255, 255, 255)");
+  });
+});
+
+describe("StandingsTables 同分说明（公平竞赛积分系数）", () => {
+  const st = stage({ groups: [{ groupId: 21, name: "A", rows: [row()] }] });
+
+  function noteText(): string {
+    return host!.querySelector(".standings-note")?.textContent ?? "";
+  }
+
+  it("旧响应（无 tiebreakers、无 fairPlay）：默认链 + 默认系数 1/2", () => {
+    mount(<StandingsTables standings={[st]} />);
+    expect(noteText()).toContain(
+      "排名依次比较积分、净胜球、进球数、相互战绩；仍相同则比较公平竞赛积分（黄牌×1 + 红牌×2，低者靠前），再按报名顺序排列。",
+    );
+  });
+
+  it("chain=[] 且传自定义 fairPlay：说明未启用其他规则并显示传入系数", () => {
+    mount(<StandingsTables standings={[st]} tiebreakers={[]} fairPlay={{ yellow: 2, red: 3 }} />);
+    expect(noteText()).toContain(
+      "当前未启用其他同分规则，积分相同先比较公平竞赛积分（黄牌×2 + 红牌×3，低者靠前），再按报名顺序排列。",
+    );
+  });
+
+  it("配置了同分链且传 fairPlay：链后比较公平竞赛积分并显示传入系数", () => {
+    mount(
+      <StandingsTables standings={[st]} tiebreakers={["h2h", "gd"]} fairPlay={{ yellow: 0, red: 5 }} />,
+    );
+    expect(noteText()).toContain(
+      "排名依次比较积分、相互战绩、净胜球；仍相同则比较公平竞赛积分（黄牌×0 + 红牌×5，低者靠前），再按报名顺序排列。",
+    );
+  });
+});
+
+describe("StandingsTab 加载公平竞赛系数", () => {
+  const st = stage({ groups: [{ groupId: 21, name: "A", rows: [row()] }] });
+
+  it("响应带 fairPlay：按该系数渲染同分说明", async () => {
+    apiMock.mockResolvedValue({
+      standings: [st],
+      rankZones: null,
+      tiebreakers: [],
+      fairPlay: { yellow: 2, red: 3 },
+    });
+    mount(<StandingsTab tournamentId={7} />);
+    await flush();
+    await flush();
+    expect(apiMock).toHaveBeenCalledWith("/api/admin/tournaments/7/standings");
+    const note = host!.querySelector(".standings-note")?.textContent ?? "";
+    expect(note).toContain("公平竞赛积分");
+    expect(note).toContain("黄牌×2 + 红牌×3");
+    expect(note).toContain("低者靠前");
+    expect(note).toContain("当前未启用其他同分规则");
+  });
+
+  it("旧响应没有 fairPlay：回退默认系数 1/2", async () => {
+    apiMock.mockResolvedValue({ standings: [st], rankZones: null, tiebreakers: ["gd"] });
+    mount(<StandingsTab tournamentId={7} />);
+    await flush();
+    await flush();
+    expect(host!.querySelector(".standings-note")?.textContent).toContain(
+      "排名依次比较积分、净胜球；仍相同则比较公平竞赛积分（黄牌×1 + 红牌×2，低者靠前），再按报名顺序排列。",
+    );
   });
 });

@@ -44,6 +44,8 @@ interface CardsTeamRow {
   teamName: string;
   yellows: number;
   reds: number;
+  /** 公平竞赛积分（黄牌×系数 + 红牌×系数）；旧接口可能缺省 */
+  fairPlay?: number;
 }
 
 interface ToplistsData {
@@ -297,10 +299,20 @@ export function Toplists({
       key: "cardsTeams",
       name: "红黄牌榜",
       title: "球队红黄牌榜",
-      head: ["#", "球队", "牌"],
-      rows: data.cardsTeams.map((r, i) => [i + 1, r.teamName, cards(r.yellows, r.reds)]),
-      plain: data.cardsTeams.map((r, i) => [String(i + 1), r.teamName, cardsText(r.yellows, r.reds)]),
-      colWidths: [0.5, 2.6, 1],
+      head: ["#", "球队", "牌", "公平竞赛分"],
+      rows: data.cardsTeams.map((r, i) => [
+        i + 1,
+        r.teamName,
+        cards(r.yellows, r.reds),
+        r.fairPlay ?? "—",
+      ]),
+      plain: data.cardsTeams.map((r, i) => [
+        String(i + 1),
+        r.teamName,
+        cardsText(r.yellows, r.reds),
+        r.fairPlay != null ? String(r.fairPlay) : "—",
+      ]),
+      colWidths: [0.5, 2.2, 1, 1.2],
       nameCol: [1],
     },
   ];

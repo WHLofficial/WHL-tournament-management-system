@@ -236,7 +236,7 @@ describe("feed triggers: scoring writes", () => {
     expect(r1.status).toBe(200);
     expect(feedPayloads(sqlite)).toEqual(["rebuild=feed&tid=7"]);
     expect(jobs(sqlite).map((j) => j.payload)).toContain(
-      "rebuild=toplists,stats,report&tid=7&mid=802"
+      "rebuild=toplists,stats,report,standings&tid=7&mid=802"
     );
     const evId = sqlGet<{ id: number }>(
       sqlite,

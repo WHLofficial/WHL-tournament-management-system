@@ -133,6 +133,7 @@ const baseRow = (over: Partial<StandingRowDTO> = {}): StandingRowDTO => ({
   pts: 3,
   pointsDeducted: 0,
   carriedPts: 0,
+  fairPlay: 0,
   rank: 1,
   ...over,
 });

@@ -932,3 +932,32 @@ describe("终场收敛点：赛事级结算闸门", () => {
     expect(second.status).toBe(202);
   });
 });
+
+// 公平竞赛：已完赛场次的事件补录/修正会改变牌数 → 重建清单必须包含 standings
+describe("已完赛场次事件修正触发积分榜读模型重建", () => {
+  it("POST /events 入队 read-model 含 standings（未完成场次不含）", async () => {
+    const { env, sqlite } = freshEnv();
+    env.COMPUTE = { idFromName: vi.fn() } as never;
+    addPlayers(sqlite);
+
+    const settled = await finish(env, 800, { scoreHome: 1, scoreAway: 0 });
+    expect(settled.status).toBe(202);
+    // 模拟终场结算完成，让已完赛场次的事件修正通过结算闸门
+    sqlite.prepare("UPDATE finish_job SET status = 'done' WHERE stage_id = 70").run();
+    sqlite.prepare("DELETE FROM background_job").run();
+
+    const add = await postEvent(env, 800, {
+      type: "yellow",
+      entryId: 500,
+      playerId: 1,
+      minute: 20,
+    });
+    expect(add.status).toBe(200);
+    expect(
+      sqlAll<{ payload: string }>(
+        sqlite,
+        "SELECT payload FROM background_job WHERE kind = 'read-model' ORDER BY id"
+      ).map((r) => r.payload)
+    ).toContain("rebuild=toplists,stats,report,standings&tid=7&mid=800");
+  });
+});

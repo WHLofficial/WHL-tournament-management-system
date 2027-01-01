@@ -21,6 +21,7 @@ import { drawTournamentCard, drawRoundCard, matchToShare } from "../lib/share";
 import { kickoffText } from "../lib/kickoff";
 import { useTabParam } from "../lib/useTabParam";
 import { isKnockoutKind } from "../../shared/types";
+import { DEFAULT_FAIR_PLAY_COEFFS, type FairPlayCoeffs } from "../../shared/fairPlay";
 import type { AnnouncementDTO } from "../../shared/news";
 import type {
   EntryDTO,
@@ -776,6 +777,7 @@ function PublicStandings({
   const [standings, setStandings] = useState<StageStandingDTO[] | null>(null);
   const [rankZones, setRankZones] = useState<RankZoneSettings | null>(null);
   const [tiebreakers, setTiebreakers] = useState<TiebreakerKey[] | null>(null);
+  const [fairPlay, setFairPlay] = useState<FairPlayCoeffs>(DEFAULT_FAIR_PLAY_COEFFS);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -790,12 +792,14 @@ function PublicStandings({
             standings: StageStandingDTO[];
             rankZones: RankZoneSettings | null;
             tiebreakers?: TiebreakerKey[];
+            fairPlay?: FairPlayCoeffs;
           }>(`/api/public/tournaments/${tid}/standings`),
         );
         if (cancelled) return;
         setStandings(b.standings);
         setRankZones(b.rankZones ?? null);
         setTiebreakers(b.tiebreakers ?? null);
+        setFairPlay(b.fairPlay ?? DEFAULT_FAIR_PLAY_COEFFS);
       } catch (e: unknown) {
         if (cancelled) return;
         // 503 已在 withReadModelRetry 内跨一个 alarm 周期重试过；仍失败说明重建确实没成，如实报错
@@ -818,6 +822,7 @@ function PublicStandings({
       standings={standings}
       rankZones={rankZones}
       tiebreakers={tiebreakers}
+      fairPlay={fairPlay}
       share={{
         tournamentName,
         url: `${window.location.origin}/t/${tid}?tab=standings`,

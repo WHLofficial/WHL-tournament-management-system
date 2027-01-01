@@ -561,6 +561,65 @@ describe("公开赛程页整页", () => {
     expect(searchText()).toBe("?tab=standings");
   });
 
+  it("公开积分榜按 standings 响应里的 fairPlay 渲染同分说明", async () => {
+    const standings = [
+      {
+        stageId: 10,
+        kind: "group",
+        name: "A 组",
+        sortOrder: 1,
+        groups: [
+          {
+            groupId: 1,
+            name: "A",
+            rows: [
+              {
+                entryId: 1,
+                teamId: 101,
+                teamName: "北京",
+                teamLogoUrl: null,
+                seed: 1,
+                played: 1,
+                won: 1,
+                drawn: 0,
+                lost: 0,
+                goalsFor: 2,
+                goalsAgainst: 0,
+                penWon: 0,
+                penLost: 0,
+                pts: 3,
+                pointsDeducted: 0,
+                carriedPts: 0,
+                fairPlay: 6,
+                form: ["W"],
+                nextOpponent: null,
+                rank: 1,
+              },
+            ],
+          },
+        ],
+        carry: null,
+        finished: true,
+      },
+    ];
+    mockApi({
+      "/api/public/tournaments/1/standings": {
+        standings,
+        rankZones: null,
+        tiebreakers: [],
+        fairPlay: { yellow: 2, red: 3 },
+      },
+    });
+    mountPage("/t/1?tab=standings");
+    await flush();
+    await flush();
+    const note = host!.querySelector(".standings-note")?.textContent ?? "";
+    expect(note).toContain("公平竞赛积分");
+    expect(note).toContain("黄牌×2 + 红牌×3");
+    expect(note).toContain("低者靠前");
+    expect(note).toContain("当前未启用其他同分规则");
+  });
+
   it("打开 /t/1?foo=1 补齐 tab=schedule 且保留 foo=1", async () => {
     mockApi();
     mountPage("/t/1?foo=1");

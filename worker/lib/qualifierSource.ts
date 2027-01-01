@@ -46,7 +46,7 @@ export async function resolveSourceStage(
     .first<SourceStageInfo>();
 }
 
-// 跨组取人排序：组内名次优先（各小组第一先进），同名次内按 积分 → 同分链（无相互战绩可比，跳过 h2h）→ 种子位
+// 跨组取人排序：组内名次优先（各小组第一先进），同名次内按 积分 → 同分链（无相互战绩可比，跳过 h2h）→ 公平竞赛 → 种子位
 export function sortSourceStandings(
   ranked: StandRow[],
   kind: string,
@@ -62,6 +62,9 @@ export function sortSourceStandings(
       const vb = t === "gd" ? b.goalsFor - b.goalsAgainst : b.goalsFor;
       if (va !== vb) return vb - va;
     }
+    const fa = a.fairPlay ?? 0;
+    const fb = b.fairPlay ?? 0;
+    if (fa !== fb) return fa - fb;
     return a.seed - b.seed;
   };
   ranked.sort(cmp);

@@ -59,6 +59,8 @@ import {
   parseRankZoneSettings,
   validateRankZoneSettings,
 } from "../../../shared/rankZones";
+import { parseFairPlayCoeffs, type FairPlayCoeffs } from "../../../shared/fairPlay";
+import { fairPlayFromConfigJson } from "../../lib/fairPlay";
 import { deleteImage, mediaUrl, saveImage } from "../../lib/media";
 import { putDefaultCover } from "../../lib/defaultCover";
 import { buildSnapshot, countUnsyncedPlayers } from "../../lib/tournamentSnapshot";
@@ -396,6 +398,7 @@ app.get("/:id", async (c) => {
     ),
     tiebreakers,
     rankZones: parseRankZoneSettings(t.config_json),
+    fairPlay: fairPlayFromConfigJson(t.config_json),
   };
   return c.json(detail);
 });
@@ -413,6 +416,7 @@ app.get("/:id/standings", async (c) => {
     standings,
     rankZones: parseRankZoneSettings(t.config_json),
     tiebreakers: tiebreakersFromConfigJson(t.config_json),
+    fairPlay: fairPlayFromConfigJson(t.config_json),
   });
 });
 
@@ -505,6 +509,7 @@ app.patch("/:id", async (c) => {
     config_json?: Record<string, unknown>;
     tiebreakers?: unknown;
     rankZones?: unknown;
+    fairPlay?: unknown;
     seasonId?: unknown;
     competitionType?: unknown;
   };
@@ -538,6 +543,10 @@ app.patch("/:id", async (c) => {
     }
     competitionTypeValue = v;
   }
+  // 公平竞赛系数同样先校验、后落库：非法值不能留下 name/tiebreakers 等半截修改
+  const fp: FairPlayCoeffs | null | undefined =
+    body.fairPlay !== undefined ? parseFairPlayCoeffs(body.fairPlay) : undefined;
+  if (fp === null) return c.json({ message: "公平竞赛系数须为 0–99 的整数" }, 400);
 
   if (body.name !== undefined) {
     const name = body.name.trim();
@@ -614,6 +623,28 @@ app.patch("/:id", async (c) => {
     // 排名段标记随积分榜下发：standings 读模型必须重建
     if ((upd.meta.changes ?? 0) > 0) {
       await enqueueReadModelRebuildSafe(c.env, `rebuild=standings&tid=${id}`);
+    }
+  }
+  // 公平竞赛系数：只动 tournament.config_json.fairPlay，不经 syncStageConfigs——
+  // 它决定积分榜的公平竞赛分与同分排序，开赛后也允许改；校验已在前置块完成
+  if (fp !== undefined) {
+    const row = await c.env.DB.prepare("SELECT config_json FROM tournament WHERE id = ?")
+      .bind(id)
+      .first<{ config_json: string | null }>();
+    if (!row) return c.json({ message: "赛事不存在" }, 404);
+    let cfg: Record<string, unknown> = {};
+    try {
+      cfg = (JSON.parse(row.config_json || "{}") ?? {}) as Record<string, unknown>;
+    } catch {
+      cfg = {};
+    }
+    cfg.fairPlay = fp;
+    const upd = await c.env.DB.prepare("UPDATE tournament SET config_json = ? WHERE id = ?")
+      .bind(JSON.stringify(cfg), id)
+      .run();
+    // 公平竞赛分随积分榜/toplists 下发：两者读模型都必须重建
+    if ((upd.meta.changes ?? 0) > 0) {
+      await enqueueReadModelRebuildSafe(c.env, `rebuild=standings,toplists&tid=${id}`);
     }
   }
   // 已校验的赛季归属统一落库；null 表示解绑

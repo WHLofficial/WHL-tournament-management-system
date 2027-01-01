@@ -22,6 +22,7 @@ import {
   tiebreakersFromConfigJson,
 } from "../lib/standings";
 import { parseRankZoneSettings } from "../../shared/rankZones";
+import { fairPlayFromConfigJson } from "../lib/fairPlay";
 import { buildStats } from "../lib/topstats";
 import { buildToplistsWithSuspension } from "../lib/suspension";
 import { listMatchAbsences, listTournamentActiveInjuries } from "../lib/injury";
@@ -1186,6 +1187,7 @@ app.get("/tournaments/:id/standings", async (c) => {
       standings,
       rankZones: parseRankZoneSettings(t.config_json),
       tiebreakers: tiebreakersFromConfigJson(t.config_json),
+      fairPlay: fairPlayFromConfigJson(t.config_json),
     }),
     200,
     {
