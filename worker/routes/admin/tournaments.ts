@@ -59,7 +59,7 @@ import {
   parseRankZoneSettings,
   validateRankZoneSettings,
 } from "../../../shared/rankZones";
-import { parseFairPlayCoeffs } from "../../../shared/fairPlay";
+import { parseFairPlayCoeffs, type FairPlayCoeffs } from "../../../shared/fairPlay";
 import { fairPlayFromConfigJson } from "../../lib/fairPlay";
 import { deleteImage, mediaUrl, saveImage } from "../../lib/media";
 import { putDefaultCover } from "../../lib/defaultCover";
@@ -543,6 +543,10 @@ app.patch("/:id", async (c) => {
     }
     competitionTypeValue = v;
   }
+  // 公平竞赛系数同样先校验、后落库：非法值不能留下 name/tiebreakers 等半截修改
+  const fp: FairPlayCoeffs | null | undefined =
+    body.fairPlay !== undefined ? parseFairPlayCoeffs(body.fairPlay) : undefined;
+  if (fp === null) return c.json({ message: "公平竞赛系数须为 0–99 的整数" }, 400);
 
   if (body.name !== undefined) {
     const name = body.name.trim();
@@ -622,10 +626,8 @@ app.patch("/:id", async (c) => {
     }
   }
   // 公平竞赛系数：只动 tournament.config_json.fairPlay，不经 syncStageConfigs——
-  // 它决定积分榜的公平竞赛分与同分排序，开赛后也允许改
-  if (body.fairPlay !== undefined) {
-    const fp = parseFairPlayCoeffs(body.fairPlay);
-    if (!fp) return c.json({ message: "公平竞赛系数须为 0–99 的整数" }, 400);
+  // 它决定积分榜的公平竞赛分与同分排序，开赛后也允许改；校验已在前置块完成
+  if (fp !== undefined) {
     const row = await c.env.DB.prepare("SELECT config_json FROM tournament WHERE id = ?")
       .bind(id)
       .first<{ config_json: string | null }>();

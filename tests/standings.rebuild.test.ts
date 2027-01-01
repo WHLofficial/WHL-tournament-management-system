@@ -678,12 +678,14 @@ describe("公平竞赛：配置接口与榜单响应", () => {
     expect(JSON.parse(stored.config_json).fairPlay).toEqual({ yellow: 0, red: 3 });
   });
 
-  it("PATCH fairPlay 非法值返回 400 且配置不变", async () => {
-    const { env } = freshEnv();
+  it("PATCH fairPlay 非法值返回 400 且配置不变、不触发重建", async () => {
+    const { env, sqlite } = freshEnv();
+    env.COMPUTE = {} as never;
     const ok = await patch(env, "/api/admin/tournaments/8", {
       fairPlay: { yellow: 4, red: 5 },
     });
     expect(ok.status).toBe(200);
+    sqlite.prepare("DELETE FROM background_job WHERE kind = 'read-model'").run();
 
     for (const bad of [
       { yellow: -1, red: 2 },
@@ -700,6 +702,65 @@ describe("公平竞赛：配置接口与榜单响应", () => {
       );
     }
     expect(await detailFairPlay(env)).toEqual({ yellow: 4, red: 5 });
+    expect(
+      sqlAll(sqlite, "SELECT id FROM background_job WHERE kind = 'read-model'")
+    ).toHaveLength(0);
+  });
+
+  it("PATCH 仅 fairPlay 时保留 config_json 中的其它键（tiebreakers/rankZones 等）", async () => {
+    const { env, sqlite } = freshEnv();
+    const seeded = {
+      tiebreakers: ["gd", "gf"],
+      rankZones: [{ scope: { kind: "stage", stageId: 80 }, from: 1, to: 2 }],
+      rankZoneStyle: "lines",
+      custom: 7,
+    };
+    sqlite
+      .prepare("UPDATE tournament SET config_json = ? WHERE id = 8")
+      .run(JSON.stringify(seeded));
+
+    const res = await patch(env, "/api/admin/tournaments/8", {
+      fairPlay: { yellow: 3, red: 6 },
+    });
+    expect(res.status).toBe(200);
+    const cfg = JSON.parse(
+      sqlGet<{ config_json: string }>(sqlite, "SELECT config_json FROM tournament WHERE id = 8")!
+        .config_json
+    ) as Record<string, unknown>;
+    expect(cfg).toEqual({ ...seeded, fairPlay: { yellow: 3, red: 6 } });
+  });
+
+  it("合并请求含非法 fairPlay 时整单 400：不写 tiebreakers/name、不入队重建", async () => {
+    const { env, sqlite } = freshEnv();
+    env.COMPUTE = {} as never;
+    const beforeCfg = sqlGet<{ config_json: string | null }>(
+      sqlite,
+      "SELECT config_json FROM tournament WHERE id = 8"
+    )!.config_json;
+    const beforeName = sqlGet<{ name: string }>(
+      sqlite,
+      "SELECT name FROM tournament WHERE id = 8"
+    )!.name;
+
+    const res = await patch(env, "/api/admin/tournaments/8", {
+      name: "不应落库的新名字",
+      tiebreakers: ["gd", "gf"],
+      fairPlay: { yellow: -1, red: 2 },
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { message: string }).message).toBe(
+      "公平竞赛系数须为 0–99 的整数"
+    );
+    expect(
+      sqlGet<{ config_json: string | null }>(
+        sqlite,
+        "SELECT config_json FROM tournament WHERE id = 8"
+      )!.config_json
+    ).toBe(beforeCfg);
+    expect(
+      sqlGet<{ name: string }>(sqlite, "SELECT name FROM tournament WHERE id = 8")!.name
+    ).toBe(beforeName);
+    expect(sqlAll(sqlite, "SELECT id FROM background_job")).toHaveLength(0);
   });
 
   it("PATCH fairPlay 触发 standings/toplists 读模型重建", async () => {
