@@ -1,5 +1,7 @@
 // 单赛事榜单与数据统计：公开页与管理端共用（草稿守卫由调用方决定）。
 // 口径：球员榜按事件；球队进球/失球/零封按完赛比分（与积分榜一致）；趣味/趋势按完赛比分。
+import { fairPlayPoints } from "../../shared/fairPlay";
+import { fairPlayFromConfigJson } from "./fairPlay";
 import { loadSnapshot } from "./tournamentSnapshot";
 
 export interface PlayerRow {
@@ -40,6 +42,8 @@ export interface CardsTeamRow {
   teamName: string;
   yellows: number;
   reds: number;
+  /** 公平竞赛积分：黄牌×黄牌系数 + 红牌×红牌系数（默认黄 1 红 2） */
+  fairPlay: number;
 }
 
 export interface Toplists {
@@ -264,10 +268,12 @@ function aggregateSides(rows: FinishedRow[]): Map<number, SideAgg> {
 
 export async function buildToplists(db: D1Database, tid: number): Promise<Toplists> {
   const statusRow = await db
-    .prepare("SELECT status FROM tournament WHERE id = ?")
+    .prepare("SELECT status, config_json FROM tournament WHERE id = ?")
     .bind(tid)
-    .first<{ status: string }>();
+    .first<{ status: string; config_json: string | null }>();
   const archived = statusRow?.status === "archived";
+  // 缺省/损坏/非法回退默认系数（黄 1、红 2）
+  const fairPlayCoeffs = fairPlayFromConfigJson(statusRow?.config_json);
   // 归档有快照 = 队名/球员名按归档瞬间冻结；归档无快照（旧数据）= 按事件队去重推导；
   // 赛期 = 现役开放窗口（转会跟着变，离队显示 "-"）。损坏/缺失都回退，不 500。
   const snap = archived ? await loadSnapshot(db, tid) : null;
@@ -384,8 +390,17 @@ export async function buildToplists(db: D1Database, tid: number): Promise<Toplis
 
   const cardsTeams: CardsTeamRow[] = [...teams]
     .filter(([, b]) => b.yellows + b.reds > 0)
-    .map(([teamId, b]) => ({ teamId, teamName: b.name, yellows: b.yellows, reds: b.reds }))
-    .sort((a, b) => b.reds - a.reds || b.yellows - a.yellows || byTeamName(a, b));
+    .map(([teamId, b]) => ({
+      teamId,
+      teamName: b.name,
+      yellows: b.yellows,
+      reds: b.reds,
+      fairPlay: fairPlayPoints(b.yellows, b.reds, fairPlayCoeffs),
+    }))
+    .sort(
+      (a, b) =>
+        b.fairPlay - a.fairPlay || b.reds - a.reds || b.yellows - a.yellows || byTeamName(a, b)
+    );
 
   // 球队进球/失球/零封按完赛比分（与积分榜口径一致）
   const sides = aggregateSides(fin.results ?? []);
