@@ -104,6 +104,8 @@ describe("fairPlayByEntry", () => {
     // 非牌事件不计分
     { matchId: 1, round: 1, entryId: 20, playerId: 201, type: "goal" },
     { matchId: 1, round: 1, entryId: 20, playerId: 202, type: "injury_minor" },
+    // 只有非牌事件的 entry：不产生 fairPlay 条目
+    { matchId: 11, round: 1, entryId: 30, playerId: 5, type: "goal" },
   ];
 
   it("按 entry 汇总黄/红牌积分，red_2y 同场同人黄牌不计", () => {
@@ -112,8 +114,13 @@ describe("fairPlayByEntry", () => {
     expect(map.get(10)).toBe(6);
     // entry 20：1 张黄牌 = 1
     expect(map.get(20)).toBe(1);
-    // 无牌 entry 默认 0
+    // 无事件 entry 不在 Map 中（调用方以 ?? 0 兜底）
+    expect(map.get(999)).toBeUndefined();
     expect(map.get(999) ?? 0).toBe(0);
+    // 只有非牌事件的 entry 同样不建键（先显式断言 undefined，避免 ?? 0 断言空转）
+    expect(map.get(30)).toBeUndefined();
+    expect(map.has(30)).toBe(false);
+    expect(map.get(30) ?? 0).toBe(0);
   });
 
   it("自定义系数生效", () => {

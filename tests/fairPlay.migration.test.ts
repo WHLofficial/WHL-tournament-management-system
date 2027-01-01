@@ -44,7 +44,7 @@ function runMigration(sqlite: DatabaseSync): void {
 describe("0053 standing.fair_play 迁移", () => {
   it("最小库：加列、默认 0、按默认 1/2 回填且有牌口径一致", () => {
     const sqlite = createMinimalDb();
-    // 存量行：entry 100（有牌）、entry 200（无牌 = 旧行默认 0）、entry 300（另一阶段）
+    // 存量行：entry 100（黄 + red_2y = 3）、entry 200（黄 + 红 = 3）、entry 300（仅其他阶段事件，stage 10 无牌 = 0）
     sqlite.exec(`
       INSERT INTO standing (id, stage_id, entry_id) VALUES
         (1, 10, 100),
@@ -94,9 +94,10 @@ describe("0053 standing.fair_play 迁移", () => {
       dflt_value: string | null;
     }>;
     const fp = cols.find((c) => c.name === "fair_play");
-    expect(fp).toBeTruthy();
-    expect(fp!.notnull).toBe(1);
-    expect(fp!.dflt_value).toBe("0");
+    expect(fp).toBeDefined();
+    if (!fp) throw new Error("standing 缺少 fair_play 列");
+    expect(fp.notnull).toBe(1);
+    expect(fp.dflt_value).toBe("0");
 
     const rows = sqlite.prepare("SELECT id, fair_play FROM standing ORDER BY id").all() as Array<{
       id: number;
