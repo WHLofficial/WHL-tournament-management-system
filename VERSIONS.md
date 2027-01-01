@@ -97,7 +97,9 @@
 
 | 101 | v5.31.0 | 排名走势图三问题修复与分享卡中文字体分片：①单队/多队纵轴按联赛（或 chain 根阶段）队数下发 `rankDomainMax`，单队纵轴不再只到本队最差名次；②按 carry 链（record/points 且 multiplier>0，`source.from` 映射 offset）合成跨阶段连续走势，轮次用 `displayRound` 接续、公开积分榜与教练 `/me/season` 共用，异常链回退阶段内并下发 `rankTrendOverall`；③钉住气泡移入绘图区内绝对定位（自动翻转/夹紧、不撑高卡片），readout 改 sr-only aria-live，首次点击/触摸按 Recharts 3.11.3 点刻度几何解析轮次；④分享卡按卡片文本加载 Noto Sans SC 分片并修复空结果误判、字体目录缓存头与中文分片失败不阻断基础字体重绘；⑤合并 `docs/standings-rank-trend-spec` 存档；无迁移。测试 233 文件（1 跳过）/ **2780 通过（7 跳过）**；typecheck/build 通过（`index-CKDQCxBl.js` 38.99 kB / gzip 14.63 kB）。 | minor：修复走势图纵轴/跨阶段走势/窄屏气泡并补分享卡中文字体分片，无破坏性接口变更、无迁移 |
 
-**当前版本：v5.31.0**
+| 102 | v5.32.0 | 无障碍统一收口、查询性能治理与公平竞赛积分：①合并 `feat/a11y-modal-2b`（统一 `Modal` + Portal/`ModalPortal`，19 个浮层迁入并统一 role/aria-modal/初始焦点/Tab 环/背景 inert/滚动锁/Esc/遮罩/焦点归还，新增反馈底座 `FeedbackProvider` 统一 toast/confirm 并迁移 35 处原生弹窗与旧 toast）与 `feat/a11y-batch3`（同分规则 h1 标题层级、表头 scope、表态与队徽可访问语义、顶栏普通展开面板与登出播报、Modal 焦点/Esc 小项及测试加固）；②合并 `perf/admin-detail-queries`（管理员赛事详情名册/提示/健康度批量查询）与 `perf/d1-b-pack`（归档快照与现役队名批量查询、cron 无变化时跳过 active 读模型重建、球队改名补齐 standings/toplists/stats 重建触发）；③新增公平竞赛积分（可配置黄/红牌系数存 `config_json.fairPlay`，默认黄 1 红 2；迁移 `0053_standing_fair_play.sql` 加 `standing.fair_play` 并按同场同人 red_2y 口径回填；积分榜固定追加在原有同分链后低者靠前并同步按轮快照/资格赛/自动填充/叙事；`read model rebuild` 重算积分榜；球队红黄牌榜按公平竞赛积分降序并展示积分列；赛事设置与公开/管理接口返回系数）。测试 256 文件通过（1 跳过）/ **3085 通过（7 跳过）**；typecheck/build 通过。 | minor：新增公平竞赛积分与统一无障碍反馈能力、管理员查询/D1 读治理；迁移 `0053`，向后兼容 |
+
+**当前版本：v5.32.0**
 
 
 ## 落地位置
