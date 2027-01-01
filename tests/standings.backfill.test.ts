@@ -555,4 +555,80 @@ describe("standing rank snapshot backfill", () => {
     ).map((r) => r.stage_round);
     expect(workerRounds).toEqual(planBye.rounds);
   });
+
+  it("planStageSnapshotSql 透传 cardEvents 与 fairPlayCoeffs：与 buildRankSnapshotRows 一致", () => {
+    const sqlite = makeSqlite();
+    addTournament(sqlite, 41);
+    addStage(sqlite, 410, 41, "round_robin", 1);
+    const entryIds = [940, 941];
+    for (let i = 0; i < entryIds.length; i++) {
+      addTeam(sqlite, 640 + i);
+      addEntry(sqlite, entryIds[i], 41, 640 + i, i + 1);
+    }
+    const entries: SnapshotEntryRow[] = entryIds.map((id, i) => ({
+      id,
+      team_id: 640 + i,
+      group_id: null,
+      seed: i + 1,
+    }));
+    const matches = [finished(1, 940, 941, 0, 0)];
+    for (const m of matches) addMatch(sqlite, 410, m);
+
+    const base: BackfillStageInput = {
+      tournamentId: 41,
+      stageId: 410,
+      kind: "round_robin",
+      sortOrder: 1,
+      configJson: null,
+      stages: [{ id: 410, kind: "round_robin", sort_order: 1, config_json: "{}" }],
+      entries,
+      matches,
+      deducts: new Map(),
+    };
+    const cardEvents = [
+      { matchId: 1, round: 1, entryId: 940, playerId: 11, type: "red" },
+      { matchId: 1, round: 1, entryId: 941, playerId: 12, type: "yellow" },
+    ];
+    const ranksOf = (input: BackfillStageInput) => {
+      const plan = planStageSnapshotSql(input, ["gd", "gf", "h2h"]);
+      return plan.statements.flatMap((st) => {
+        const out: number[][] = [];
+        // 列序：tournament_id, stage_id, group_key, stage_round, entry_id, team_id, rank, ...
+        for (let i = 0; i < st.params.length; i += 15) {
+          out.push([st.params[i + 3] as number, st.params[i + 4] as number, st.params[i + 6] as number]);
+        }
+        return out;
+      });
+    };
+
+    // 无牌事件：保持种子位顺序
+    expect(ranksOf(base)).toEqual([
+      [1, 940, 1],
+      [1, 941, 2],
+    ]);
+
+    // 默认系数：941 黄牌 fp=1 反超 940 红牌 fp=2
+    const withCards = ranksOf({ ...base, cardEvents });
+    expect(withCards).toEqual([
+      [1, 941, 1],
+      [1, 940, 2],
+    ]);
+    const expected = buildRankSnapshotRows({
+      stageId: 410,
+      kind: "round_robin",
+      entries,
+      matches,
+      carry: null,
+      deducts: new Map(),
+      chain: ["gd", "gf", "h2h"],
+      cardEvents,
+    }).map((r) => [r.stageRound, r.entryId, r.rank]);
+    expect(withCards).toEqual(expected);
+
+    // 自定义系数 yellow=5, red=1：940 红牌 fp=1 反超 941 黄牌 fp=5
+    expect(ranksOf({ ...base, cardEvents, fairPlayCoeffs: { yellow: 5, red: 1 } })).toEqual([
+      [1, 940, 1],
+      [1, 941, 2],
+    ]);
+  });
 });

@@ -325,13 +325,14 @@ export async function standingsSnapshot(db: D1Database, stageId: number): Promis
   return { rows, byEntry, leader: rows.find((r) => r.rank === 1) ?? rows[0] ?? null };
 }
 
-// 简化决胜链排序（积分→净胜→进球→种子位）并赋 rank；叙事口径专用（不承担 h2h 链与扣分）
+// 简化决胜链排序（积分→净胜→进球→公平竞赛→种子位）并赋 rank；叙事口径专用（不承担 h2h 链与扣分）
 export function rankRowsSimple(rows: StandRow[]): void {
   rows.sort(
     (a, b) =>
       b.pts - a.pts ||
       (b.goalsFor - b.goalsAgainst) - (a.goalsFor - a.goalsAgainst) ||
       b.goalsFor - a.goalsFor ||
+      (a.fairPlay ?? 0) - (b.fairPlay ?? 0) ||
       a.seed - b.seed,
   );
   rows.forEach((r, i) => {

@@ -10,6 +10,13 @@ import type {
 import { isKnockoutKind, type StageKind } from "../../shared/types";
 import { mediaUrl } from "./media";
 import { BYE_NOTE } from "../../shared/matchNotes";
+import {
+  DEFAULT_FAIR_PLAY_COEFFS,
+  fairPlayByEntry,
+  type FairPlayCardEvent,
+  type FairPlayCoeffs,
+} from "../../shared/fairPlay";
+import { getFairPlayCoeffs, readStageFairPlayEvents } from "./fairPlay";
 // 积分重算 + 淘汰晋级器（TECH_DESIGN §6：全量重算而非增量累加，
 // 报分/改分/改判走同一条路径，永远收敛到正确结果）
 // 两个构建器都只读 + 返回 D1PreparedStatement[]，由调用方与报分写入合并进
@@ -325,8 +332,20 @@ export function buildRankSnapshotRows(input: {
   carry: { mode: CarryMode; carriedByEntry: Map<number, CarriedEntry> } | null;
   deducts: Map<number, number>;
   chain: TiebreakerKey[];
+  cardEvents?: FairPlayCardEvent[];
+  fairPlayCoeffs?: FairPlayCoeffs;
 }): RankSnapshotRow[] {
-  const { stageId, kind, entries, matches, carry, deducts, chain } = input;
+  const {
+    stageId,
+    kind,
+    entries,
+    matches,
+    carry,
+    deducts,
+    chain,
+    cardEvents = [],
+    fairPlayCoeffs = DEFAULT_FAIR_PLAY_COEFFS,
+  } = input;
   if (entries.length === 0) return [];
   const entryIds = entries.map((e) => e.id);
   const entryIdSet = new Set(entryIds);
@@ -356,6 +375,11 @@ export function buildRankSnapshotRows(input: {
     const upTo = realMatches.filter((m) => m.status === "finished" && m.round <= r);
     const scored = scoreStandingMatches(entryIds, upTo.map(toFinishedMatchRow));
     const h2hRows = upTo.map(toFinishedMatchRow);
+    // 公平竞赛按截至该轮累计牌事件计算（rank 排序用；快照表不落 fairPlay 列）
+    const fairPlay = fairPlayByEntry(
+      cardEvents.filter((e) => (e.round ?? 0) <= r),
+      fairPlayCoeffs
+    );
 
     const standRows: StandRow[] = entries.map((e) => {
       const s = scored.get(e.id)!;
@@ -381,6 +405,7 @@ export function buildRankSnapshotRows(input: {
         pts: s.pts + carriedPts - deducted,
         pointsDeducted: deducted,
         carriedPts,
+        fairPlay: fairPlay.get(e.id) ?? 0,
         rank: 0,
       };
     });
@@ -497,6 +522,12 @@ async function computeStageStandings(
     );
   }
   const deducts = await readStageDeducts(db, stageId);
+  // 公平竞赛：赛事系数配置 + 本阶段已完赛牌事件 → entryId → 积分（缺省 0 保持旧行为）
+  const [fairPlayCoeffs, cardEvents] = await Promise.all([
+    getFairPlayCoeffs(db, stage.tournament_id),
+    readStageFairPlayEvents(db, stageId),
+  ]);
+  const fairPlayMap = fairPlayByEntry(cardEvents, fairPlayCoeffs);
 
   // 取本阶段全部场次：finished 用于积分榜计分，pending/live 与轮空场交给快照构建器判断轮次是否完整
   const matchRows = await db
@@ -542,8 +573,8 @@ async function computeStageStandings(
       });
       return db
         .prepare(
-          `INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga, pen_won, pen_lost, carried_pts, deduct_pts, carried_played)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO standing (stage_id, group_id, entry_id, played, won, drawn, lost, pts, gf, ga, pen_won, pen_lost, carried_pts, deduct_pts, carried_played, fair_play)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           stageId,
@@ -563,7 +594,8 @@ async function computeStageStandings(
           // carried_played（v5.8.0 对账用）：played 里来自带入的基数 = 本行叠加的源阶段场次。
           // 记「当时带进来的那个数」而不是「源阶段现在的 played」——源阶段继续开打后会漂移，
           // 拿它当期望值会给每一张带入榜误报不一致（对账等式要精确）。
-          rec.played
+          rec.played,
+          fairPlayMap.get(entryId) ?? 0
         );
     }),
   ];
@@ -577,6 +609,8 @@ async function computeStageStandings(
     carry: carry ? { mode: carry.mode, carriedByEntry } : null,
     deducts,
     chain: await getTiebreakers(db, stage.tournament_id),
+    cardEvents,
+    fairPlayCoeffs,
   });
   stmts.push(
     db
@@ -986,6 +1020,8 @@ export type StandRow = {
   pointsDeducted: number;
   /** 从上游阶段带入的分（已含在 pts 里）；不带入时为 0 */
   carriedPts: number;
+  /** 公平竞赛积分（黄×黄系数 + 红×红系数，低者靠前）；无牌事件时为 0 */
+  fairPlay: number;
   /** 近 5 场状态（赛事内全部已完赛场次，按轮次正序）；本函数不填，由 readStageStandings 挂 */
   form?: FormLetter[];
   /** 逐轮排名趋势（轮次升序）；本函数不填，由 readStageStandings 挂 */
@@ -1002,7 +1038,7 @@ export async function readStandings(
     .prepare(
       `SELECT s.entry_id, e.team_id, e.seed, e.group_id, t.name AS team_name, t.logo_key,
               s.played, s.won, s.drawn, s.lost,
-              s.gf, s.ga, s.pen_won, s.pen_lost, s.pts, s.deduct_pts, s.carried_pts,
+              s.gf, s.ga, s.pen_won, s.pen_lost, s.pts, s.deduct_pts, s.carried_pts, s.fair_play,
               st.kind AS stage_kind
        FROM standing s
        JOIN entry e ON e.id = s.entry_id
@@ -1029,6 +1065,7 @@ export async function readStandings(
       pts: number;
       deduct_pts: number;
       carried_pts: number;
+      fair_play: number;
       stage_kind: string;
     }>();
   const rows: StandRow[] = (res.results ?? []).map((r) => ({
@@ -1049,6 +1086,7 @@ export async function readStandings(
     pts: r.pts,
     pointsDeducted: r.deduct_pts,
     carriedPts: r.carried_pts,
+    fairPlay: r.fair_play ?? 0,
     rank: 0,
   }));
   if (rows.length === 0) return [];
@@ -1162,6 +1200,10 @@ export function sortStandRows(
       const vb = val(b, t);
       if (va !== vb) return vb - va;
     }
+    // 公平竞赛低者靠前；位于配置同分链之后、种子位之前
+    const fa = a.fairPlay ?? 0;
+    const fb = b.fairPlay ?? 0;
+    if (fa !== fb) return fa - fb;
     return a.seed - b.seed;
   });
 
@@ -1213,6 +1255,7 @@ export function sortStandRows(
           (a, b) =>
             (h2h.get(b.entryId)?.pts ?? 0) - (h2h.get(a.entryId)?.pts ?? 0) ||
             (h2h.get(b.entryId)?.gd ?? 0) - (h2h.get(a.entryId)?.gd ?? 0) ||
+            (a.fairPlay ?? 0) - (b.fairPlay ?? 0) ||
             a.seed - b.seed
         );
         for (let k = 0; k < block.length; k++) rows[i + k] = block[k];

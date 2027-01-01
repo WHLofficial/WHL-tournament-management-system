@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import app from "../worker/index";
 import { applyMigrations, createTestD1, createTestKV, sqlAll, sqlGet } from "./d1";
 import { drainFinish } from "./finishDrain";
+import { readStandings } from "../worker/lib/standings";
 
 type Env = Record<string, unknown>;
 
@@ -125,6 +126,27 @@ function addMatch(sqlite: DatabaseSync, stageId: number, home: number, away: num
     )
     .run(id, stageId, home, away);
   return id;
+}
+
+let nextEventId = 5000;
+function addCard(
+  sqlite: DatabaseSync,
+  matchId: number,
+  entryId: number,
+  playerId: number | null,
+  type: string
+): number {
+  const id = nextEventId++;
+  sqlite
+    .prepare(
+      "INSERT INTO match_event (id, match_id, entry_id, player_id, type, minute, created_by) VALUES (?, ?, ?, ?, ?, 1, 1)"
+    )
+    .run(id, matchId, entryId, playerId, type);
+  return id;
+}
+
+function addPlayer(sqlite: DatabaseSync, id: number): void {
+  sqlite.prepare("INSERT INTO player (id, name) VALUES (?, ?)").run(id, `球员${id}`);
 }
 
 const finish = (env: Env, matchId: number, body: Record<string, unknown>): Promise<Response> =>
@@ -529,5 +551,105 @@ describe("积分榜重建：小组、循环赛共存与扣分", () => {
     expect(await orderOf(env, 80)).toEqual([601, 600, 602, 603, 604, 605]);
     const row = (await boardOf(env, 80))!.groups[0].rows.find((r) => r.entryId === 600);
     expect(row).toMatchObject({ rank: 2, pts: 0, pointsDeducted: 1 });
+  });
+});
+
+describe("积分榜重建：公平竞赛积分", () => {
+  it("0-0 同分由 fairPlay 决定排名，standing.fair_play 落库与 readStandings 一致", async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayer(sqlite, 10);
+    const mid = addMatch(sqlite, 80, 600, 601);
+    addCard(sqlite, mid, 600, 10, "yellow"); // 600 fp=1，601 fp=0
+    await shoot(env, mid, 0, 0);
+
+    // 两队 pts/gd/gf 全同，种子位 600 在前，但公平竞赛把 601 推到前面
+    expect(await orderOf(env, 80)).toEqual([601, 600, 602, 603, 604, 605]);
+    expect(dbRow(sqlite, 600)).toMatchObject({ pts: 1, fair_play: 1 });
+    expect(dbRow(sqlite, 601)).toMatchObject({ pts: 1, fair_play: 0 });
+
+    const rows = await readStandings(env.DB as D1Database, 80);
+    expect(rows.find((r) => r.entryId === 600)).toMatchObject({ fairPlay: 1, rank: 2 });
+    expect(rows.find((r) => r.entryId === 601)).toMatchObject({ fairPlay: 0, rank: 1 });
+    expect(rows.find((r) => r.entryId === 602)).toMatchObject({ fairPlay: 0 });
+  });
+
+  it("牌型口径：同场同人 red_2y 对应的 yellow 不计黄牌；黄1红2，进球等非牌事件不计", async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayer(sqlite, 101);
+    addPlayer(sqlite, 102);
+    addPlayer(sqlite, 103);
+    addPlayer(sqlite, 104);
+    const mid = addMatch(sqlite, 80, 600, 601);
+    // 600：同场同人 yellow + red_2y → 第二黄只算 1 次红牌，fp=2（不是 1+2=3）
+    addCard(sqlite, mid, 600, 101, "yellow");
+    addCard(sqlite, mid, 600, 101, "red_2y");
+    // 601：两张黄牌（不同球员）+ 直接红牌 = 1+1+2=4；进球事件不参与计分
+    addCard(sqlite, mid, 601, 102, "yellow");
+    addCard(sqlite, mid, 601, 104, "yellow");
+    addCard(sqlite, mid, 601, 102, "red");
+    addCard(sqlite, mid, 601, 102, "goal");
+    // 另一场同场不同人不会被误排除黄牌
+    const mid2 = addMatch(sqlite, 80, 600, 602);
+    addPlayer(sqlite, 105);
+    addCard(sqlite, mid2, 600, 103, "yellow");
+    addCard(sqlite, mid2, 600, 101, "red_2y");
+    await shoot(env, mid, 0, 0);
+    await shoot(env, mid2, 0, 0);
+
+    // 600：第一场红牌 2 + 第二场红牌 2 + 第二场不同人黄牌 1 = 5
+    expect(dbRow(sqlite, 600)).toMatchObject({ fair_play: 5 });
+    expect(dbRow(sqlite, 601)).toMatchObject({ fair_play: 4 });
+    const rows = await readStandings(env.DB as D1Database, 80);
+    expect(rows.find((r) => r.entryId === 600)?.fairPlay).toBe(5);
+    expect(rows.find((r) => r.entryId === 601)?.fairPlay).toBe(4);
+  });
+
+  it("同分链顺序：h2h 优先于 fairPlay，h2h 打平后 fairPlay 决胜", async () => {
+    // A. 三队循环各 3 分：602 进球多居首；600/601 同净胜同进球，601 直接对话胜 600。
+    //    即使 601 fairPlay 更高（3 vs 0），h2h 仍把 601 排在 600 之前。
+    {
+      const { env, sqlite } = freshEnv();
+      addPlayer(sqlite, 111);
+      const m1 = addMatch(sqlite, 80, 600, 601);
+      const m2 = addMatch(sqlite, 80, 600, 602);
+      const m3 = addMatch(sqlite, 80, 601, 602);
+      addCard(sqlite, m1, 601, 111, "yellow");
+      addCard(sqlite, m1, 601, 111, "red"); // 601 fp=3
+      await shoot(env, m1, 0, 1); // 601 胜 600
+      await shoot(env, m2, 2, 1); // 600 胜 602
+      await shoot(env, m3, 1, 2); // 602 胜 601
+      expect(await orderOf(env, 80)).toEqual([602, 601, 600, 603, 604, 605]);
+      expect(dbRow(sqlite, 601)?.fair_play).toBe(3);
+      expect(dbRow(sqlite, 600)?.fair_play).toBe(0);
+    }
+
+    // B. 1-1 平局：两队 pts/gd/gf 与 h2h 全同；600 红牌 fp=2、601 黄牌 fp=1 → 601 凭公平竞赛反超种子位。
+    {
+      const { env, sqlite } = freshEnv();
+      addPlayer(sqlite, 121);
+      addPlayer(sqlite, 122);
+      const mid = addMatch(sqlite, 80, 600, 601);
+      addCard(sqlite, mid, 600, 121, "red");
+      addCard(sqlite, mid, 601, 122, "yellow");
+      await shoot(env, mid, 1, 1);
+      expect(await orderOf(env, 80)).toEqual([601, 600, 602, 603, 604, 605]);
+    }
+  });
+
+  it("按赛事配置的 fairPlay 系数计分（tournament.config_json.fairPlay）", async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayer(sqlite, 131);
+    addPlayer(sqlite, 132);
+    sqlite
+      .prepare("UPDATE tournament SET config_json = ? WHERE id = 8")
+      .run(JSON.stringify({ fairPlay: { yellow: 5, red: 1 } }));
+    const mid = addMatch(sqlite, 80, 600, 601);
+    addCard(sqlite, mid, 600, 131, "red"); // fp=1
+    addCard(sqlite, mid, 601, 132, "yellow"); // fp=5
+    await shoot(env, mid, 0, 0);
+
+    expect(dbRow(sqlite, 600)?.fair_play).toBe(1);
+    expect(dbRow(sqlite, 601)?.fair_play).toBe(5);
+    expect(await orderOf(env, 80)).toEqual([600, 601, 602, 603, 604, 605]);
   });
 });

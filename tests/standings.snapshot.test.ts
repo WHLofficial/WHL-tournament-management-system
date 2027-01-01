@@ -467,3 +467,79 @@ describe("排名快照：计分、带入、扣分、同分链与分组", () => {
     ]);
   });
 });
+
+describe("排名快照：公平竞赛积分", () => {
+  it("逐轮累计牌事件：round1 靠公平竞赛领先、round2 被反超；快照不新增列", () => {
+    const entries = [entry(600, 10, 1), entry(601, 11, 2)];
+    const matches = [played(1, 600, 601, 0, 0), played(2, 600, 601, 0, 0)];
+    const cardEvents = [
+      { matchId: 1, round: 1, entryId: 600, playerId: 1, type: "yellow" },
+      { matchId: 2, round: 2, entryId: 601, playerId: 2, type: "red" },
+    ];
+    const build = (events?: typeof cardEvents) =>
+      buildRankSnapshotRows({
+        stageId: 80,
+        kind: "round_robin",
+        entries,
+        matches,
+        carry: null,
+        deducts: new Map(),
+        chain: ["gd", "gf", "h2h"],
+        cardEvents: events,
+      });
+
+    const rows = build(cardEvents);
+    expect(
+      rows
+        .filter((r) => r.stageRound === 1)
+        .map((r) => [r.entryId, r.rank])
+    ).toEqual([
+      [601, 1],
+      [600, 2],
+    ]);
+    expect(
+      rows
+        .filter((r) => r.stageRound === 2)
+        .map((r) => [r.entryId, r.rank])
+    ).toEqual([
+      [600, 1],
+      [601, 2],
+    ]);
+    // 快照行字段与旧口径完全一致（fairPlay 只影响 rank，不落列）
+    expect(rows.find((r) => r.stageRound === 1 && r.entryId === 600)).toEqual({
+      stageId: 80,
+      groupKey: 0,
+      stageRound: 1,
+      entryId: 600,
+      teamId: 10,
+      rank: 2,
+      played: 1,
+      won: 0,
+      drawn: 1,
+      lost: 0,
+      goalsFor: 0,
+      goalsAgainst: 0,
+      pts: 1,
+      pointsDeducted: 0,
+    });
+
+    // 不传 cardEvents：fairPlay 全 0，保持原种子位排序
+    const noCards = build(undefined);
+    expect(
+      noCards
+        .filter((r) => r.stageRound === 1)
+        .map((r) => [r.entryId, r.rank])
+    ).toEqual([
+      [600, 1],
+      [601, 2],
+    ]);
+    expect(
+      noCards
+        .filter((r) => r.stageRound === 2)
+        .map((r) => [r.entryId, r.rank])
+    ).toEqual([
+      [600, 1],
+      [601, 2],
+    ]);
+  });
+});

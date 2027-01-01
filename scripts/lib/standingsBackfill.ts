@@ -13,6 +13,7 @@ import {
   type StageTotals,
 } from "../../worker/lib/standings.ts";
 import type { CarryMode, TiebreakerKey } from "../../shared/types.ts";
+import type { FairPlayCardEvent, FairPlayCoeffs } from "../../shared/fairPlay.ts";
 
 export type SnapshotSql = { sql: string; params: (string | number | null)[] };
 
@@ -37,6 +38,9 @@ export type BackfillStageInput = {
   }[];
   deducts: Map<number, number>;
   computedSourceTotals?: Map<number, StageTotals>;
+  /** 可选：本阶段牌事件与公平竞赛系数；缺省按 0 分保持旧回填结果 */
+  cardEvents?: FairPlayCardEvent[];
+  fairPlayCoeffs?: FairPlayCoeffs;
 };
 
 const SNAPSHOT_INSERT_HEAD =
@@ -92,6 +96,8 @@ export function planStageSnapshotSql(
     carry,
     deducts: input.deducts,
     chain,
+    cardEvents: input.cardEvents,
+    fairPlayCoeffs: input.fairPlayCoeffs,
   });
   const rounds = [...new Set(snapshotRows.map((r) => r.stageRound))].sort((a, b) => a - b);
   const statements: SnapshotSql[] = [];
