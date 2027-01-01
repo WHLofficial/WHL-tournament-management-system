@@ -24,6 +24,9 @@ const execCtx = (waitUntil: ReturnType<typeof vi.fn>) =>
 describe("ComputeDO 读模型重建", () => {
   it("rebuild=all 写 standings/toplists/stats/report 并保留 DO storage", async () => {
     const { env, sqlite, store, ctx } = freshEnv();
+    sqlite
+      .prepare("UPDATE tournament SET config_json = ? WHERE id = 8")
+      .run(JSON.stringify({ fairPlay: { yellow: 3, red: 4 } }));
     const doInstance = computeDo(env, ctx);
 
     const res = await doInstance.fetch(
@@ -45,10 +48,13 @@ describe("ComputeDO 读模型重建", () => {
       pts: number;
       goalsFor: number;
       goalsAgainst: number;
+      fairPlay: number;
     };
     const standingsBody = JSON.parse((await readReadModel(env.DB, "standings", 8))!) as {
       standings: { groups: { rows: StandingRow[] }[] }[];
+      fairPlay: { yellow: number; red: number };
     };
+    expect(standingsBody.fairPlay).toEqual({ yellow: 3, red: 4 });
     // 单阶段循环赛：body.standings 只有阶段 80 一块；600/601 的行在 groups[].rows。
     expect(standingsBody.standings).toHaveLength(1);
     const standings = standingsBody.standings.flatMap((stage) =>
@@ -60,12 +66,14 @@ describe("ComputeDO 读模型重建", () => {
       pts: 3,
       goalsFor: 2,
       goalsAgainst: 1,
+      fairPlay: 0,
     });
     expect(standings.find((r) => r.entryId === 601)).toMatchObject({
       teamName: "乙队",
       pts: 0,
       goalsFor: 1,
       goalsAgainst: 2,
+      fairPlay: 0,
     });
 
     const toplists = JSON.parse((await readReadModel(env.DB, "toplists", 8))!) as {

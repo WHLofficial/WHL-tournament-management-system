@@ -1,5 +1,6 @@
 // 前后端共享的类型与常量。
 import type { AssistMethod, GoalMethod } from "./methods";
+import type { FairPlayCoeffs } from "./fairPlay";
 import type {
   InjuryDrawV2,
   InjuryDurationPolicy,
@@ -958,6 +959,8 @@ export interface TournamentDetailDTO {
   entries: EntryDTO[];
   tiebreakers?: TiebreakerKey[];
   rankZones?: RankZoneSettings | null;
+  /** 公平竞赛系数（黄牌/红牌权重，缺省/非法项归一化回 1/2） */
+  fairPlay: FairPlayCoeffs;
 }
 
 export interface SignupCodeResp {
@@ -1656,6 +1659,8 @@ export interface StandingRowDTO {
   pointsDeducted: number;
   /** 从上游阶段带入的分（已含在 pts 里）；不带入时为 0 */
   carriedPts: number;
+  /** 公平竞赛积分 = 黄牌×黄牌系数 + 红牌×红牌系数（低者靠前） */
+  fairPlay: number;
   /** 近 5 场状态（本赛事全部已完赛场次，含小组赛/淘汰赛，按轮次正序）；一场未完时为空 */
   form?: FormLetter[];
   /** 下一场对手（接口响应时现算，不进读模型快照）；无下一场或对手未定时为 null */

@@ -115,15 +115,18 @@ async function assertBracketReady(db: D1Database, ctx: MatchCtx) {
 }
 
 /**
- * 已完赛场的事件补录/修正会改变射手榜、纪律与战报，入队重建 toplists/stats/report。
- * live/pending 不调用：只有完赛数据进这三类读模型。
+ * 已完赛场的事件补录/修正会改变射手榜、纪律与战报，牌数变化还会影响公平竞赛分，
+ * 入队重建 toplists/stats/report/standings。live/pending 不调用：只有完赛数据进读模型。
  *
  * best-effort：入队失败只记日志——事件/比分已经落库，读模型是派生数据，
  * 不能因为 D1 入队出错把成功的写入变成 500。
  */
 async function enqueueEventReadModels(env: Bindings, tid: number, mid: number): Promise<void> {
   try {
-    await enqueueReadModelRebuild(env, `rebuild=toplists,stats,report&tid=${tid}&mid=${mid}`);
+    await enqueueReadModelRebuild(
+      env,
+      `rebuild=toplists,stats,report,standings&tid=${tid}&mid=${mid}`
+    );
   } catch (e) {
     console.error("read-model enqueue failed:", e instanceof Error ? e.message : e);
   }

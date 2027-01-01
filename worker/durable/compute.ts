@@ -33,6 +33,7 @@ import {
 } from "../lib/public-matches";
 import type { FeedItemDTO } from "../../shared/news";
 import { readStageStandings, tiebreakersFromConfigJson } from "../lib/standings";
+import { fairPlayFromConfigJson } from "../lib/fairPlay";
 import { parseRankZoneSettings } from "../../shared/rankZones";
 
 function idParam(raw: string | null, fallback: number): number {
@@ -594,6 +595,7 @@ export class ComputeDO extends DurableObject<Bindings> {
       standings,
       rankZones: parseRankZoneSettings(t.config_json),
       tiebreakers: tiebreakersFromConfigJson(t.config_json),
+      fairPlay: fairPlayFromConfigJson(t.config_json),
     });
   }
 

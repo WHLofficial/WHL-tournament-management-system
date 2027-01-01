@@ -356,7 +356,7 @@ describe("读模型触发：已完赛场事件修正", () => {
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=toplists,stats,report&tid=7&mid=800", status: "pending" },
+      { kind: "read-model", payload: "rebuild=toplists,stats,report,standings&tid=7&mid=800", status: "pending" },
       { kind: "read-model", payload: "rebuild=feed&tid=7", status: "pending" },
     ]);
   });
@@ -404,7 +404,7 @@ describe("读模型触发：已完赛场事件修正", () => {
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=toplists,stats,report&tid=7&mid=800", status: "pending" },
+      { kind: "read-model", payload: "rebuild=toplists,stats,report,standings&tid=7&mid=800", status: "pending" },
       { kind: "read-model", payload: "rebuild=feed&tid=7", status: "pending" },
     ]);
   });
@@ -423,7 +423,7 @@ describe("读模型触发：已完赛场事件修正", () => {
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(compute.idFromName).not.toHaveBeenCalled();
     expect(jobs(sqlite)).toEqual([
-      { kind: "read-model", payload: "rebuild=toplists,stats,report&tid=7&mid=800", status: "pending" },
+      { kind: "read-model", payload: "rebuild=toplists,stats,report,standings&tid=7&mid=800", status: "pending" },
       { kind: "read-model", payload: "rebuild=feed&tid=7", status: "pending" },
     ]);
   });

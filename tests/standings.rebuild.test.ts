@@ -29,6 +29,7 @@ type StandingRow = {
   penLost: number;
   pts: number;
   pointsDeducted: number;
+  fairPlay: number;
   rank: number;
 };
 
@@ -651,5 +652,130 @@ describe("积分榜重建：公平竞赛积分", () => {
     expect(dbRow(sqlite, 600)?.fair_play).toBe(1);
     expect(dbRow(sqlite, 601)?.fair_play).toBe(5);
     expect(await orderOf(env, 80)).toEqual([600, 601, 602, 603, 604, 605]);
+  });
+});
+
+describe("公平竞赛：配置接口与榜单响应", () => {
+  const detailFairPlay = async (env: Env) => {
+    const res = await app.request("/api/admin/tournaments/8", { headers: AUTH }, env);
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { fairPlay: { yellow: number; red: number } }).fairPlay;
+  };
+
+  it("赛事详情返回默认 fairPlay；PATCH 合法值落库并在详情回显", async () => {
+    const { env, sqlite } = freshEnv();
+    expect(await detailFairPlay(env)).toEqual({ yellow: 1, red: 2 });
+
+    const res = await patch(env, "/api/admin/tournaments/8", {
+      fairPlay: { yellow: 0, red: 3 },
+    });
+    expect(res.status).toBe(200);
+    expect(await detailFairPlay(env)).toEqual({ yellow: 0, red: 3 });
+    const stored = sqlGet<{ config_json: string }>(
+      sqlite,
+      "SELECT config_json FROM tournament WHERE id = 8"
+    )!;
+    expect(JSON.parse(stored.config_json).fairPlay).toEqual({ yellow: 0, red: 3 });
+  });
+
+  it("PATCH fairPlay 非法值返回 400 且配置不变", async () => {
+    const { env } = freshEnv();
+    const ok = await patch(env, "/api/admin/tournaments/8", {
+      fairPlay: { yellow: 4, red: 5 },
+    });
+    expect(ok.status).toBe(200);
+
+    for (const bad of [
+      { yellow: -1, red: 2 },
+      { yellow: 1.5, red: 2 },
+      { yellow: "1", red: 2 },
+      { yellow: 1 },
+      null,
+      [1, 2],
+    ]) {
+      const res = await patch(env, "/api/admin/tournaments/8", { fairPlay: bad });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { message: string }).message).toBe(
+        "公平竞赛系数须为 0–99 的整数"
+      );
+    }
+    expect(await detailFairPlay(env)).toEqual({ yellow: 4, red: 5 });
+  });
+
+  it("PATCH fairPlay 触发 standings/toplists 读模型重建", async () => {
+    const { env, sqlite } = freshEnv();
+    env.COMPUTE = {} as never;
+    const res = await patch(env, "/api/admin/tournaments/8", {
+      fairPlay: { yellow: 2, red: 4 },
+    });
+    expect(res.status).toBe(200);
+    expect(
+      sqlAll<{ kind: string; payload: string; status: string }>(
+        sqlite,
+        "SELECT kind, payload, status FROM background_job WHERE kind = 'read-model' ORDER BY id"
+      )
+    ).toEqual([
+      { kind: "read-model", payload: "rebuild=standings,toplists&tid=8", status: "pending" },
+    ]);
+  });
+
+  it("管理端与公开积分榜返回顶层 fairPlay 与每行 fairPlay；改系数并重建后按新系数排序", async () => {
+    const { env, sqlite } = freshEnv();
+    addPlayer(sqlite, 141);
+    addPlayer(sqlite, 142);
+    const mid = addMatch(sqlite, 80, 600, 601);
+    addCard(sqlite, mid, 600, 141, "red"); // 默认 fp=2
+    addCard(sqlite, mid, 601, 142, "yellow"); // 默认 fp=1
+    await shoot(env, mid, 0, 0);
+
+    // 默认系数（黄 1 红 2）：601 fp=1 领先 600 fp=2
+    expect(await orderOf(env, 80)).toEqual([601, 600, 602, 603, 604, 605]);
+
+    type BoardResp = {
+      fairPlay: { yellow: number; red: number };
+      standings: StageBoard[];
+    };
+    const adminRes = await app.request("/api/admin/tournaments/8/standings", {
+      headers: AUTH,
+    }, env);
+    expect(adminRes.status).toBe(200);
+    const adminBody = (await adminRes.json()) as BoardResp;
+    expect(adminBody.fairPlay).toEqual({ yellow: 1, red: 2 });
+    const adminRows = adminBody.standings.flatMap((st) => st.groups.flatMap((g) => g.rows));
+    expect(adminRows.find((r) => r.entryId === 600)?.fairPlay).toBe(2);
+    expect(adminRows.find((r) => r.entryId === 601)?.fairPlay).toBe(1);
+
+    const execCtx = { waitUntil: () => {}, passThroughOnException: () => {} } as never;
+    const pubRes = await app.request(
+      "/api/public/tournaments/8/standings",
+      {},
+      env,
+      execCtx
+    );
+    expect(pubRes.status).toBe(200);
+    const pubBody = (await pubRes.json()) as BoardResp;
+    expect(pubBody.fairPlay).toEqual({ yellow: 1, red: 2 });
+    const pubRows = pubBody.standings.flatMap((st) => st.groups.flatMap((g) => g.rows));
+    expect(pubRows.find((r) => r.entryId === 600)?.fairPlay).toBe(2);
+    expect(pubRows.find((r) => r.entryId === 601)?.fairPlay).toBe(1);
+
+    // 改系数（黄 5 红 0）：600 fp=0、601 fp=5 → 600 反超
+    const changed = await patch(env, "/api/admin/tournaments/8", {
+      fairPlay: { yellow: 5, red: 0 },
+    });
+    expect(changed.status).toBe(200);
+    const rb = await app.request(
+      "/api/admin/tournaments/8/rebuild-standings",
+      { method: "POST", headers: AUTH, body: JSON.stringify({}) },
+      env
+    );
+    expect(rb.status).toBe(200);
+    expect(dbRow(sqlite, 600)?.fair_play).toBe(0);
+    expect(dbRow(sqlite, 601)?.fair_play).toBe(5);
+    expect(await orderOf(env, 80)).toEqual([600, 601, 602, 603, 604, 605]);
+    const after = await app.request("/api/admin/tournaments/8/standings", {
+      headers: AUTH,
+    }, env);
+    expect(((await after.json()) as BoardResp).fairPlay).toEqual({ yellow: 5, red: 0 });
   });
 });
