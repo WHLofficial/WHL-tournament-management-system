@@ -195,6 +195,7 @@ function makeDetail(
     stages: [],
     groups: [],
     entries,
+    fairPlay: { yellow: 1, red: 2 },
   };
 }
 
@@ -484,5 +485,99 @@ describe("TournamentManage 失败路径 error toast", () => {
     await click(button("恢复默认封面"));
     await flush();
     expect(errorToasts()).toEqual(["封面正在被引用", "删除失败"]);
+  });
+});
+
+describe("赛事设置：公平竞赛积分系数", () => {
+  function field(label: string): HTMLLabelElement {
+    const found = [...(host?.querySelectorAll<HTMLLabelElement>("label") ?? [])].find((l) =>
+      (l.textContent ?? "").trim().startsWith(label),
+    );
+    if (!found) throw new Error(`找不到字段「${label}」，当前文本：${text()}`);
+    return found;
+  }
+
+  function inputValue(label: string): string {
+    const el = field(label).querySelector("input");
+    if (!el) throw new Error(`字段「${label}」里没有输入框`);
+    return (el as HTMLInputElement).value;
+  }
+
+  async function setInput(label: string, value: string) {
+    const el = field(label).querySelector("input") as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+  }
+
+  async function selectField(label: string, value: string) {
+    const el = field(label).querySelector("select") as HTMLSelectElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(el, value);
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+  }
+
+  function alerts(): string[] {
+    return [...(host?.querySelectorAll('[role="alert"]') ?? [])].map(
+      (el) => (el.textContent ?? "").trim(),
+    );
+  }
+
+  it("显示详情里的公平竞赛系数与说明，修改后保存 PATCH 同时提交同分规则与系数", async () => {
+    await loadPage("/admin/t/7?tab=settings");
+
+    expect(text()).toContain("公平竞赛积分系数");
+    expect(text()).toContain(
+      "黄牌 × 系数 + 红牌 × 系数（低者靠前）；同分时在原同分规则之后比较",
+    );
+    expect(text()).toContain(
+      "以上都相同则比较公平竞赛积分（黄牌×系数 + 红牌×系数，低者靠前），再按报名种子位。",
+    );
+    expect(inputValue("黄牌系数")).toBe("1");
+    expect(inputValue("红牌系数")).toBe("2");
+
+    await setInput("黄牌系数", "2");
+    await setInput("红牌系数", "3");
+    await click(button("保存同分规则"));
+    await flush();
+
+    const patches = callsTo("PATCH", "/api/admin/tournaments/7");
+    expect(patches).toHaveLength(1);
+    expect(patches[0].body).toEqual({
+      tiebreakers: ["gd", "gf", "h2h"],
+      fairPlay: { yellow: 2, red: 3 },
+    });
+  });
+
+  it.each([
+    ["-1", "2"],
+    ["1.5", "2"],
+    ["", "2"],
+    ["2", "100"],
+    ["2", "x"],
+  ])("非法系数（黄牌=%s，红牌=%s）阻止 PATCH 并显示错误", async (yellow, red) => {
+    await loadPage("/admin/t/7?tab=settings");
+    await setInput("黄牌系数", yellow);
+    await setInput("红牌系数", red);
+    await click(button("保存同分规则"));
+
+    expect(callsTo("PATCH", "/api/admin/tournaments/7")).toHaveLength(0);
+    expect(alerts()).toContain("公平竞赛系数须为 0–99 的整数");
+  });
+
+  it("同分规则链本身非法时优先报链错误，不校验系数也不发 PATCH", async () => {
+    await loadPage("/admin/t/7?tab=settings");
+    await selectField("第 1 优先级", "none");
+    await setInput("黄牌系数", "1.5");
+    await click(button("保存同分规则"));
+
+    expect(callsTo("PATCH", "/api/admin/tournaments/7")).toHaveLength(0);
+    expect(alerts()).toEqual(["某一级选了「不启用」，后面的优先级也必须选「不启用」"]);
   });
 });

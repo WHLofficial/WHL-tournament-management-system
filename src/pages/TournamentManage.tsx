@@ -26,6 +26,7 @@ import type {
   StageDTO,
 } from "../../shared/types";
 import { ZONE_PRESET_COLORS } from "../../shared/rankZones";
+import { DEFAULT_FAIR_PLAY_COEFFS } from "../../shared/fairPlay";
 
 // 同分规则下拉的选项；value 对应后端 TiebreakerKey，none 表示这一级不启用
 const TB_OPTIONS: Array<{ value: string; label: string }> = [
@@ -532,6 +533,13 @@ function SettingsTab({
     const c = detail.tiebreakers ?? ["gd", "gf", "h2h"];
     return [c[0] ?? "none", c[1] ?? "none", c[2] ?? "none"];
   });
+  // 公平竞赛积分系数：黄牌/红牌权重（整数 0–99）
+  const [fpYellow, setFpYellow] = useState(() =>
+    String(detail.fairPlay?.yellow ?? DEFAULT_FAIR_PLAY_COEFFS.yellow),
+  );
+  const [fpRed, setFpRed] = useState(() =>
+    String(detail.fairPlay?.red ?? DEFAULT_FAIR_PLAY_COEFFS.red),
+  );
 
   function save(e: React.FormEvent) {
     e.preventDefault();
@@ -563,12 +571,23 @@ function SettingsTab({
       }
       chain.push(p);
     }
+    const yellow = Number(fpYellow);
+    const red = Number(fpRed);
+    const validCoeff = (raw: string, n: number) =>
+      raw.trim() !== "" && Number.isInteger(n) && n >= 0 && n <= 99;
+    if (!validCoeff(fpYellow, yellow) || !validCoeff(fpRed, red)) {
+      setTbError("公平竞赛系数须为 0–99 的整数");
+      return;
+    }
     setTbError(null);
     void tbForm.run(async () => {
       await api(`/api/admin/tournaments/${t.id}`, {
         method: "PATCH",
         // 全部「不启用」用哨兵 ["none"] 落库（空数组会被后端回退成默认链）
-        body: { tiebreakers: chain.length > 0 ? chain : ["none"] },
+        body: {
+          tiebreakers: chain.length > 0 ? chain : ["none"],
+          fairPlay: { yellow, red },
+        },
       });
       await reload();
     });
@@ -637,6 +656,9 @@ function SettingsTab({
         两队积分相同时，按下面的顺序比较排名；积分始终排第一，全都比不出来就按报名种子位。
         开赛后也可以改，立刻影响积分榜名次与阶段晋级。
       </p>
+      <p className="muted">
+        以上都相同则比较公平竞赛积分（黄牌×系数 + 红牌×系数，低者靠前），再按报名种子位。
+      </p>
       <div className="tb-row">
         {(["第 1 优先级", "第 2 优先级", "第 3 优先级"] as const).map((label, i) => (
           <label className="field" key={label}>
@@ -659,6 +681,34 @@ function SettingsTab({
             </select>
           </label>
         ))}
+      </div>
+      <h3>公平竞赛积分系数</h3>
+      <p className="muted">黄牌 × 系数 + 红牌 × 系数（低者靠前）；同分时在原同分规则之后比较</p>
+      <div className="tb-row">
+        <label className="field">
+          黄牌系数
+          <input
+            className="input"
+            type="number"
+            min="0"
+            max="99"
+            step="1"
+            value={fpYellow}
+            onChange={(e) => setFpYellow(e.target.value)}
+          />
+        </label>
+        <label className="field">
+          红牌系数
+          <input
+            className="input"
+            type="number"
+            min="0"
+            max="99"
+            step="1"
+            value={fpRed}
+            onChange={(e) => setFpRed(e.target.value)}
+          />
+        </label>
       </div>
       {(tbForm.error ?? tbError) && (
         <p className="error-msg" role="alert">{tbForm.error ?? tbError}</p>

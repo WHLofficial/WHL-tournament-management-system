@@ -13,14 +13,16 @@ import type {
   TiebreakerKey,
 } from "../../shared/types";
 import { formatRankRange, matchRankZone, zonesForTable } from "../../shared/rankZones";
+import { DEFAULT_FAIR_PLAY_COEFFS, type FairPlayCoeffs } from "../../shared/fairPlay";
 
-// 积分榜：小组/循环阶段各一张表，行序已由后端排好（积分→净胜→进球→相互战绩）。
+// 积分榜：小组/循环阶段各一张表，行序已由后端排好（积分→净胜→进球→相互战绩→公平竞赛积分）。
 // 管理端挂在「积分榜」tab；公开页直接复用 <StandingsTables>。
 // rankZones：排名段标记配置（色条/分隔线两种样式），不传 = 无标记。
 export default function StandingsTab({ tournamentId }: { tournamentId: number }) {
   const [standings, setStandings] = useState<StageStandingDTO[] | null>(null);
   const [rankZones, setRankZones] = useState<RankZoneSettings | null>(null);
   const [tiebreakers, setTiebreakers] = useState<TiebreakerKey[] | null>(null);
+  const [fairPlay, setFairPlay] = useState<FairPlayCoeffs>(DEFAULT_FAIR_PLAY_COEFFS);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -28,11 +30,13 @@ export default function StandingsTab({ tournamentId }: { tournamentId: number })
       standings: StageStandingDTO[];
       rankZones: RankZoneSettings | null;
       tiebreakers?: TiebreakerKey[];
+      fairPlay?: FairPlayCoeffs;
     }>(`/api/admin/tournaments/${tournamentId}/standings`)
       .then((b) => {
         setStandings(b.standings);
         setRankZones(b.rankZones ?? null);
         setTiebreakers(b.tiebreakers ?? null);
+        setFairPlay(b.fairPlay ?? DEFAULT_FAIR_PLAY_COEFFS);
       })
       .catch((e: unknown) => setErr(e instanceof Error ? e.message : "加载积分榜失败"));
   }, [tournamentId]);
@@ -42,7 +46,14 @@ export default function StandingsTab({ tournamentId }: { tournamentId: number })
   if (standings.length === 0)
     return <p className="muted card">还没有积分榜。循环赛或小组赛阶段产生比分后，这里会自动出现排名。</p>;
 
-  return <StandingsTables standings={standings} rankZones={rankZones} tiebreakers={tiebreakers} />;
+  return (
+    <StandingsTables
+      standings={standings}
+      rankZones={rankZones}
+      tiebreakers={tiebreakers}
+      fairPlay={fairPlay}
+    />
+  );
 }
 
 export function StandingsTables({
@@ -50,12 +61,15 @@ export function StandingsTables({
   share,
   rankZones,
   tiebreakers,
+  fairPlay = DEFAULT_FAIR_PLAY_COEFFS,
 }: {
   standings: StageStandingDTO[];
   share?: { tournamentName: string; url: string; coverUrl?: string | null } | null;
   rankZones?: RankZoneSettings | null;
   /** 生效的同分决胜链（后端归一化后）：undefined = 旧接口未返回；[] = 未启用其他规则 */
   tiebreakers?: TiebreakerKey[] | null;
+  /** 公平竞赛积分系数（黄牌/红牌权重），缺省回退默认 1/2 */
+  fairPlay?: FairPlayCoeffs;
 }) {
   const stageTitle = { group: "小组赛", round_robin: "循环赛" } as const;
   const zoneStyle = rankZones?.style ?? "strip";
@@ -155,23 +169,31 @@ export function StandingsTables({
         {standings.some((s) => s.carry) &&
           "带入分已按上游榜上的实际积分乘倍数计入积分列（所以上游扣分会带下来）；被扣分只在本阶段生效。"}
         {" 近 5 场圆点：绿=胜、灰=平、红=负，统计本赛事全部已完赛场次，最近一场在最右。"}
-        {tiebreakerNote(tiebreakers)}
+        {tiebreakerNote(tiebreakers, fairPlay)}
       </p>
     </>
   );
 }
 
-// 页脚同分说明按赛事实际生效的决胜链渲染（缺陷 D6）：
-// 链空 = 未启用其他规则，同分按报名顺序；接口未返回（旧缓存）时保持原默认文案。
+// 页脚同分说明按赛事实际生效的决胜链与公平竞赛系数渲染（缺陷 D6）：
+// 链空 = 未启用其他规则，同分先比较公平竞赛积分，再按报名顺序；接口未返回（旧缓存）时保持原默认链。
 const TB_LABEL: Record<TiebreakerKey, string> = {
   gd: "净胜球",
   gf: "进球数",
   h2h: "相互战绩",
 };
-function tiebreakerNote(chain?: TiebreakerKey[] | null): string {
-  if (chain === undefined || chain === null) return "排名依次比较积分、净胜球、进球数、相互战绩。";
-  if (chain.length === 0) return "当前未启用其他同分规则，同分按报名顺序排列。";
-  return `排名依次比较积分、${chain.map((t) => TB_LABEL[t]).join("、")}。`;
+function tiebreakerNote(
+  chain?: TiebreakerKey[] | null,
+  fairPlay: FairPlayCoeffs = DEFAULT_FAIR_PLAY_COEFFS,
+): string {
+  const fp = `公平竞赛积分（黄牌×${fairPlay.yellow} + 红牌×${fairPlay.red}，低者靠前）`;
+  if (chain === undefined || chain === null) {
+    return `排名依次比较积分、净胜球、进球数、相互战绩；仍相同则比较${fp}，再按报名顺序排列。`;
+  }
+  if (chain.length === 0) {
+    return `当前未启用其他同分规则，积分相同先比较${fp}，再按报名顺序排列。`;
+  }
+  return `排名依次比较积分、${chain.map((t) => TB_LABEL[t]).join("、")}；仍相同则比较${fp}，再按报名顺序排列。`;
 }
 
 // 积分格：分值已含带入分与扣分，只把扣分标在分数旁边（带入信息在阶段标题的 chip 与脚注）
