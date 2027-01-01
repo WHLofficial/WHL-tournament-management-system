@@ -32,7 +32,11 @@ import {
   type PublicMatchFilter,
 } from "../lib/public-matches";
 import type { FeedItemDTO } from "../../shared/news";
-import { readStageStandings, tiebreakersFromConfigJson } from "../lib/standings";
+import {
+  buildStandingsForStagesStmts,
+  readStageStandings,
+  tiebreakersFromConfigJson,
+} from "../lib/standings";
 import { fairPlayFromConfigJson } from "../lib/fairPlay";
 import { parseRankZoneSettings } from "../../shared/rankZones";
 
@@ -590,6 +594,10 @@ export class ComputeDO extends DurableObject<Bindings> {
       .bind(tid)
       .first<{ id: number; config_json: string | null }>();
     if (!t) throw new RebuildHttpError(404, { ok: false, error: "not_found", tid });
+    // 积分榜读模型是 standing 表的派生视图，但 fair_play（随公平竞赛系数/牌事件变化）
+    // 与排名只在重建时重算：先整阶段重算再读，避免读模型发布改系数/补录牌前的旧值。
+    const stmts = await buildStandingsForStagesStmts(this.env.DB, tid, [null]);
+    if (stmts.length > 0) await this.env.DB.batch(stmts);
     const standings = await readStageStandings(this.env.DB, tid);
     return JSON.stringify({
       standings,
