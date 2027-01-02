@@ -9,7 +9,7 @@ import {
 } from "../../shared/fairPlay";
 import { BYE_NOTE } from "../../shared/matchNotes";
 
-/** 解析 tournament.config_json 的 fairPlay 字段；缺失/损坏/非法逐项回退默认（黄 1 红 2） */
+/** 解析 tournament.config_json 的 fairPlay 字段；缺失/损坏/非法逐项回退默认（黄 1 红 3） */
 export function fairPlayFromConfigJson(configJson: string | null | undefined): FairPlayCoeffs {
   if (!configJson) return { ...DEFAULT_FAIR_PLAY_COEFFS };
   try {

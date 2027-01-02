@@ -195,7 +195,7 @@ function makeDetail(
     stages: [],
     groups: [],
     entries,
-    fairPlay: { yellow: 1, red: 2 },
+    fairPlay: { yellow: 1, red: 3 },
   };
 }
 
@@ -541,7 +541,7 @@ describe("赛事设置：公平竞赛积分系数", () => {
     );
     expect(text()).not.toContain("全都比不出来就按报名种子位");
     expect(inputValue("黄牌系数")).toBe("1");
-    expect(inputValue("红牌系数")).toBe("2");
+    expect(inputValue("红牌系数")).toBe("3");
 
     await setInput("黄牌系数", "2");
     await setInput("红牌系数", "3");

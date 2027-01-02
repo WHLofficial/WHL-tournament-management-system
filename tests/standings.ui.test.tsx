@@ -786,10 +786,10 @@ describe("StandingsTables 同分说明（公平竞赛积分系数）", () => {
     return host!.querySelector(".standings-note")?.textContent ?? "";
   }
 
-  it("旧响应（无 tiebreakers、无 fairPlay）：默认链 + 默认系数 1/2", () => {
+  it("旧响应（无 tiebreakers、无 fairPlay）：默认链 + 默认系数 1/3", () => {
     mount(<StandingsTables standings={[st]} />);
     expect(noteText()).toContain(
-      "排名依次比较积分、净胜球、进球数、相互战绩；仍相同则比较公平竞赛积分（黄牌×1 + 红牌×2，低者靠前），再按报名顺序排列。",
+      "排名依次比较积分、净胜球、进球数、相互战绩；仍相同则比较公平竞赛积分（黄牌×1 + 红牌×3，低者靠前），再按报名顺序排列。",
     );
   });
 
@@ -831,13 +831,13 @@ describe("StandingsTab 加载公平竞赛系数", () => {
     expect(note).toContain("当前未启用其他同分规则");
   });
 
-  it("旧响应没有 fairPlay：回退默认系数 1/2", async () => {
+  it("旧响应没有 fairPlay：回退默认系数 1/3", async () => {
     apiMock.mockResolvedValue({ standings: [st], rankZones: null, tiebreakers: ["gd"] });
     mount(<StandingsTab tournamentId={7} />);
     await flush();
     await flush();
     expect(host!.querySelector(".standings-note")?.textContent).toContain(
-      "排名依次比较积分、净胜球；仍相同则比较公平竞赛积分（黄牌×1 + 红牌×2，低者靠前），再按报名顺序排列。",
+      "排名依次比较积分、净胜球；仍相同则比较公平竞赛积分（黄牌×1 + 红牌×3，低者靠前），再按报名顺序排列。",
     );
   });
 });

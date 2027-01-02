@@ -1,4 +1,4 @@
-// 公平竞赛积分：黄牌 × 黄牌系数 + 红牌 × 红牌系数（默认黄 1、红 2，低者靠前）。
+// 公平竞赛积分：黄牌 × 黄牌系数 + 红牌 × 红牌系数（默认黄 1、红 3，低者靠前）。
 // 牌数口径与 worker/lib/topstats.ts 一致：只统计 yellow / red / red_2y；
 // 同场同人存在 red_2y 时该场 yellow 不计黄牌（第二张黄牌只算 1 次红牌）。
 // 解析、校验、积分计算都放 shared，worker（配置读取/PATCH）与前端共用。
@@ -8,7 +8,7 @@ export interface FairPlayCoeffs {
   red: number;
 }
 
-export const DEFAULT_FAIR_PLAY_COEFFS: FairPlayCoeffs = { yellow: 1, red: 2 };
+export const DEFAULT_FAIR_PLAY_COEFFS: FairPlayCoeffs = { yellow: 1, red: 3 };
 
 const MIN_COEFF = 0;
 const MAX_COEFF = 99;

@@ -42,7 +42,7 @@ export interface CardsTeamRow {
   teamName: string;
   yellows: number;
   reds: number;
-  /** 公平竞赛积分：黄牌×黄牌系数 + 红牌×红牌系数（默认黄 1 红 2） */
+  /** 公平竞赛积分：黄牌×黄牌系数 + 红牌×红牌系数（默认黄 1 红 3） */
   fairPlay: number;
 }
 
@@ -272,7 +272,7 @@ export async function buildToplists(db: D1Database, tid: number): Promise<Toplis
     .bind(tid)
     .first<{ status: string; config_json: string | null }>();
   const archived = statusRow?.status === "archived";
-  // 缺省/损坏/非法回退默认系数（黄 1、红 2）
+  // 缺省/损坏/非法回退默认系数（黄 1、红 3）
   const fairPlayCoeffs = fairPlayFromConfigJson(statusRow?.config_json);
   // 归档有快照 = 队名/球员名按归档瞬间冻结；归档无快照（旧数据）= 按事件队去重推导；
   // 赛期 = 现役开放窗口（转会跟着变，离队显示 "-"）。损坏/缺失都回退，不 500。
