@@ -9,47 +9,47 @@ import {
 import type { FairPlayCardEvent, FairPlayCoeffs } from "../shared/fairPlay";
 
 describe("fairPlayPoints", () => {
-  it("默认系数（黄 1 红 2）与自定义系数", () => {
-    expect(fairPlayPoints(2, 1)).toBe(4);
+  it("默认系数（黄 1 红 3）与自定义系数", () => {
+    expect(fairPlayPoints(2, 1)).toBe(5);
     expect(fairPlayPoints(2, 1, { yellow: 3, red: 5 })).toBe(11);
   });
 
   it("无牌或系数为 0 时得 0 分", () => {
     expect(fairPlayPoints(0, 0)).toBe(0);
     expect(fairPlayPoints(5, 3, { yellow: 0, red: 0 })).toBe(0);
-    expect(DEFAULT_FAIR_PLAY_COEFFS).toEqual({ yellow: 1, red: 2 });
+    expect(DEFAULT_FAIR_PLAY_COEFFS).toEqual({ yellow: 1, red: 3 });
   });
 });
 
 describe("normalizeFairPlayCoeffs", () => {
   it("缺省/非对象/非法字段逐项回退默认值", () => {
-    expect(normalizeFairPlayCoeffs(undefined)).toEqual({ yellow: 1, red: 2 });
-    expect(normalizeFairPlayCoeffs(null)).toEqual({ yellow: 1, red: 2 });
-    expect(normalizeFairPlayCoeffs("x")).toEqual({ yellow: 1, red: 2 });
-    expect(normalizeFairPlayCoeffs(42)).toEqual({ yellow: 1, red: 2 });
-    expect(normalizeFairPlayCoeffs([1, 2])).toEqual({ yellow: 1, red: 2 });
-    expect(normalizeFairPlayCoeffs({ yellow: -1, red: "a" })).toEqual({ yellow: 1, red: 2 });
+    expect(normalizeFairPlayCoeffs(undefined)).toEqual({ yellow: 1, red: 3 });
+    expect(normalizeFairPlayCoeffs(null)).toEqual({ yellow: 1, red: 3 });
+    expect(normalizeFairPlayCoeffs("x")).toEqual({ yellow: 1, red: 3 });
+    expect(normalizeFairPlayCoeffs(42)).toEqual({ yellow: 1, red: 3 });
+    expect(normalizeFairPlayCoeffs([1, 2])).toEqual({ yellow: 1, red: 3 });
+    expect(normalizeFairPlayCoeffs({ yellow: -1, red: "a" })).toEqual({ yellow: 1, red: 3 });
   });
 
   it("合法值保留，部分字段合法时另一字段回退默认", () => {
     expect(normalizeFairPlayCoeffs({ yellow: 0, red: 99 })).toEqual({ yellow: 0, red: 99 });
-    expect(normalizeFairPlayCoeffs({ yellow: 5 })).toEqual({ yellow: 5, red: 2 });
+    expect(normalizeFairPlayCoeffs({ yellow: 5 })).toEqual({ yellow: 5, red: 3 });
     expect(normalizeFairPlayCoeffs({ red: 0 })).toEqual({ yellow: 1, red: 0 });
   });
 
   it("越界整数/小数/非有限数逐项回退默认值（固定行为：字段级回退）", () => {
     expect(normalizeFairPlayCoeffs({ yellow: 100, red: 3 })).toEqual({ yellow: 1, red: 3 });
-    expect(normalizeFairPlayCoeffs({ yellow: 1.5, red: -1 })).toEqual({ yellow: 1, red: 2 });
+    expect(normalizeFairPlayCoeffs({ yellow: 1.5, red: -1 })).toEqual({ yellow: 1, red: 3 });
     expect(normalizeFairPlayCoeffs({ yellow: Number.NaN, red: Number.POSITIVE_INFINITY })).toEqual({
       yellow: 1,
-      red: 2,
+      red: 3,
     });
   });
 
   it("返回新对象，修改结果不会污染默认系数", () => {
     const normalized = normalizeFairPlayCoeffs(undefined);
     normalized.yellow = 9;
-    expect(DEFAULT_FAIR_PLAY_COEFFS).toEqual({ yellow: 1, red: 2 });
+    expect(DEFAULT_FAIR_PLAY_COEFFS).toEqual({ yellow: 1, red: 3 });
   });
 });
 
@@ -86,18 +86,18 @@ describe("parseFairPlayCoeffs", () => {
   });
 });
 
-const DEFAULT: FairPlayCoeffs = { yellow: 1, red: 2 };
+const DEFAULT: FairPlayCoeffs = { yellow: 1, red: 3 };
 
 describe("fairPlayByEntry", () => {
   const events: FairPlayCardEvent[] = [
-    // 同场同人 yellow + red_2y：黄牌不计，只计 red_2y 的 2 分
+    // 同场同人 yellow + red_2y：黄牌不计，只计 red_2y 的 3 分
     { matchId: 1, round: 1, entryId: 10, playerId: 100, type: "yellow" },
     { matchId: 1, round: 1, entryId: 10, playerId: 100, type: "red_2y" },
     // 同场另一人的黄牌正常计数
     { matchId: 1, round: 1, entryId: 10, playerId: 101, type: "yellow" },
     // 不同场同球员的黄牌正常累计（red_2y 只排除同场同人）
     { matchId: 2, round: 2, entryId: 10, playerId: 100, type: "yellow" },
-    // 直接红牌计 2 分
+    // 直接红牌计 3 分
     { matchId: 2, round: 2, entryId: 10, playerId: 102, type: "red" },
     // 另一队：1 张黄牌
     { matchId: 1, round: 1, entryId: 20, playerId: 200, type: "yellow" },
@@ -110,8 +110,8 @@ describe("fairPlayByEntry", () => {
 
   it("按 entry 汇总黄/红牌积分，red_2y 同场同人黄牌不计", () => {
     const map = fairPlayByEntry(events);
-    // entry 10：黄 2（player101 第1场 + player100 第2场）× 1 + 红 2（red_2y + red）× 2 = 6
-    expect(map.get(10)).toBe(6);
+    // entry 10：黄 2（player101 第1场 + player100 第2场）× 1 + 红 2（red_2y + red）× 3 = 8
+    expect(map.get(10)).toBe(8);
     // entry 20：1 张黄牌 = 1
     expect(map.get(20)).toBe(1);
     // 无事件 entry 不在 Map 中（调用方以 ?? 0 兜底）
@@ -137,7 +137,7 @@ describe("fairPlayByEntry", () => {
       ],
       DEFAULT
     );
-    expect(map.get(1)).toBe(2);
+    expect(map.get(1)).toBe(3);
   });
 
   it("空事件返回空 Map", () => {

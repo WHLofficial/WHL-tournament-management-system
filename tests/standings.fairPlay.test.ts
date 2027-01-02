@@ -178,7 +178,7 @@ describe("公平竞赛：buildRankSnapshotRows", () => {
       [601, 1],
       [600, 2],
     ]);
-    // round2：601 红牌 fp=2，600 仍 fp=1 → 600 反超排前
+    // round2：601 红牌 fp=3，600 仍 fp=1 → 600 反超排前
     expect(ranks(2)).toEqual([
       [600, 1],
       [601, 2],
@@ -209,7 +209,7 @@ describe("公平竞赛：buildRankSnapshotRows", () => {
     ]);
   });
 
-  it("fairPlayCoeffs 改变逐轮排序（默认黄1红2 vs 自定义黄5红1）", () => {
+  it("fairPlayCoeffs 改变逐轮排序（默认黄1红3 vs 自定义黄5红1）", () => {
     const round1Cards: FairPlayCardEvent[] = [
       { matchId: 1, round: 1, entryId: 600, playerId: 1, type: "yellow" },
       { matchId: 1, round: 1, entryId: 601, playerId: 2, type: "red" },
@@ -229,7 +229,7 @@ describe("公平竞赛：buildRankSnapshotRows", () => {
       });
       return rows.map((r) => r.entryId);
     };
-    // 默认：600 黄=1 < 601 红=2 → 600 第一
+    // 默认：600 黄=1 < 601 红=3 → 600 第一
     expect(rankOf()).toEqual([600, 601]);
     // 自定义 yellow=5, red=1：601 红=1 < 600 黄=5 → 601 第一
     expect(rankOf({ yellow: 5, red: 1 })).toEqual([601, 600]);
@@ -238,9 +238,9 @@ describe("公平竞赛：buildRankSnapshotRows", () => {
 
 describe("公平竞赛：worker/lib/fairPlay 配置读取", () => {
   it("fairPlayFromConfigJson 容错归一化 tournament.config_json.fairPlay", () => {
-    expect(fairPlayFromConfigJson(null)).toEqual({ yellow: 1, red: 2 });
-    expect(fairPlayFromConfigJson("{bad json")).toEqual({ yellow: 1, red: 2 });
-    expect(fairPlayFromConfigJson("{}")).toEqual({ yellow: 1, red: 2 });
+    expect(fairPlayFromConfigJson(null)).toEqual({ yellow: 1, red: 3 });
+    expect(fairPlayFromConfigJson("{bad json")).toEqual({ yellow: 1, red: 3 });
+    expect(fairPlayFromConfigJson("{}")).toEqual({ yellow: 1, red: 3 });
     expect(fairPlayFromConfigJson(JSON.stringify({ fairPlay: { yellow: 3, red: 4 } }))).toEqual({
       yellow: 3,
       red: 4,
@@ -248,11 +248,11 @@ describe("公平竞赛：worker/lib/fairPlay 配置读取", () => {
     // 非法/越界逐项回退默认
     expect(fairPlayFromConfigJson(JSON.stringify({ fairPlay: { yellow: 5 } }))).toEqual({
       yellow: 5,
-      red: 2,
+      red: 3,
     });
     expect(fairPlayFromConfigJson(JSON.stringify({ fairPlay: { yellow: -1, red: 100 } }))).toEqual({
       yellow: 1,
-      red: 2,
+      red: 3,
     });
   });
 
@@ -277,7 +277,7 @@ describe("公平竞赛：worker/lib/fairPlay 配置读取", () => {
       .run(9, "杯赛", iso, "{}");
     const db = createTestD1(sqlite);
     expect(await getFairPlayCoeffs(db, 8)).toEqual({ yellow: 2, red: 3 });
-    expect(await getFairPlayCoeffs(db, 9)).toEqual({ yellow: 1, red: 2 });
-    expect(await getFairPlayCoeffs(db, 999)).toEqual({ yellow: 1, red: 2 });
+    expect(await getFairPlayCoeffs(db, 9)).toEqual({ yellow: 1, red: 3 });
+    expect(await getFairPlayCoeffs(db, 999)).toEqual({ yellow: 1, red: 3 });
   });
 });

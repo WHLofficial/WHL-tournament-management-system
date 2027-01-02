@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// 球队红黄牌榜展示公平竞赛分：有值显示数字，旧数据缺 fairPlay 显示 —，分享卡列数一致。
+// 球队红黄牌榜不再展示公平竞赛分：页面表与分享卡均为 3 列，顺序严格跟随接口返回，不按 fairPlay 重排。
 // 仓库未装 @testing-library，沿用 tests/standings.ui.test.tsx 的 react-dom/client + act 手搓范式。
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
@@ -76,9 +76,10 @@ interface CardsTeamFixture {
 
 function cardsTeams(): CardsTeamFixture[] {
   return [
-    { teamId: 1, teamName: "甲队", yellows: 2, reds: 1, fairPlay: 4 },
-    // 旧数据/旧读模型可能没有 fairPlay 字段
-    { teamId: 2, teamName: "乙队", yellows: 1, reds: 0 },
+    // 旧数据/旧读模型可能没有 fairPlay 字段：缺字段不崩，也不展示
+    { teamId: 1, teamName: "甲队", yellows: 2, reds: 1 },
+    // fairPlay 故意高于甲队：前端若按 fairPlay 重排会让乙队跑到第一，期望严格跟随数组顺序
+    { teamId: 2, teamName: "乙队", yellows: 1, reds: 0, fairPlay: 9 },
   ];
 }
 
@@ -122,8 +123,8 @@ afterEach(() => {
   apiMock.mockReset();
 });
 
-describe("Toplists 球队红黄牌榜公平竞赛分", () => {
-  it("表头有「公平竞赛分」，有值显示数字，旧数据缺 fairPlay 显示 —；其他球队榜不变", async () => {
+describe("Toplists 球队红黄牌榜（不展示公平竞赛分）", () => {
+  it("表头仅「# / 球队 / 牌」，每行 3 列且严格跟随接口顺序；页面不出现「公平竞赛分」", async () => {
     prime();
     mount(<Toplists tid={7} base="/api/admin" />);
     await flush();
@@ -133,17 +134,23 @@ describe("Toplists 球队红黄牌榜公平竞赛分", () => {
     expect(headers()).toEqual(["#", "球队", "进球"]);
 
     await clickButton(".toplist-menu button", "红黄牌榜");
-    expect(headers()).toEqual(["#", "球队", "牌", "公平竞赛分"]);
+    expect(headers()).toEqual(["#", "球队", "牌"]);
     const tableRows = rows();
     expect(tableRows).toHaveLength(2);
-    expect(tableRows[0][0]).toBe("1");
-    expect(tableRows[0][1]).toBe("甲队");
-    expect(tableRows[0][3]).toBe("4");
-    expect(tableRows[1][1]).toBe("乙队");
-    expect(tableRows[1][3]).toBe("—");
+    expect(tableRows.every((r) => r.length === 3)).toBe(true);
+    // 表内牌列为 CSS 牌图标 + 数字（emoji 只用于分享卡 plain 文本）
+    expect(tableRows[0]).toEqual(["1", "甲队", "2 1"]);
+    expect(tableRows[1]).toEqual(["2", "乙队", "1"]);
+    expect(host?.textContent).not.toContain("公平竞赛分");
+
+    const trs = host?.querySelectorAll(".toplist-panel tbody tr") ?? [];
+    expect(trs[0].querySelectorAll(".fcard-yellow")).toHaveLength(1);
+    expect(trs[0].querySelectorAll(".fcard-red")).toHaveLength(1);
+    expect(trs[1].querySelectorAll(".fcard-yellow")).toHaveLength(1);
+    expect(trs[1].querySelectorAll(".fcard-red")).toHaveLength(0);
   });
 
-  it("分享卡列数一致：columns / colWidths / rows 都是 4 列，缺 fairPlay 用 —", async () => {
+  it("分享卡 3 列：columns / colWidths / rows 与页面一致，牌列用 emoji 文本", async () => {
     prime();
     mount(
       <Toplists
@@ -168,13 +175,11 @@ describe("Toplists 球队红黄牌榜公平竞赛分", () => {
     expect(drawTableCardMock).toHaveBeenCalledTimes(1);
     const data = drawTableCardMock.mock.calls[0][1] as TableCardData;
     expect(data.title).toBe("球队红黄牌榜");
-    expect(data.columns).toEqual(["#", "球队", "牌", "公平竞赛分"]);
-    expect(data.colWidths).toHaveLength(4);
+    expect(data.columns).toEqual(["#", "球队", "牌"]);
+    expect(data.colWidths).toEqual([0.5, 2.6, 1]);
     expect(data.rows).toHaveLength(2);
-    expect(data.rows.every((r) => r.length === 4)).toBe(true);
+    expect(data.rows.every((r) => r.length === 3)).toBe(true);
     expect(data.rows[0][2]).toBe("2🟨 1🟥");
-    expect(data.rows[0][3]).toBe("4");
     expect(data.rows[1][2]).toBe("1🟨");
-    expect(data.rows[1][3]).toBe("—");
   });
 });

@@ -222,22 +222,22 @@ describe("榜单现役队名：批量查询与旧的现役口径一致", () => {
 });
 
 describe("球队红黄牌榜：公平竞赛积分", () => {
-  it("每项含 fairPlay = 黄牌*1 + 红牌*2，按公平竞赛分降序、同分红牌多者前", async () => {
+  it("每项含 fairPlay = 黄牌*1 + 红牌*3，按公平竞赛分降序、同分红牌多者前", async () => {
     const sqlite = freshCardsSqlite();
-    // 红队：5 黄（5 分）；蓝队：1 红（2 分）；绿队：3 黄 + 1 红（5 分，与红队同分但红牌多）
+    // 红队：5 黄（5 分）；蓝队：1 红（3 分）；绿队：2 黄 + 1 红（5 分，与红队同分但红牌多）
     for (let i = 0; i < 5; i++) addCardEvent(sqlite, 910 + i, 500, 100, "yellow");
     addCardEvent(sqlite, 920, 501, 101, "red");
-    for (let i = 0; i < 3; i++) addCardEvent(sqlite, 921 + i, 502, 103, "yellow");
+    for (let i = 0; i < 2; i++) addCardEvent(sqlite, 921 + i, 502, 103, "yellow");
     addCardEvent(sqlite, 924, 502, 103, "red");
 
     const lists = await buildToplists(createTestD1(sqlite), 7);
 
     expect(lists.cardsTeams.map((r) => [r.teamName, r.yellows, r.reds, r.fairPlay])).toEqual([
-      ["绿队", 3, 1, 5], // 同 5 分，红牌 1 > 0 排前
+      ["绿队", 2, 1, 5], // 同 5 分，红牌 1 > 0 排前
       ["红队", 5, 0, 5],
-      ["蓝队", 0, 1, 2],
+      ["蓝队", 0, 1, 3],
     ]);
-    expect(lists.cardsTeams.every((r) => r.fairPlay === r.yellows * 1 + r.reds * 2)).toBe(true);
+    expect(lists.cardsTeams.every((r) => r.fairPlay === r.yellows * 1 + r.reds * 3)).toBe(true);
     // 无牌球队（黄队/白队）仍被过滤掉
     expect(lists.cardsTeams).toHaveLength(3);
   });
@@ -247,7 +247,7 @@ describe("球队红黄牌榜：公平竞赛积分", () => {
     sqlite
       .prepare("UPDATE tournament SET config_json = ? WHERE id = 7")
       .run(JSON.stringify({ fairPlay: { yellow: 3, red: 5 } }));
-    // 红队 2 黄 = 6 分；蓝队 1 红 = 5 分；默认系数下两队同为 2 分（红牌多的蓝队会排前）
+    // 显式系数下红队 2 黄 = 6 分；蓝队 1 红 = 5 分
     addCardEvent(sqlite, 930, 500, 100, "yellow");
     addCardEvent(sqlite, 931, 500, 100, "yellow");
     addCardEvent(sqlite, 932, 501, 101, "red");
@@ -309,7 +309,7 @@ describe("球队红黄牌榜：公平竞赛积分", () => {
     const lists = await buildToplists(createTestD1(sqlite), 7);
 
     expect(lists.cardsTeams).toEqual([
-      { teamId: 10, teamName: "红队", yellows: 1, reds: 1, fairPlay: 3 },
+      { teamId: 10, teamName: "红队", yellows: 1, reds: 1, fairPlay: 4 },
       { teamId: 11, teamName: "蓝队", yellows: 1, reds: 0, fairPlay: 1 },
     ]);
   });
